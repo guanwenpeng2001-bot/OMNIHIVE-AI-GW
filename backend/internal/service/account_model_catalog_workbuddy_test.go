@@ -43,3 +43,21 @@ func TestWorkBuddyCatalogStableSubjectAndRotation(t *testing.T) {
 		require.Equal(t, before.ModelCatalogState().IdentityRevision, after.ModelCatalogState().IdentityRevision)
 	}
 }
+
+func TestCanonicalNativeCatalogHashIgnoresVolatileBodyFields(t *testing.T) {
+	models := []string{"auto", "deepseek-v4.1-flash"}
+	metadata := map[string]UpstreamModelMetadata{
+		"auto":                {ID: "auto", DisplayName: "Auto", ContextWindow: 168000},
+		"deepseek-v4.1-flash": {ID: "deepseek-v4.1-flash", DisplayName: "Deepseek-V4.1-Flash", ContextWindow: 1000000},
+	}
+	first := canonicalNativeCatalogHash(models, metadata, []byte(`{"request_id":"req-1","timestamp":1001}`))
+	second := canonicalNativeCatalogHash(models, metadata, []byte(`{"request_id":"req-2","timestamp":1002}`))
+	require.Equal(t, first, second)
+
+	changed := map[string]UpstreamModelMetadata{
+		"auto":                {ID: "auto", DisplayName: "Auto", ContextWindow: 200000},
+		"deepseek-v4.1-flash": {ID: "deepseek-v4.1-flash", DisplayName: "Deepseek-V4.1-Flash", ContextWindow: 1000000},
+	}
+	third := canonicalNativeCatalogHash(models, changed, []byte(`{"request_id":"req-2","timestamp":1002}`))
+	require.NotEqual(t, first, third)
+}

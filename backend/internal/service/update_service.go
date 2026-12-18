@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	infraerrors "github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/errors"
@@ -42,7 +43,7 @@ const (
 	githubRepo             = "guanwenpeng2001-bot/OMNIHIVE-AI-GW"
 	releaseManifestName    = "omnihive-release-manifest.json"
 	maxReleaseManifestSize = 64 * 1024
-	releaseLookupTimeout   = 15 * time.Second // Keep diagnostics within the admin client's 30-second timeout.
+	releaseLookupTimeout   = 25 * time.Second // Keep diagnostics within the admin client's 30-second timeout.
 
 	// Security: allowed download domains for updates
 	allowedDownloadHost = "github.com"
@@ -73,14 +74,16 @@ type GitHubReleaseClient interface {
 
 // UpdateService handles software updates
 type UpdateService struct {
-	executablePath    func() (string, error)
-	runningBinary     func() (string, error)
-	backupKey         []byte
-	readRollbackFloor func(context.Context) (string, error)
-	cache             UpdateCache
-	githubClient      GitHubReleaseClient
-	currentVersion    string
-	buildType         string // "source" for manual builds, "release" for CI builds
+	executablePath     func() (string, error)
+	runningBinary      func() (string, error)
+	backupKey          []byte
+	readRollbackFloor  func(context.Context) (string, error)
+	cache              UpdateCache
+	githubClient       GitHubReleaseClient
+	currentVersion     string
+	buildType          string // "source" for manual builds, "release" for CI builds
+	manifestFloorMu    sync.Mutex
+	manifestFloorCache map[string]string
 }
 
 // NewUpdateService creates a new UpdateService
@@ -593,8 +596,25 @@ func (s *UpdateService) ListRollbackEligibility(ctx context.Context) (RollbackEl
 	defer cancel()
 	releases, err := s.fetchRollbackCandidates(lookupCtx)
 	remoteUnavailable := err != nil
-	for _, r := range releases {
-		eligibility, err := s.rollbackCandidateEligibility(lookupCtx, r)
+	type candidateResult struct {
+		eligibility ReleaseEligibility
+		err         error
+	}
+	results := make([]candidateResult, len(releases))
+	if len(releases) > 0 {
+		var wg sync.WaitGroup
+		for i, r := range releases {
+			wg.Add(1)
+			go func(idx int, rel *GitHubRelease) {
+				defer wg.Done()
+				elig, eligErr := s.rollbackCandidateEligibility(lookupCtx, rel)
+				results[idx] = candidateResult{eligibility: elig, err: eligErr}
+			}(i, r)
+		}
+		wg.Wait()
+	}
+	for i, r := range releases {
+		eligibility, err := results[i].eligibility, results[i].err
 		if err != nil {
 			reason := err.Error()
 			if errors.Is(err, ErrUpdateCheckUnavailable) {
