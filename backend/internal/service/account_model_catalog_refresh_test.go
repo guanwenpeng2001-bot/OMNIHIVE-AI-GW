@@ -162,3 +162,29 @@ func TestModelCatalogRefreshConcurrentManualApply(t *testing.T) {
 	require.NoError(t, <-result)
 	require.Equal(t, 1, repo.commits)
 }
+
+func TestAccountModelCatalogCustomRefreshIntervalAndNewAccountDue(t *testing.T) {
+	now := time.Now()
+	freshAccount := &Account{ID: 77, Status: StatusActive}
+	require.True(t, accountCatalogScheduledRefreshDueWithInterval(freshAccount, now, true, 30*time.Minute))
+	require.False(t, accountCatalogScheduledRefreshDueWithInterval(freshAccount, now, false, 30*time.Minute))
+
+	snapshot := &AccountModelCatalogSnapshot{
+		Revision:   1,
+		ObservedAt: now.UTC().Format(time.RFC3339Nano),
+		Complete:   true,
+	}
+	synced := &Account{
+		ID:     78,
+		Status: StatusActive,
+		Extra: map[string]any{
+			UpstreamModelCatalogExtraKey: snapshot,
+			UpstreamModelCatalogStateExtraKey: AccountModelCatalogState{
+				AttemptedAt: snapshot.ObservedAt,
+				Result:      "succeeded",
+			},
+		},
+	}
+	require.False(t, accountCatalogScheduledRefreshDueWithInterval(synced, now.Add(20*time.Minute), true, 30*time.Minute))
+	require.True(t, accountCatalogScheduledRefreshDueWithInterval(synced, now.Add(40*time.Minute), true, 30*time.Minute))
+}

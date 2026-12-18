@@ -33,6 +33,11 @@ func TestWorkBuddyLateQuotaAndBoundedPreamble(t *testing.T) {
 	resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader("data: " + strings.Repeat("x", (4<<20)+1)))}
 	_, err := svc.normalizeWorkBuddyResponse(t.Context(), wbAccount("cn", "", AccountTypeOAuth), resp, true)
 	require.ErrorContains(t, err, "too large")
+
+	emptyResp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(""))}
+	_, err = svc.normalizeWorkBuddyResponse(t.Context(), wbAccount("cn", "", AccountTypeOAuth), emptyResp, true)
+	var earlyFailover *UpstreamFailoverError
+	require.ErrorAs(t, err, &earlyFailover)
 }
 
 func TestWorkBuddyEmptySystemAndMalformedConfig(t *testing.T) {

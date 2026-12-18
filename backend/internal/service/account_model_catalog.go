@@ -738,7 +738,7 @@ func (service *AccountTestService) ApplyAccountModelCatalog(ctx context.Context,
 		account = fresh
 	}
 	refresh, scheduled := ctx.Value(catalogScheduledRefreshKey{}).(catalogScheduledRefresh)
-	if scheduled && !accountCatalogScheduledRefreshDue(account, time.Now(), refresh.periodic) {
+	if scheduled && !accountCatalogScheduledRefreshDueWithInterval(account, time.Now(), refresh.periodic, refresh.interval) {
 		return nil, nil
 	}
 	baseline := account.ModelCatalogBaseline()

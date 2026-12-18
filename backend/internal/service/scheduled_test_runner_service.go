@@ -25,6 +25,7 @@ type ScheduledTestRunnerService struct {
 	stopOnce                  sync.Once
 	catalogRefreshMu          sync.Mutex
 	catalogRefreshEnabled     bool
+	catalogRefreshInterval    time.Duration
 	boundedModelProbesEnabled bool
 	boundedModelProbesMu      sync.Mutex
 }
@@ -50,6 +51,12 @@ func NewScheduledTestRunnerService(
 // Recovery of invalidated catalogs runs independently.
 func (s *ScheduledTestRunnerService) SetModelCatalogRefreshEnabled(enabled bool) {
 	s.catalogRefreshEnabled = enabled
+}
+
+// SetModelCatalogRefreshInterval configures the base interval between periodic
+// model catalog refreshes. Non-positive values fall back to the default (6h).
+func (s *ScheduledTestRunnerService) SetModelCatalogRefreshInterval(interval time.Duration) {
+	s.catalogRefreshInterval = interval
 }
 
 // Start begins the cron ticker (every minute).

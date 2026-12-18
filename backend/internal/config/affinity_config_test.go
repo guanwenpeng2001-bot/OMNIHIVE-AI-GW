@@ -17,6 +17,8 @@ func TestLoadCatalogAndAffinityDefaults(t *testing.T) {
 	cfg, err := Load()
 	require.NoError(t, err)
 	require.False(t, cfg.ModelCatalogRefreshEnabled)
+	require.Equal(t, 360, cfg.ModelCatalogRefreshIntervalMinutes)
+	require.Equal(t, 1800, cfg.Gateway.GenerationDeadlineSeconds)
 	require.True(t, cfg.Gateway.SessionAffinityEnabled)
 	require.Empty(t, cfg.Gateway.AffinityHMACKey)
 	require.Empty(t, cfg.Gateway.AffinityHMACKeyVersion)
@@ -69,4 +71,30 @@ func TestLoadRejectsPartialAffinityHMAC(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestLoadGenerationDeadlineAndCatalogRefreshIntervalValidation(t *testing.T) {
+	t.Run("valid overrides", func(t *testing.T) {
+		resetViperWithJWTSecret(t)
+		t.Setenv("MODEL_CATALOG_REFRESH_INTERVAL_MINUTES", "30")
+		t.Setenv("GATEWAY_GENERATION_DEADLINE_SECONDS", "3600")
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.Equal(t, 30, cfg.ModelCatalogRefreshIntervalMinutes)
+		require.Equal(t, 3600, cfg.Gateway.GenerationDeadlineSeconds)
+	})
+
+	t.Run("invalid catalog refresh interval", func(t *testing.T) {
+		resetViperWithJWTSecret(t)
+		t.Setenv("MODEL_CATALOG_REFRESH_INTERVAL_MINUTES", "2")
+		_, err := Load()
+		require.ErrorContains(t, err, "model_catalog_refresh_interval_minutes")
+	})
+
+	t.Run("invalid generation deadline", func(t *testing.T) {
+		resetViperWithJWTSecret(t)
+		t.Setenv("GATEWAY_GENERATION_DEADLINE_SECONDS", "30")
+		_, err := Load()
+		require.ErrorContains(t, err, "gateway.generation_deadline_seconds")
+	})
 }

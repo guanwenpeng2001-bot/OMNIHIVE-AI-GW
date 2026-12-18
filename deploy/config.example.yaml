@@ -10,6 +10,12 @@
 # Scheduled availability probes require explicit opt-in; changes take effect after restart.
 # 有界模型探测默认关闭；配置或环境变量变更后重启生效。
 bounded_model_probes_enabled: false
+# Periodic outbound model catalog discovery for active accounts (env: MODEL_CATALOG_REFRESH_ENABLED).
+# 活跃账号定时拉取最新上游模型目录（环境变量：MODEL_CATALOG_REFRESH_ENABLED）。
+model_catalog_refresh_enabled: false
+# Interval in minutes between periodic catalog refreshes (env: MODEL_CATALOG_REFRESH_INTERVAL_MINUTES, range 5-1440, default 360).
+# 定时拉取最新模型目录的间隔（分钟，环境变量：MODEL_CATALOG_REFRESH_INTERVAL_MINUTES，范围 5-1440，默认 360）。
+model_catalog_refresh_interval_minutes: 360
 
 # Server Configuration
 # 服务器配置
@@ -204,6 +210,9 @@ gateway:
   # Timeout for waiting upstream response headers (seconds)
   # 等待上游响应头超时时间（秒）
   response_header_timeout: 600
+  # Total wall-clock deadline for a single generation request or WS turn (seconds, default 1800, range 60-7200)
+  # 单次生成请求（含流式/WS单轮）总墙钟上限（秒，默认 1800，范围 60-7200）
+  generation_deadline_seconds: 1800
   # OpenAI/Codex upstream response header timeout (seconds, 0=disabled)
   # OpenAI/Codex 等待上游响应头超时时间（秒，0=禁用本地响应头超时）
   openai_response_header_timeout: 0

@@ -15,6 +15,13 @@ type WorkBuddyOAuthHandler struct {
 func NewWorkBuddyOAuthHandler(oauth *service.WorkBuddyOAuthService) *WorkBuddyOAuthHandler {
 	return &WorkBuddyOAuthHandler{oauth}
 }
+
+func (h *WorkBuddyOAuthHandler) Service() *service.WorkBuddyOAuthService {
+	if h == nil {
+		return nil
+	}
+	return h.oauth
+}
 func (h *WorkBuddyOAuthHandler) Start(c *gin.Context) {
 	var req struct {
 		Site    string `json:"site"`

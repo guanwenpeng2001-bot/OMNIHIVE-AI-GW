@@ -683,6 +683,9 @@ func ProvideScheduledTestRunnerService(
 ) *ScheduledTestRunnerService {
 	svc := NewScheduledTestRunnerService(planRepo, scheduledSvc, accountTestSvc, rateLimitSvc, cfg)
 	svc.SetModelCatalogRefreshEnabled(cfg != nil && cfg.ModelCatalogRefreshEnabled)
+	if cfg != nil && cfg.ModelCatalogRefreshIntervalMinutes > 0 {
+		svc.SetModelCatalogRefreshInterval(time.Duration(cfg.ModelCatalogRefreshIntervalMinutes) * time.Minute)
+	}
 	svc.SetBoundedModelProbesEnabled(cfg != nil && cfg.BoundedModelProbesEnabled)
 	svc.Start()
 	return svc

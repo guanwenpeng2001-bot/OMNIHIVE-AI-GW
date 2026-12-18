@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -40,16 +41,23 @@ func streamTransportCommitted(c *gin.Context) bool {
 }
 
 func installAttemptBudget(c *gin.Context) func() {
+	return installAttemptBudgetWithDeadline(c, service.DefaultGenerationDeadline)
+}
+
+func installAttemptBudgetWithDeadline(c *gin.Context, deadline time.Duration) func() {
 	if c.GetBool("gateway_attempt_writer") {
 		return func() {}
+	}
+	if deadline <= 0 {
+		deadline = service.DefaultGenerationDeadline
 	}
 	var ctx context.Context
 	var cancel context.CancelFunc
 	if strings.EqualFold(c.GetHeader("Upgrade"), "websocket") {
-		ctx = service.WithStreamAttemptBudget(c.Request.Context())
+		ctx = service.WithStreamAttemptBudgetWithDeadline(c.Request.Context(), deadline)
 		cancel = func() {}
 	} else {
-		ctx, cancel = service.WithAttemptBudget(c.Request.Context(), service.DefaultGenerationAttempts, service.DefaultGenerationDeadline)
+		ctx, cancel = service.WithAttemptBudget(c.Request.Context(), service.DefaultGenerationAttempts, deadline)
 	}
 	c.Request = c.Request.WithContext(ctx)
 	original := c.Writer

@@ -216,6 +216,7 @@ type AccountHandler struct {
 	grokImportProber        grokImportProber
 	upstreamBillingProbe    *service.UpstreamBillingProbeService
 	ollamaCloudUsage        *service.OllamaCloudUsageService
+	workBuddyOAuthService   *service.WorkBuddyOAuthService
 	cfg                     *config.Config
 }
 
@@ -247,6 +248,10 @@ func (h *AccountHandler) SetUpstreamBillingProbeService(probe *service.UpstreamB
 
 func (h *AccountHandler) SetOllamaCloudUsageService(usage *service.OllamaCloudUsageService) {
 	h.ollamaCloudUsage = usage
+}
+
+func (h *AccountHandler) SetWorkBuddyOAuthService(oauth *service.WorkBuddyOAuthService) {
+	h.workBuddyOAuthService = oauth
 }
 
 // NewAccountHandler creates a new admin account handler
@@ -1698,7 +1703,7 @@ func (h *AccountHandler) refreshSingleAccount(ctx context.Context, account *serv
 		return nil, "", infraerrors.BadRequest("NOT_OAUTH", "cannot refresh non-OAuth account")
 	}
 	switch account.Platform {
-	case service.PlatformAnthropic, service.PlatformOpenAI, service.PlatformGemini, service.PlatformAntigravity, service.PlatformGrok, service.PlatformCursor:
+	case service.PlatformAnthropic, service.PlatformOpenAI, service.PlatformGemini, service.PlatformAntigravity, service.PlatformGrok, service.PlatformCursor, service.PlatformWorkBuddy:
 	default:
 		return nil, "", infraerrors.BadRequest("REFRESH_UNSUPPORTED", "this account type does not support credential refresh")
 	}
@@ -1799,6 +1804,15 @@ func (h *AccountHandler) refreshSingleAccount(ctx context.Context, account *serv
 		if baseURL := strings.TrimSpace(account.GetCredential("base_url")); baseURL != "" {
 			newCredentials["base_url"] = baseURL
 		}
+	} else if account.Platform == service.PlatformWorkBuddy {
+		if h.workBuddyOAuthService == nil {
+			return nil, "", fmt.Errorf("workbuddy oauth service is not configured")
+		}
+		refreshed, err := h.workBuddyOAuthService.RefreshAccountToken(ctx, account)
+		if err != nil {
+			return nil, "", fmt.Errorf("failed to refresh WorkBuddy credentials: %w", err)
+		}
+		newCredentials = refreshed
 	} else if account.Platform == service.PlatformAnthropic {
 		// Use Anthropic/Claude OAuth service to refresh token
 		tokenInfo, err := h.oauthService.RefreshAccountToken(ctx, account)

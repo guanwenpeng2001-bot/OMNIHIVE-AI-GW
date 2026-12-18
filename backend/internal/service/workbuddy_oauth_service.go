@@ -365,14 +365,16 @@ func (s *WorkBuddyOAuthService) RefreshAccountToken(ctx context.Context, a *Acco
 		if ok && now.Before(cached.expires) {
 			return cached.credentials, nil
 		}
-		proxy, e := a.EgressProxyURL(ctx)
+		refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+		defer cancel()
+		proxy, e := a.EgressProxyURL(refreshCtx)
 		if e != nil {
 			return nil, e
 		}
 		h := http.Header{}
 		h.Set("X-Refresh-Token", refresh)
 		h.Set("X-Auth-Refresh-Source", "plugin")
-		raw, e := s.call(ctx, a, proxy, http.MethodPost, "/v2/plugin/auth/token/refresh", map[string]any{}, h)
+		raw, e := s.call(refreshCtx, a, proxy, http.MethodPost, "/v2/plugin/auth/token/refresh", map[string]any{}, h)
 		if e != nil {
 			return nil, e
 		}

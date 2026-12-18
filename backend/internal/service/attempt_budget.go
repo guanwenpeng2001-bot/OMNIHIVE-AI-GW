@@ -23,7 +23,7 @@ import (
 
 // Limits are cumulative across account selection, repair and transport fallback.
 const DefaultGenerationAttempts = 1
-const DefaultGenerationDeadline = 5 * time.Minute
+const DefaultGenerationDeadline = 30 * time.Minute
 
 var ErrAttemptBudgetExhausted = errors.New("generation attempt budget exhausted")
 var ErrResponseCommitted = errors.New("downstream response committed; generation replay forbidden")
@@ -77,21 +77,41 @@ type AttemptBudget struct {
 	uncertain      bool
 	attempts       []*AttemptRecord
 	streamTurns    bool
+	turnDeadline   time.Duration
 	turn           int
 }
 
 // A WebSocket connection is long-lived; only a new client logical turn may
 // renew its budget. Reconnects and retries of the same turn cannot renew it.
 func WithStreamAttemptBudget(ctx context.Context) context.Context {
+	return WithStreamAttemptBudgetWithDeadline(ctx, DefaultGenerationDeadline)
+}
+
+// WithStreamAttemptBudgetWithDeadline installs a WebSocket attempt budget whose
+// logical turns use turnDeadline (falling back to DefaultGenerationDeadline if <= 0).
+func WithStreamAttemptBudgetWithDeadline(ctx context.Context, turnDeadline time.Duration) context.Context {
 	if AttemptBudgetFromContext(ctx) != nil {
 		return ctx
 	}
-	b := &AttemptBudget{response: new(lifecycle.Response), root: ctx, deadline: streamTurnDeadline(ctx), limit: DefaultGenerationAttempts, streamTurns: true}
+	if turnDeadline <= 0 {
+		turnDeadline = DefaultGenerationDeadline
+	}
+	b := &AttemptBudget{
+		response:     new(lifecycle.Response),
+		root:         ctx,
+		deadline:     streamTurnDeadline(ctx, turnDeadline),
+		limit:        DefaultGenerationAttempts,
+		streamTurns:  true,
+		turnDeadline: turnDeadline,
+	}
 	return context.WithValue(ctx, attemptBudgetKey{}, b)
 }
 
-func streamTurnDeadline(ctx context.Context) time.Time {
-	deadline := time.Now().Add(DefaultGenerationDeadline)
+func streamTurnDeadline(ctx context.Context, turnDeadline time.Duration) time.Time {
+	if turnDeadline <= 0 {
+		turnDeadline = DefaultGenerationDeadline
+	}
+	deadline := time.Now().Add(turnDeadline)
 	if root, ok := ctx.Deadline(); ok && root.Before(deadline) {
 		return root
 	}
@@ -109,7 +129,7 @@ func BeginAttemptStreamTurn(ctx context.Context, turn int) {
 		return
 	}
 	if b.turn > 0 {
-		b.deadline = streamTurnDeadline(b.root)
+		b.deadline = streamTurnDeadline(b.root, b.turnDeadline)
 		b.attempts = nil
 		b.response = new(lifecycle.Response)
 		b.pendingWS = nil
