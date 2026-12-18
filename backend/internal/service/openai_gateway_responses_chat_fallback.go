@@ -241,8 +241,10 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 	state.ToolSearchDeclared = toolSearch
 	state.NamespaceTools = namespaceTools
 	clientDisconnected := false
+	semanticCommitted := false
+	var pendingEvents []apicompat.ResponsesStreamEvent
 
-	writeEvents := func(events []apicompat.ResponsesStreamEvent) {
+	flushEvents := func(events []apicompat.ResponsesStreamEvent) {
 		if clientDisconnected || len(events) == 0 {
 			return
 		}
@@ -269,6 +271,33 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 		c.Writer.Flush()
 	}
 
+	writeEvents := func(events []apicompat.ResponsesStreamEvent) {
+		if clientDisconnected || len(events) == 0 {
+			return
+		}
+		if !semanticCommitted {
+			for _, ev := range events {
+				if ev.Type != "response.created" && ev.Type != "response.in_progress" {
+					semanticCommitted = true
+					break
+				}
+			}
+			if !semanticCommitted {
+				pendingEvents = append(pendingEvents, events...)
+				return
+			}
+			if len(pendingEvents) > 0 {
+				buffered := pendingEvents
+				pendingEvents = nil
+				flushEvents(buffered)
+				if clientDisconnected {
+					return
+				}
+			}
+		}
+		flushEvents(events)
+	}
+
 	scan := s.scanCCStream(c, resp, account, "openai responses chat fallback", requestID, startTime, func(chunk *apicompat.ChatCompletionsChunk) {
 		events := apicompat.ChatCompletionsChunkToResponsesEvents(chunk, state)
 		s.cacheReasoningItemsFromEvents(events)
@@ -276,6 +305,15 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 	})
 
 	if scan.Err != nil {
+		if !semanticCommitted && !clientDisconnected && !c.Writer.Written() &&
+			c.Request.Context().Err() == nil &&
+			!errors.Is(scan.Err, context.Canceled) &&
+			!errors.Is(scan.Err, context.DeadlineExceeded) {
+			return nil, &UpstreamFailoverError{
+				StatusCode:   http.StatusBadGateway,
+				ResponseBody: openAITransportFailoverBody,
+			}
+		}
 		return &OpenAIForwardResult{
 			UsageIncomplete:             true,
 			RequestID:                   requestID,
@@ -312,7 +350,14 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 
 	finalEvents := apicompat.FinalizeChatCompletionsResponsesStream(state)
 	s.cacheReasoningItemsFromEvents(finalEvents)
-	writeEvents(finalEvents)
+	if len(pendingEvents) > 0 {
+		buffered := pendingEvents
+		pendingEvents = nil
+		semanticCommitted = true
+		flushEvents(buffered)
+	}
+	semanticCommitted = true
+	flushEvents(finalEvents)
 	if !clientDisconnected {
 		writeStreamHeaders()
 		if _, err := fmt.Fprint(c.Writer, "data: [DONE]\n\n"); err != nil {
@@ -346,7 +391,9 @@ func chatChunkStartsResponsesOutput(chunk *apicompat.ChatCompletionsChunk) bool 
 		return false
 	}
 	for _, choice := range chunk.Choices {
-		if choice.Delta.Content != nil || choice.Delta.ReasoningContent != nil || len(choice.Delta.ToolCalls) > 0 {
+		if (choice.Delta.Content != nil && *choice.Delta.Content != "") ||
+			(choice.Delta.ReasoningContent != nil && *choice.Delta.ReasoningContent != "") ||
+			len(choice.Delta.ToolCalls) > 0 {
 			return true
 		}
 	}

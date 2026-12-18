@@ -1076,7 +1076,7 @@ func (state *opsCaptureWriterState) shouldCapture() bool {
 // - Streaming errors after the response has started (SSE) may still need explicit logging.
 func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		finishBudget := installAttemptBudget(c)
+		finishBudget := installAttemptBudgetWithDeadline(c, ops.GenerationDeadline())
 		defer finishBudget()
 		finishIngress := service.BeginOpsIngress()
 		defer finishIngress()

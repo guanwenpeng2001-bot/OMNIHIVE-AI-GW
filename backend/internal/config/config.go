@@ -73,6 +73,10 @@ type Config struct {
 	BoundedModelProbesEnabled bool `mapstructure:"bounded_model_probes_enabled"`
 	// ModelCatalogRefreshEnabled opts into periodic outbound catalog refreshes.
 	ModelCatalogRefreshEnabled bool `mapstructure:"model_catalog_refresh_enabled"`
+	// ModelCatalogRefreshIntervalMinutes controls the interval (in minutes) between
+	// periodic outbound model catalog refreshes when ModelCatalogRefreshEnabled is true.
+	// 0 falls back to the default (360 minutes = 6 hours).
+	ModelCatalogRefreshIntervalMinutes int `mapstructure:"model_catalog_refresh_interval_minutes"`
 
 	Server                  ServerConfig                  `mapstructure:"server"`
 	Log                     LogConfig                     `mapstructure:"log"`
@@ -1008,7 +1012,11 @@ type GatewayConfig struct {
 	AffinityHMACKeyVersion string `mapstructure:"affinity_hmac_key_version"`
 	// 等待上游响应头的超时时间（秒），0表示无超时
 	// 注意：这不影响流式数据传输，只控制等待响应头的时间
-	ResponseHeaderTimeout        int  `mapstructure:"response_header_timeout"`
+	ResponseHeaderTimeout int `mapstructure:"response_header_timeout"`
+	// GenerationDeadlineSeconds bounds total wall-clock duration (seconds) for a
+	// single generation request or WebSocket turn (including streaming).
+	// 0 uses the default (1800 seconds = 30 minutes).
+	GenerationDeadlineSeconds    int  `mapstructure:"generation_deadline_seconds"`
 	OpenAIInstructionsCacheHoist bool `mapstructure:"openai_instructions_cache_hoist"`
 	// OpenAIResponseHeaderTimeout: OpenAI/Codex 上游等待响应头的超时时间（秒），0表示无超时
 	// OpenAI/Codex 请求可能在上游排队较久；默认不使用通用响应头超时截断。
@@ -2489,10 +2497,12 @@ func setDefaults() {
 	viper.SetDefault("idempotency.cleanup_batch_size", 500)
 
 	viper.SetDefault("model_catalog_refresh_enabled", false)
+	viper.SetDefault("model_catalog_refresh_interval_minutes", 360)
 	viper.SetDefault("bounded_model_probes_enabled", false)
 
 	// Gateway
-	viper.SetDefault("gateway.response_header_timeout", 600) // 600秒(10分钟)等待上游响应头，LLM高负载时可能排队较久
+	viper.SetDefault("gateway.response_header_timeout", 600)     // 600秒(10分钟)等待上游响应头，LLM高负载时可能排队较久
+	viper.SetDefault("gateway.generation_deadline_seconds", 1800) // 1800秒(30分钟)单次生成请求总墙钟上限
 	viper.SetDefault("gateway.session_affinity_enabled", true)
 	viper.SetDefault("gateway.affinity_hmac_key", "")
 	viper.SetDefault("gateway.affinity_hmac_key_version", "")
@@ -3428,8 +3438,16 @@ func (c *Config) validate(allowMissingJWT bool) error {
 	if c.Gateway.ProxyProbeResponseReadMaxBytes <= 0 {
 		return fmt.Errorf("gateway.proxy_probe_response_read_max_bytes must be positive")
 	}
+	if c.ModelCatalogRefreshIntervalMinutes < 0 ||
+		(c.ModelCatalogRefreshIntervalMinutes > 0 && (c.ModelCatalogRefreshIntervalMinutes < 5 || c.ModelCatalogRefreshIntervalMinutes > 1440)) {
+		return fmt.Errorf("model_catalog_refresh_interval_minutes must be 0 or between 5-1440 minutes")
+	}
 	if c.Gateway.ResponseHeaderTimeout < 0 {
 		return fmt.Errorf("gateway.response_header_timeout must be non-negative")
+	}
+	if c.Gateway.GenerationDeadlineSeconds < 0 ||
+		(c.Gateway.GenerationDeadlineSeconds > 0 && (c.Gateway.GenerationDeadlineSeconds < 60 || c.Gateway.GenerationDeadlineSeconds > 7200)) {
+		return fmt.Errorf("gateway.generation_deadline_seconds must be 0 or between 60-7200 seconds")
 	}
 	if c.Gateway.OpenAIResponseHeaderTimeout < 0 {
 		return fmt.Errorf("gateway.openai_response_header_timeout must be non-negative")

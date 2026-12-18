@@ -308,7 +308,13 @@ func (s *OpenAIGatewayService) normalizeWorkBuddyResponse(ctx context.Context, a
 		}
 		if err != nil {
 			_ = original.Close()
-			return nil, errors.New("WorkBuddy stream ended before a response")
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, &UpstreamFailoverError{
+				StatusCode:   http.StatusBadGateway,
+				ResponseBody: openAITransportFailoverBody,
+			}
 		}
 	}
 	if prefix.Len() >= 4<<20 {

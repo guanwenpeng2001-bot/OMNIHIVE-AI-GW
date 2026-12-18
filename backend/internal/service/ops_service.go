@@ -93,6 +93,15 @@ type CleanupReloader interface {
 	Reload(ctx context.Context) error
 }
 
+// GenerationDeadline returns the configured wall-clock deadline for a single
+// generation request or WebSocket turn, falling back to DefaultGenerationDeadline.
+func (s *OpsService) GenerationDeadline() time.Duration {
+	if s != nil && s.cfg != nil && s.cfg.Gateway.GenerationDeadlineSeconds > 0 {
+		return time.Duration(s.cfg.Gateway.GenerationDeadlineSeconds) * time.Second
+	}
+	return DefaultGenerationDeadline
+}
+
 // SetCleanupReloader 由 wire 注入 cleanup hook（构造期循环依赖的解耦点）。
 func (s *OpsService) SetCleanupReloader(r CleanupReloader) {
 	if s == nil {

@@ -4,6 +4,19 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.11 - 2026-12-19
+
+### Added
+
+- Configurable generation wall-clock deadline (`gateway.generation_deadline_seconds`, default `1800` seconds, valid range `60-7200`) applied to both HTTP and WebSocket generation turns.
+- Configurable periodic model catalog refresh interval (`model_catalog_refresh_interval_minutes` / `MODEL_CATALOG_REFRESH_INTERVAL_MINUTES`, default `360` minutes, valid range `5-1440`), with immediate first-tick discovery for newly added active accounts when periodic refresh is enabled.
+
+### Fixed
+
+- `/v1/responses` Chat Completions fallback buffers non-semantic prelude events (`response.created`, `response.in_progress`) until the first semantic output chunk, allowing seamless account failover on early upstream stream resets or unexpected EOFs without committing partial downstream headers.
+- WorkBuddy SSE normalization converts pre-data stream termination into a failover error instead of aborting the request when the client has not disconnected.
+- Admin manual OAuth credential refresh (`POST /api/v1/admin/accounts/:id/refresh`) now supports WorkBuddy OAuth accounts.
+
 ## 0.3.10 - 2026-11-26
 
 ### Added

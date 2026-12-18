@@ -69,6 +69,7 @@ func ProvideAdminHandlers(
 	grokOAuthHandler.SetCredentialDraftService(credentialDrafts)
 	accountHandler.SetUpstreamBillingProbeService(upstreamBillingProbe)
 	accountHandler.SetOllamaCloudUsageService(ollamaCloudUsage)
+	accountHandler.SetWorkBuddyOAuthService(workBuddyOAuthHandler.Service())
 	accountHandler.SetDefaultWorkspaceResolver(workspaceService.DefaultWorkspaceID)
 	return &AdminHandlers{
 		Dashboard:              dashboardHandler,

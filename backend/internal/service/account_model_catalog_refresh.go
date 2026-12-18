@@ -15,10 +15,13 @@ type AccountModelCatalogLocker interface {
 	TryLockAccountModelCatalog(context.Context, int64) (func(), error)
 }
 
+const defaultModelCatalogRefreshInterval = 6 * time.Hour
+
 type catalogScheduledRefreshKey struct{}
 
 type catalogScheduledRefresh struct {
 	periodic bool
+	interval time.Duration
 }
 
 // Only invalidated catalogs need to be loaded when periodic refresh is off.
@@ -66,8 +69,15 @@ func (account *Account) ModelCatalogFreshness(now time.Time) (staleness, lastSuc
 }
 
 func accountCatalogScheduledRefreshDue(account *Account, now time.Time, periodic bool) bool {
+	return accountCatalogScheduledRefreshDueWithInterval(account, now, periodic, defaultModelCatalogRefreshInterval)
+}
+
+func accountCatalogScheduledRefreshDueWithInterval(account *Account, now time.Time, periodic bool, baseInterval time.Duration) bool {
 	if account == nil || account.Status != StatusActive {
 		return false
+	}
+	if baseInterval <= 0 {
+		baseInterval = defaultModelCatalogRefreshInterval
 	}
 	state := account.ModelCatalogState()
 	snapshot := account.GetUpstreamModelCatalog()
@@ -79,6 +89,11 @@ func accountCatalogScheduledRefreshDue(account *Account, now time.Time, periodic
 	if invalidated && (state.AttemptedIdentityRevision == nil || *state.AttemptedIdentityRevision != state.IdentityRevision) {
 		return true
 	}
+	// Newly created accounts without an initial catalog snapshot are discovered on
+	// the next tick once periodic refresh is enabled.
+	if periodic && snapshot == nil && state.AttemptedAt == "" {
+		return true
+	}
 	if !invalidated && !periodic {
 		return false
 	}
@@ -87,8 +102,16 @@ func accountCatalogScheduledRefreshDue(account *Account, now time.Time, periodic
 		latest = snapshot.ObservedAt
 	}
 	at, err := time.Parse(time.RFC3339Nano, latest)
-	// Stable per-account jitter spreads work across a 30 minute window on all replicas.
-	interval := 6*time.Hour + time.Duration((account.ID*2654435761)%1801-900)*time.Second
+	// Stable per-account jitter spreads work across replicas while staying bounded
+	// relative to the configured refresh interval.
+	maxJitter := min(15*time.Minute, baseInterval/4)
+	jitterSeconds := int64(maxJitter / time.Second)
+	var jitter time.Duration
+	if jitterSeconds > 0 {
+		span := jitterSeconds*2 + 1
+		jitter = time.Duration((account.ID*2654435761)%span-jitterSeconds) * time.Second
+	}
+	interval := baseInterval + jitter
 	return err != nil || !now.Before(at.Add(interval))
 }
 
@@ -126,7 +149,7 @@ func (s *ScheduledTestRunnerService) refreshDueCatalogs(ctx context.Context, now
 	defer wg.Wait()
 	for i := range accounts {
 		account := &accounts[i]
-		if !accountCatalogScheduledRefreshDue(account, now, s.catalogRefreshEnabled) {
+		if !accountCatalogScheduledRefreshDueWithInterval(account, now, s.catalogRefreshEnabled, s.catalogRefreshInterval) {
 			continue
 		}
 		select {
@@ -138,7 +161,7 @@ func (s *ScheduledTestRunnerService) refreshDueCatalogs(ctx context.Context, now
 		go func(account *Account) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			refresh := catalogScheduledRefresh{periodic: s.catalogRefreshEnabled}
+			refresh := catalogScheduledRefresh{periodic: s.catalogRefreshEnabled, interval: s.catalogRefreshInterval}
 			attemptCtx := context.WithValue(ctx, catalogScheduledRefreshKey{}, refresh)
 			_, err := s.accountTestSvc.ApplyAccountModelCatalog(attemptCtx, account, nil)
 			if err != nil && !errors.Is(err, ErrAccountModelCatalogConflict) {
