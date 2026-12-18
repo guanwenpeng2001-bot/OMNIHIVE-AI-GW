@@ -411,6 +411,82 @@ func (s *GitHubReleaseServiceSuite) TestFetchRecentReleases_Non200() {
 	require.Contains(s.T(), err.Error(), "403")
 }
 
+func (s *GitHubReleaseServiceSuite) TestFetchRecentReleases_RateLimitFallsBackToAtomFeed() {
+	atomXML := `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <title>OmniHive AI Gateway v0.3.11</title>
+    <updated>2026-12-18T18:22:16Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/test/repo/releases/tag/v0.3.11"/>
+  </entry>
+  <entry>
+    <title>OmniHive AI Gateway v0.3.10</title>
+    <updated>2026-11-26T09:32:43Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/test/repo/releases/tag/v0.3.10"/>
+  </entry>
+</feed>`
+
+	s.srv = newLocalTestServer(s.T(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/test/repo/releases":
+			w.WriteHeader(http.StatusForbidden)
+		case "/test/repo/releases.atom":
+			w.Header().Set("Content-Type", "application/atom+xml")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(atomXML))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+
+	s.client = &githubReleaseClient{
+		httpClient: &http.Client{
+			Transport: &testTransport{testServerURL: s.srv.URL},
+		},
+		downloadHTTPClient: &http.Client{},
+	}
+
+	releases, err := s.client.FetchRecentReleases(context.Background(), "test/repo", 15)
+	require.NoError(s.T(), err)
+	require.Len(s.T(), releases, 2)
+	require.Equal(s.T(), "v0.3.11", releases[0].TagName)
+	require.Equal(s.T(), "2026-12-18T18:22:16Z", releases[0].PublishedAt)
+	require.Equal(s.T(), "https://github.com/test/repo/releases/tag/v0.3.11", releases[0].HTMLURL)
+	require.NotEmpty(s.T(), releases[0].Assets)
+	require.Equal(s.T(), "v0.3.10", releases[1].TagName)
+}
+
+func (s *GitHubReleaseServiceSuite) TestFetchRecentReleases_RateLimitFallsBackToCachedAPI() {
+	calls := 0
+	s.srv = newLocalTestServer(s.T(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			w.Header().Set("ETag", `"etag-1"`)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`[{"tag_name":"v0.3.10","name":"Release 0.3.10"}]`))
+			return
+		}
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+
+	s.client = &githubReleaseClient{
+		httpClient: &http.Client{
+			Transport: &testTransport{testServerURL: s.srv.URL},
+		},
+		downloadHTTPClient: &http.Client{},
+	}
+
+	first, err := s.client.FetchRecentReleases(context.Background(), "test/repo", 10)
+	require.NoError(s.T(), err)
+	require.Len(s.T(), first, 1)
+
+	second, err := s.client.FetchRecentReleases(context.Background(), "test/repo", 10)
+	require.NoError(s.T(), err)
+	require.Len(s.T(), second, 1)
+	require.Equal(s.T(), "v0.3.10", second[0].TagName)
+}
+
 func (s *GitHubReleaseServiceSuite) TestFetchLatestRelease_Non200() {
 	s.srv = newLocalTestServer(s.T(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)

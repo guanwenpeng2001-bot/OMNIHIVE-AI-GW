@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"log/slog"
@@ -156,11 +157,90 @@ func (c *githubReleaseClient) FetchRecentReleases(ctx context.Context, repo stri
 	if perPage > 100 {
 		perPage = 100 // GitHub API hard limit
 	}
-	url := fmt.Sprintf("https://api.github.com/repos/%s/releases?per_page=%d", repo, perPage)
+	target := fmt.Sprintf("https://api.github.com/repos/%s/releases?per_page=%d", repo, perPage)
 
 	var releases []*service.GitHubRelease
-	if err := c.fetchAPIJSON(ctx, url, &releases); err != nil {
+	if err := c.fetchAPIJSON(ctx, target, &releases); err != nil {
+		if c.updateGitHubToken == "" && (strings.Contains(err.Error(), "403") || strings.Contains(err.Error(), "429")) {
+			if fallback, fbErr := c.fetchRecentReleasesAtom(ctx, repo, perPage); fbErr == nil && len(fallback) > 0 {
+				return fallback, nil
+			}
+		}
 		return nil, err
+	}
+	return releases, nil
+}
+
+func (c *githubReleaseClient) fetchRecentReleasesAtom(ctx context.Context, repo string, perPage int) ([]*service.GitHubRelease, error) {
+	atomURL := fmt.Sprintf("https://github.com/%s/releases.atom", repo)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, atomURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/atom+xml, application/xml")
+	req.Header.Set("User-Agent", "OmniHive-Updater")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("GitHub releases atom feed returned %d", resp.StatusCode)
+	}
+	var feed struct {
+		Entries []struct {
+			Title   string `xml:"title"`
+			Updated string `xml:"updated"`
+			Links   []struct {
+				Rel  string `xml:"rel,attr"`
+				Href string `xml:"href,attr"`
+			} `xml:"link"`
+		} `xml:"entry"`
+	}
+	if err := xml.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&feed); err != nil {
+		return nil, err
+	}
+	marker := "/" + repo + "/releases/tag/"
+	releases := make([]*service.GitHubRelease, 0, min(len(feed.Entries), perPage))
+	for _, entry := range feed.Entries {
+		if len(releases) >= perPage {
+			break
+		}
+		var pageURL, tag string
+		for _, link := range entry.Links {
+			u, parseErr := url.Parse(strings.TrimSpace(link.Href))
+			if parseErr != nil || u.Scheme != "https" || u.Host != "github.com" {
+				continue
+			}
+			idx := strings.Index(u.Path, marker)
+			if idx < 0 {
+				continue
+			}
+			decodedTag, unescErr := url.PathUnescape(strings.TrimPrefix(u.Path[idx:], marker))
+			if unescErr != nil || decodedTag == "" || strings.Contains(decodedTag, "/") {
+				continue
+			}
+			tag = decodedTag
+			pageURL = "https://github.com" + u.Path[idx:]
+			break
+		}
+		if tag == "" {
+			continue
+		}
+		name := strings.TrimSpace(entry.Title)
+		if name == "" {
+			name = tag
+		}
+		releases = append(releases, &service.GitHubRelease{
+			TagName:     tag,
+			Name:        name,
+			HTMLURL:     pageURL,
+			PublishedAt: strings.TrimSpace(entry.Updated),
+			Assets:      fallbackReleaseAssets(repo, tag, nil),
+		})
+	}
+	if len(releases) == 0 {
+		return nil, fmt.Errorf("GitHub releases atom feed contained no valid entries")
 	}
 	return releases, nil
 }
@@ -182,6 +262,9 @@ func (c *githubReleaseClient) fetchAPIJSON(ctx context.Context, target string, d
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusNotModified && found {
+		return json.Unmarshal(cached.body, destination)
+	}
+	if (resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests) && found {
 		return json.Unmarshal(cached.body, destination)
 	}
 	if resp.StatusCode != http.StatusOK {

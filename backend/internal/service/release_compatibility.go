@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"golang.org/x/mod/semver"
 )
@@ -80,17 +81,25 @@ func ResolveReleaseCompatibility(target, databaseFloor, artifactFloor string, fr
 // CheckReleaseManifest consumes a checksum-verified manifest, preserving the
 // v0.3.3 manifest contract while accepting SemVer prerelease floors.
 func CheckReleaseManifest(path, hash, target, databaseFloor string, fresh bool) (ReleaseEligibility, error) {
-	if err := verifyReleaseChecksum(path, hash); err != nil {
+	artifactFloor, err := parseVerifiedReleaseManifestFloor(path, hash, target)
+	if err != nil {
 		return ReleaseEligibility{}, err
+	}
+	return ResolveReleaseCompatibility(target, databaseFloor, artifactFloor, fresh)
+}
+
+func parseVerifiedReleaseManifestFloor(path, hash, target string) (string, error) {
+	if err := verifyReleaseChecksum(path, hash); err != nil {
+		return "", err
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return ReleaseEligibility{}, err
+		return "", err
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, maxReleaseManifestSize+1))
 	if err != nil {
-		return ReleaseEligibility{}, err
+		return "", err
 	}
 	var m struct {
 		Product string `json:"product"`
@@ -98,21 +107,21 @@ func CheckReleaseManifest(path, hash, target, databaseFloor string, fresh bool) 
 		Floor   string `json:"minimum_rollback_version"`
 	}
 	if len(data) > maxReleaseManifestSize {
-		return ReleaseEligibility{}, fmt.Errorf("release manifest exceeds size limit")
+		return "", fmt.Errorf("release manifest exceeds size limit")
 	}
 	if err := json.Unmarshal(data, &m); err != nil {
-		return ReleaseEligibility{}, err
+		return "", err
 	}
 	if m.Product != updateBinaryName {
-		return ReleaseEligibility{}, fmt.Errorf("wrong product in release manifest")
+		return "", fmt.Errorf("wrong product in release manifest")
 	}
 	if backupVersion(m.Version) == "" || backupVersion(m.Version) != backupVersion(target) {
-		return ReleaseEligibility{}, fmt.Errorf("release manifest version does not match requested release")
+		return "", fmt.Errorf("release manifest version does not match requested release")
 	}
 	if backupVersion(m.Floor) == "" {
-		return ReleaseEligibility{}, fmt.Errorf("invalid minimum rollback version")
+		return "", fmt.Errorf("invalid minimum rollback version")
 	}
-	return ResolveReleaseCompatibility(target, databaseFloor, m.Floor, fresh)
+	return m.Floor, nil
 }
 
 func (s *UpdateService) checkRelease(ctx context.Context, target, artifactFloor string) (ReleaseEligibility, error) {
@@ -140,9 +149,44 @@ func (s *UpdateService) rollbackCandidateEligibility(ctx context.Context, r *Git
 			return ReleaseEligibility{}, err
 		}
 	}
-	data, err := s.githubClient.FetchChecksumFile(ctx, checksums.DownloadURL)
+	cacheKey := r.TagName + "\x00" + archive.Name + "\x00" + checksums.DownloadURL + "\x00" + manifest.DownloadURL
+	s.manifestFloorMu.Lock()
+	cachedArtifactFloor, cached := s.manifestFloorCache[cacheKey]
+	s.manifestFloorMu.Unlock()
+	if cached {
+		floor, err := s.databaseRollbackFloor(ctx)
+		if err != nil {
+			return ReleaseEligibility{}, err
+		}
+		return ResolveReleaseCompatibility(r.TagName, floor, cachedArtifactFloor, false)
+	}
+
+	dir, err := os.MkdirTemp("", "omnihive-eligibility-*")
 	if err != nil {
-		return ReleaseEligibility{}, ErrUpdateCheckUnavailable.WithCause(err)
+		return ReleaseEligibility{}, err
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, manifest.Name)
+
+	var (
+		data        []byte
+		checksumErr error
+		manifestErr error
+		wg          sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		data, checksumErr = s.githubClient.FetchChecksumFile(ctx, checksums.DownloadURL)
+	}()
+	go func() {
+		defer wg.Done()
+		manifestErr = s.githubClient.DownloadFile(ctx, manifest.DownloadURL, path, maxReleaseManifestSize)
+	}()
+	wg.Wait()
+
+	if checksumErr != nil {
+		return ReleaseEligibility{}, ErrUpdateCheckUnavailable.WithCause(checksumErr)
 	}
 	if _, err := findReleaseChecksum(data, archive.Name); err != nil {
 		return ReleaseEligibility{}, err
@@ -151,18 +195,23 @@ func (s *UpdateService) rollbackCandidateEligibility(ctx context.Context, r *Git
 	if err != nil {
 		return ReleaseEligibility{}, err
 	}
-	dir, err := os.MkdirTemp("", "omnihive-eligibility-*")
+	if manifestErr != nil {
+		return ReleaseEligibility{}, ErrUpdateCheckUnavailable.WithCause(manifestErr)
+	}
+	artifactFloor, err := parseVerifiedReleaseManifestFloor(path, hash, r.TagName)
 	if err != nil {
 		return ReleaseEligibility{}, err
 	}
-	defer os.RemoveAll(dir)
-	path := dir + "/" + manifest.Name
-	if err := s.githubClient.DownloadFile(ctx, manifest.DownloadURL, path, maxReleaseManifestSize); err != nil {
-		return ReleaseEligibility{}, ErrUpdateCheckUnavailable.WithCause(err)
+	s.manifestFloorMu.Lock()
+	if s.manifestFloorCache == nil {
+		s.manifestFloorCache = make(map[string]string)
 	}
+	s.manifestFloorCache[cacheKey] = artifactFloor
+	s.manifestFloorMu.Unlock()
+
 	floor, err := s.databaseRollbackFloor(ctx)
 	if err != nil {
 		return ReleaseEligibility{}, err
 	}
-	return CheckReleaseManifest(path, hash, r.TagName, floor, false)
+	return ResolveReleaseCompatibility(r.TagName, floor, artifactFloor, false)
 }

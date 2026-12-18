@@ -384,7 +384,7 @@ func (s *AccountTestService) DiscoverModelCapabilities(ctx context.Context, acco
 	// Concrete mapping targets remain in the capability denominator even for an empty native list.
 	capabilityIDs := enrichIDs
 	profile := resolveCapabilityProfile(account)
-	nativeVersion := capabilityHash(body)
+	nativeVersion := canonicalNativeCatalogHash(models, catalog.Metadata, body)
 	for _, id := range enrichIDs {
 		m := catalog.Metadata[id]
 		m.ID = id
@@ -504,6 +504,20 @@ func (s *AccountTestService) DiscoverModelCapabilities(ctx context.Context, acco
 	catalog.DiscoveredModels = dedupeAndSortModelIDs(models)
 	// Only catalog projection can establish scoped completeness and eligibility.
 	return catalog, nil
+}
+
+func canonicalNativeCatalogHash(models []string, metadata map[string]UpstreamModelMetadata, fallbackBody []byte) string {
+	encoded, err := json.Marshal(struct {
+		Models   []string                         `json:"models"`
+		Metadata map[string]UpstreamModelMetadata `json:"metadata"`
+	}{
+		Models:   models,
+		Metadata: metadata,
+	})
+	if err != nil {
+		return capabilityHash(fallbackBody)
+	}
+	return capabilityHash(encoded)
 }
 
 func upstreamModelSyncStatusCode(err error) int {

@@ -4,6 +4,13 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.12 - 2026-12-19
+
+### Fixed
+
+- Parallelize rollback candidate eligibility checks and checksum/manifest downloads, cache verified release manifest floors in memory, increase the remote release lookup timeout to 25s, and fall back to cached API responses or the GitHub `releases.atom` feed when the GitHub API returns 403/429 rate limits.
+- Compute the native upstream model catalog evidence hash from canonical parsed models and metadata instead of raw HTTP response bytes, preventing false 409 review conflicts when applying WorkBuddy model catalogs.
+
 ## 0.3.11 - 2026-12-19
 
 ### Added
