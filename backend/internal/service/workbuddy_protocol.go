@@ -17,8 +17,12 @@ import (
 	"time"
 )
 
-const workBuddyVersion = "5.9.3"
-const workBuddyCLI = "2.165.0"
+const workBuddyVersion = "5.13.1"
+const workBuddyCLI = "2.185.0"
+const workBuddyAIVersion = "5.12.5"
+const workBuddyAICLI = "2.181.0"
+const workBuddyOpenAISDK = "7.39.0"
+const workBuddyNode = "v22.21.1"
 
 type workBuddySite struct{ ID, Endpoint, Domain, Platform, AppName string }
 
@@ -140,10 +144,24 @@ func applyWorkBuddySign(h http.Header, a *Account) {
 			h.Set("X-Tenant-Id", id)
 		}
 	}
-	for k, v := range map[string]string{"X-Product": "SaaS", "X-IDE-Type": "WorkBuddy", "X-IDE-Name": "WorkBuddy", "X-IDE-Version": workBuddyVersion, "X-Agent-Purpose": "conversation", "X-Agent-Intent": "craft", "X-Requested-With": "XMLHttpRequest", "User-Agent": "WorkBuddy/" + workBuddyVersion + " " + site.AppName + "/" + workBuddyVersion + " CLI/" + workBuddyCLI} {
+	app, cli := workBuddyVersion, workBuddyCLI
+	if site.ID == "global" {
+		app, cli = workBuddyAIVersion, workBuddyAICLI
+	}
+	for k, v := range map[string]string{"X-Product": "SaaS", "X-IDE-Type": "WorkBuddy", "X-IDE-Name": "WorkBuddy", "X-IDE-Version": app, "X-Agent-Purpose": "conversation", "X-Agent-Intent": "craft", "X-Requested-With": "XMLHttpRequest", "User-Agent": "WorkBuddy/" + app + " " + site.AppName + "/" + app + " CLI/" + cli} {
 		h.Set(k, v)
 	}
 }
+func workBuddyCustomModel(body []byte) bool {
+	var req struct {
+		Model string `json:"model"`
+	}
+	if json.Unmarshal(body, &req) != nil {
+		return false
+	}
+	return strings.HasPrefix(req.Model, "custom:") || strings.HasPrefix(req.Model, "custom-local:")
+}
+
 func applyWorkBuddyChatHeaders(h http.Header, a *Account, body []byte) {
 	applyWorkBuddySign(h, a)
 	osName := map[string]string{"linux": "Linux", "darwin": "MacOS", "windows": "Windows", "freebsd": "FreeBSD", "openbsd": "OpenBSD"}[runtime.GOOS]
@@ -154,8 +172,20 @@ func applyWorkBuddyChatHeaders(h http.Header, a *Account, body []byte) {
 	if arch == "" {
 		arch = "other:" + runtime.GOARCH
 	}
-	for k, v := range map[string]string{"Accept": "application/json", "X-Agent-Type": "main", "X-Agent-Runtime": "local-agent", "X-Stainless-Retry-Count": "0", "X-Stainless-Timeout": "1200", "X-Stainless-Lang": "js", "X-Stainless-Package-Version": "6.25.0", "X-Stainless-OS": osName, "X-Stainless-Arch": arch, "X-Stainless-Runtime": "node", "X-Stainless-Runtime-Version": "v22.21.1"} {
+	for k, v := range map[string]string{
+		"Accept": "application/json", "X-Agent-Type": "main", "X-Agent-Runtime": "local-agent",
+		"X-Stainless-Retry-Count": "0", "X-Stainless-Timeout": "1200", "X-Stainless-Lang": "js",
+		"X-Stainless-Package-Version": workBuddyOpenAISDK, "X-Stainless-OS": osName, "X-Stainless-Arch": arch,
+		"X-Stainless-Runtime": "node", "X-Stainless-Runtime-Version": workBuddyNode,
+		"X-Private-Data": "true",
+	} {
 		h.Set(k, v)
+	}
+	// A custom model (id prefix custom: or custom-local:) is an enterprise's own
+	// model. The CLI drops both of these on that request.
+	if workBuddyCustomModel(body) {
+		h.Del("X-Private-Data")
+		h.Del("X-Agent-Intent")
 	}
 	// Derive stable conversation/turn identities from user messages, scoped to
 	// the selected account. Tool continuations and retries retain the turn ID.

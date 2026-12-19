@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -36,8 +37,9 @@ func TestWorkBuddyLateQuotaAndBoundedPreamble(t *testing.T) {
 
 	emptyResp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(""))}
 	_, err = svc.normalizeWorkBuddyResponse(t.Context(), wbAccount("cn", "", AccountTypeOAuth), emptyResp, true)
+	require.ErrorContains(t, err, "WorkBuddy stream ended before a response")
 	var earlyFailover *UpstreamFailoverError
-	require.ErrorAs(t, err, &earlyFailover)
+	require.False(t, errors.As(err, &earlyFailover), "an accepted request must not be replayed on another account")
 }
 
 func TestWorkBuddyEmptySystemAndMalformedConfig(t *testing.T) {

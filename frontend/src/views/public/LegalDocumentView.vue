@@ -238,6 +238,7 @@ const renderedHtml = computed(() => {
   }
   const html = marked.parse(content) as string
   const fragment = DOMPurify.sanitize(html, { RETURN_DOM_FRAGMENT: true })
+  if (!fragment) return ''
   const walker = document.createTreeWalker(fragment, NodeFilter.SHOW_TEXT)
   while (walker.nextNode()) {
     walker.currentNode.textContent = walker.currentNode.textContent?.replace(/sub2api/gi, 'OmniHive') ?? ''

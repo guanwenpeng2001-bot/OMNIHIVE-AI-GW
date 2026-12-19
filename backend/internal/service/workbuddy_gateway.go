@@ -311,10 +311,9 @@ func (s *OpenAIGatewayService) normalizeWorkBuddyResponse(ctx context.Context, a
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			return nil, &UpstreamFailoverError{
-				StatusCode:   http.StatusBadGateway,
-				ResponseBody: openAITransportFailoverBody,
-			}
+			// WorkBuddy accepted the request with HTTP 200; replaying it on another
+			// account could bill twice, so this is not a failover.
+			return nil, fmt.Errorf("WorkBuddy stream ended before a response: %w", err)
 		}
 	}
 	if prefix.Len() >= 4<<20 {

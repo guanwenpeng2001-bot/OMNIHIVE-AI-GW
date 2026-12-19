@@ -48,6 +48,7 @@ export function sanitizeEmbeddedHtml(html: string): string {
     FORBID_ATTR: ['srcdoc'],
     RETURN_DOM_FRAGMENT: true,
   })
+  if (!fragment) return ''
   fragment.querySelectorAll('iframe').forEach((frame) => {
     frame.setAttribute('sandbox', embeddedSandbox)
     frame.setAttribute('referrerpolicy', 'no-referrer')

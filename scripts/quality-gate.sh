@@ -168,7 +168,12 @@ download_deb() {
   local url="$1" directory="$2" name
   name="$(basename "$url")"
   if [[ ! -f "${directory}/${name}" ]]; then
-    curl -fsSL --retry 3 --retry-delay 2 "$url" -o "${directory}/${name}.part"
+    # The Ubuntu pool drops superseded patch releases; Launchpad keeps every
+    # published binary, so the pinned version stays reproducible.
+    if ! curl -fsSL --retry 3 --retry-delay 2 "$url" -o "${directory}/${name}.part"; then
+      curl -fsSL --retry 3 --retry-delay 2 \
+        "https://launchpad.net/ubuntu/+archive/primary/+files/${name}" -o "${directory}/${name}.part"
+    fi
     mv "${directory}/${name}.part" "${directory}/${name}"
   fi
 }

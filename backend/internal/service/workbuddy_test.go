@@ -52,9 +52,17 @@ func TestWorkBuddySitesHeadersExpiry(t *testing.T) {
 			h := http.Header{}
 			a.Credentials["enterprise_id"] = "ent-1"
 			applyWorkBuddyChatHeaders(h, a, []byte(`{"messages":[{"role":"user","content":"hi"}]}`))
-			require.Equal(t, "WorkBuddy/5.9.3 "+workBuddySiteFor(a).AppName+"/5.9.3 CLI/2.165.0", h.Get("User-Agent"))
+			app, cli := workBuddyVersion, workBuddyCLI
+			if site == "global" {
+				app, cli = workBuddyAIVersion, workBuddyAICLI
+			}
+			require.Equal(t, "WorkBuddy/"+app+" "+workBuddySiteFor(a).AppName+"/"+app+" CLI/"+cli, h.Get("User-Agent"))
 			require.Equal(t, "local-agent", h.Get("X-Agent-Runtime"))
-			require.Equal(t, "6.25.0", h.Get("X-Stainless-Package-Version"))
+			require.Equal(t, "main", h.Get("X-Agent-Type"))
+			require.Equal(t, workBuddyOpenAISDK, h.Get("X-Stainless-Package-Version"))
+			require.Equal(t, workBuddyNode, h.Get("X-Stainless-Runtime-Version"))
+			require.Equal(t, "true", h.Get("X-Private-Data"))
+			require.Equal(t, "craft", h.Get("X-Agent-Intent"))
 			require.Equal(t, h.Get("X-Request-ID"), h.Get("X-Conversation-Message-ID"))
 			require.Len(t, h.Get("X-Conversation-ID"), 32)
 			require.Len(t, h.Get("X-Conversation-Request-ID"), 32)
@@ -70,6 +78,13 @@ func TestWorkBuddySitesHeadersExpiry(t *testing.T) {
 		}
 	}
 	a := wbAccount("cn", "", AccountTypeOAuth)
+	for _, model := range []string{"custom:ent-model", "custom-local:mine"} {
+		h := http.Header{}
+		applyWorkBuddyChatHeaders(h, a, []byte(`{"model":"`+model+`","messages":[{"role":"user","content":"hi"}]}`))
+		require.Empty(t, h.Get("X-Private-Data"), model)
+		require.Empty(t, h.Get("X-Agent-Intent"), model)
+		require.Equal(t, "main", h.Get("X-Agent-Type"), model)
+	}
 	for _, host := range []string{"team.sso.copilot.tencent.com", "team.copilot.qq.com", "team.sso.codebuddy.cn"} {
 		a.Credentials["domain"] = host
 		require.Equal(t, "https://"+host, workBuddyEndpoint(a))
