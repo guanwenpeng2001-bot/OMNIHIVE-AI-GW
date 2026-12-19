@@ -300,6 +300,15 @@
                 {{ t("admin.groups.compositeRoutes.suggestionsHint") }}
               </p>
             </div>
+            <div v-if="compositeRouteForm.match_type === 'exact'">
+              <label for="composite-aliases" class="input-label">{{ t("admin.groups.compositeRoutes.aliases") }}</label>
+              <textarea id="composite-aliases" v-model="compositeRouteForm.aliases"
+                rows="2" class="input" :disabled="busy" aria-describedby="composite-aliases-help"
+                placeholder="deepseek/deepseek-v4.1-flash" />
+              <p id="composite-aliases-help" class="mt-2 text-xs text-[var(--muted-foreground)]">
+                {{ t("admin.groups.compositeRoutes.aliasesHelp") }}
+              </p>
+            </div>
             <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div>
                 <label for="composite-match" class="input-label">{{

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/domain"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/modules/identity"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/ctxkey"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/gatewayerror"
@@ -31,6 +32,7 @@ type publicOpenAIModel struct {
 	Object          string `json:"object"`
 	Created         *int64 `json:"created,omitempty"`
 	OwnedBy         string `json:"owned_by"`
+	Vendor          string `json:"vendor"`
 	CreatedAtSource string `json:"created_at_source,omitempty"`
 }
 type publicAnthropicModel struct {
@@ -38,6 +40,7 @@ type publicAnthropicModel struct {
 	ID          string  `json:"id"`
 	Type        string  `json:"type"`
 	DisplayName string  `json:"display_name"`
+	Vendor      string  `json:"vendor"`
 	CreatedAt   *string `json:"created_at,omitempty"`
 	MaxTokens   *int64  `json:"max_tokens,omitempty"`
 }
@@ -73,6 +76,7 @@ func clientModelMetadata(observations []service.UpstreamModelMetadata) publicCli
 
 type publicCatalogModel struct {
 	ID              string              `json:"id"`
+	Vendor          string              `json:"vendor"`
 	CanonicalID     string              `json:"canonical_id"`
 	Aliases         []string            `json:"aliases"`
 	CreatedAt       *string             `json:"created_at"`
@@ -83,6 +87,7 @@ type publicCatalogModel struct {
 }
 type publicGoogleModel struct {
 	Name                       string   `json:"name"`
+	Vendor                     string   `json:"vendor"`
 	BaseModelID                string   `json:"baseModelId"`
 	Version                    string   `json:"version,omitempty"`
 	DisplayName                string   `json:"displayName"`
@@ -215,6 +220,9 @@ func (h *GatewayHandler) publicModels(ctx *gin.Context) {
 	}
 	ids := view.Models
 	if id := ctx.Param("model"); id != "" {
+		if canonical, ok := view.Aliases[strings.ToLower(id)]; ok && !containsPublicModel(ids, id) {
+			id = canonical
+		}
 		if !containsPublicModel(ids, id) {
 			gatewayerror.Write(ctx, 404, "model_not_found", "Model is not available")
 			return
@@ -286,7 +294,7 @@ func (h *GatewayHandler) publicModels(ctx *gin.Context) {
 				stamp = &value
 			}
 			clientMetadata := clientModelMetadata(metadata[id])
-			entries = append(entries, publicAnthropicModel{publicClientModelMetadata: clientMetadata, ID: id, Type: "model", DisplayName: id, CreatedAt: stamp, MaxTokens: clientMetadata.MaxOutputTokens})
+			entries = append(entries, publicAnthropicModel{publicClientModelMetadata: clientMetadata, ID: id, Type: "model", DisplayName: id, Vendor: domain.PublicModelVendor(id, platform), CreatedAt: stamp, MaxTokens: clientMetadata.MaxOutputTokens})
 		}
 		if ctx.Param("model") != "" {
 			ctx.JSON(200, entries[0])
@@ -311,7 +319,8 @@ func (h *GatewayHandler) publicModels(ctx *gin.Context) {
 		if created == nil {
 			source = ""
 		}
-		entries = append(entries, publicOpenAIModel{publicClientModelMetadata: clientModelMetadata(metadata[id]), ID: id, Name: id, Object: "model", OwnedBy: platform, Created: stamp, CreatedAtSource: source})
+		vendor := domain.PublicModelVendor(id, platform)
+		entries = append(entries, publicOpenAIModel{publicClientModelMetadata: clientModelMetadata(metadata[id]), ID: id, Name: id, Object: "model", OwnedBy: vendor, Vendor: vendor, Created: stamp, CreatedAtSource: source})
 	}
 	if ctx.Param("model") != "" {
 		ctx.JSON(200, entries[0])
@@ -329,6 +338,9 @@ func (h *GatewayHandler) ModelCatalog(ctx *gin.Context) {
 	ids := view.Models
 	next := ""
 	if id := ctx.Param("model"); id != "" {
+		if canonical, ok := view.Aliases[strings.ToLower(id)]; ok && !containsPublicModel(ids, id) {
+			id = canonical
+		}
 		if !containsPublicModel(ids, id) {
 			gatewayerror.Write(ctx, 404, "model_not_found", "Model is not available")
 			return
@@ -360,7 +372,7 @@ func (h *GatewayHandler) ModelCatalog(ctx *gin.Context) {
 			value := created.Format(time.RFC3339Nano)
 			stamp = &value
 		}
-		entries = append(entries, publicCatalogModel{ID: id, CanonicalID: canonical[id], Aliases: aliases, CreatedAt: stamp, CreatedAtSource: source, Capabilities: aggregatePublicMetadata(metadata[id]), ModelVersion: publicModelVersions(metadata[id]), Endpoints: publicExecutableEndpoints(view.ExecutableEndpoints[id])})
+		entries = append(entries, publicCatalogModel{ID: id, Vendor: domain.PublicModelVendor(id, platform), CanonicalID: canonical[id], Aliases: aliases, CreatedAt: stamp, CreatedAtSource: source, Capabilities: aggregatePublicMetadata(metadata[id]), ModelVersion: publicModelVersions(metadata[id]), Endpoints: publicExecutableEndpoints(view.ExecutableEndpoints[id])})
 	}
 	if ctx.Param("model") != "" {
 		ctx.JSON(200, gin.H{"model": entries[0], "revision": view.Revision, "fully_enumerable": view.FullyEnumerable})
@@ -369,13 +381,16 @@ func (h *GatewayHandler) ModelCatalog(ctx *gin.Context) {
 	ctx.JSON(200, gin.H{"data": entries, "revision": view.Revision, "fully_enumerable": view.FullyEnumerable, "next_cursor": next})
 }
 func (h *GatewayHandler) publicGoogleModels(ctx *gin.Context) {
-	view, metadata, _, ok := h.publicModelView(ctx)
+	view, metadata, platform, ok := h.publicModelView(ctx)
 	if !ok {
 		return
 	}
 	ids := view.Models
 	next := ""
 	if id := ctx.Param("model"); id != "" {
+		if canonical, ok := view.Aliases[strings.ToLower(id)]; ok && !containsPublicModel(ids, id) {
+			id = canonical
+		}
 		if !containsPublicModel(ids, id) {
 			gatewayerror.Write(ctx, 404, "model_not_found", "Model is not available")
 			return
@@ -393,7 +408,9 @@ func (h *GatewayHandler) publicGoogleModels(ctx *gin.Context) {
 	}
 	entries := make([]publicGoogleModel, 0, len(ids))
 	for _, id := range ids {
-		entries = append(entries, publicGoogleModelEntry(view, metadata, id))
+		entry := publicGoogleModelEntry(view, metadata, id)
+		entry.Vendor = domain.PublicModelVendor(id, platform)
+		entries = append(entries, entry)
 	}
 	if ctx.Param("model") != "" {
 		ctx.JSON(http.StatusOK, entries[0])

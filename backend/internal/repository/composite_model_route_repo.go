@@ -58,6 +58,9 @@ func (r *compositeModelRouteRepository) Create(ctx context.Context, route *servi
 		SetPriority(route.Priority).
 		SetEnabled(route.Enabled).
 		SetNotes(route.Notes)
+	if len(route.Aliases) > 0 {
+		create.SetAliases(route.Aliases)
+	}
 	if len(orderedTargets) > 0 {
 		create = create.SetOrderedTargets(orderedTargets)
 	}
@@ -93,6 +96,11 @@ func (r *compositeModelRouteRepository) Update(ctx context.Context, route *servi
 		SetPriority(route.Priority).
 		SetEnabled(route.Enabled).
 		SetNotes(route.Notes)
+	if len(route.Aliases) > 0 {
+		update.SetAliases(route.Aliases)
+	} else {
+		update.ClearAliases()
+	}
 	if len(orderedTargets) == 0 {
 		update = update.ClearOrderedTargets()
 	} else {
@@ -139,6 +147,7 @@ func compositeModelRouteEntityToService(row *dbent.CompositeModelRoute) *service
 		ID:             row.ID,
 		GroupID:        row.GroupID,
 		PublicModel:    row.PublicModel,
+		Aliases:        row.Aliases,
 		MatchType:      row.MatchType,
 		TargetPlatform: row.TargetPlatform,
 		AccountType:    row.AccountType,

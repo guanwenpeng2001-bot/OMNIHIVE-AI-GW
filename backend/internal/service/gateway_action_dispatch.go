@@ -6,6 +6,7 @@ import (
 	"errors"
 	"github.com/gin-gonic/gin"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/domain"
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/gatewayerror"
 	pkghttputil "github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/httputil"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/logger"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/requestmodel"
@@ -67,6 +68,12 @@ func (d *GatewayActionDispatch) Handler(action string) gin.HandlerFunc {
 		}
 		if platform == PlatformComposite && action == "realtime" {
 			platform = pinUnresolvedCompositeGrokTarget(requestContext)
+		}
+		if platform == PlatformComposite && (action == "chat" || action == "responses" || action == "messages") && requestContext.GetBool("composite_model_unresolved") {
+			MarkOpsClientBusinessLimited(requestContext, OpsClientBusinessLimitedReasonLocalModelConfiguration)
+			gatewayerror.Write(requestContext, http.StatusNotFound, "model_not_found", "Model is not available for this API key")
+			requestContext.Abort()
+			return
 		}
 		descriptor := domain.PlatformAction(domain.ActionIdentity{Platform: platform, HostedAccountType: RequiredRouteAccountType(requestContext.Request.Context())}, action)
 		handler := d.handlers[descriptor.Adapter]
@@ -358,6 +365,9 @@ func CompositeTargetPlatformMiddleware(resolver *CompositeRouteResolver) gin.Han
 			if err != nil {
 				abortCompositeRouteResolution(c, apiKey.Group.ID, err)
 				return
+			}
+			if !decision.Matched {
+				c.Set("composite_model_unresolved", true)
 			}
 			if decision.Matched {
 				c.Request = c.Request.WithContext(WithCompositeRouteDecision(c.Request.Context(), decision))

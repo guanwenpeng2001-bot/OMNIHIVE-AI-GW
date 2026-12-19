@@ -4,6 +4,20 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.14 - 2026-12-19
+
+### Added
+
+- Exact composite routes can declare alternative public model spellings (`aliases`, up to 32). Lookups are case-insensitive and limited to the same model family, version and tier: `deepseek/deepseek-v4.1-flash` matches `deepseek-v4.1-flash`, while `-fast`, `-lite`, dated snapshots, free variants and other suffixes remain separate. Admin route dialogs can edit aliases for exact routes.
+- Public composite model lists keep only the canonical route name; aliases resolve on requests and single-model lookups but are hidden from the list. A route is listed when any ordered fallback target has a schedulable account on its platform.
+- Public model lists and details report the first-party vendor in `owned_by` (OpenAI) and `vendor` (OpenAI, Anthropic, catalog and Gemini shapes): DeepSeek, Moonshot for Kimi, Zhipu for GLM, Alibaba for Qwen, Tencent for Hunyuan, and so on. Relay platform names never appear; unknown names fall back to `omnihive`.
+
+### Fixed
+
+- A composite-group request whose model cannot be resolved no longer reaches the dispatcher and fails with 400 `action_not_implemented`; chat, responses and messages endpoints return 404 `model_not_found`.
+- Failover across a route's targets uses the serving target's upstream model for pricing, including deferred usage workers, so an aliased request served by a fallback platform is priced by that platform's model.
+
+
 ## 0.3.13 - 2026-12-19
 
 ### Changed

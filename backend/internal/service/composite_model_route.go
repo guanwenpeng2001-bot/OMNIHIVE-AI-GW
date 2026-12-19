@@ -50,6 +50,7 @@ type CompositeModelRoute struct {
 	ID             int64                  `json:"id"`
 	GroupID        int64                  `json:"group_id"`
 	PublicModel    string                 `json:"public_model"`
+	Aliases        []string               `json:"aliases,omitempty"`
 	MatchType      string                 `json:"match_type"`
 	AccountType    string                 `json:"account_type,omitempty"`
 	TargetPlatform string                 `json:"target_platform"`
@@ -69,6 +70,7 @@ type CompositeRoutePreviewRequest struct {
 }
 
 type CompositeRouteDecision struct {
+	RequestedAlias string                 `json:"requested_alias,omitempty"`
 	Matched        bool                   `json:"matched"`
 	Source         string                 `json:"source"`
 	GroupID        int64                  `json:"group_id"`
@@ -87,6 +89,7 @@ type CompositeRouteDecision struct {
 }
 
 type CompositeRouteInput struct {
+	Aliases        []string `json:"aliases,omitempty"`
 	AccountTypeSet bool
 	PublicModel    string
 	MatchType      string
@@ -165,6 +168,23 @@ func normalizeCompositeRouteInput(input CompositeRouteInput) (CompositeRouteInpu
 	// 都塌缩成固定的 deepseek-v4）。显式填写 upstream_model 时任何模式都原样固定转发。
 	if input.UpstreamModel == "" && input.MatchType == CompositeRouteMatchExact {
 		input.UpstreamModel = input.PublicModel
+	}
+	if len(input.Aliases) > 0 {
+		if input.MatchType != CompositeRouteMatchExact || len(input.Aliases) > 32 {
+			return input, infraerrors.BadRequest("INVALID_COMPOSITE_ALIAS", "Only exact routes support up to 32 aliases")
+		}
+		seen := map[string]bool{strings.ToLower(input.PublicModel): true}
+		aliases := make([]string, 0, len(input.Aliases))
+		for _, raw := range input.Aliases {
+			alias := strings.TrimSpace(raw)
+			key := strings.ToLower(alias)
+			if alias == "" || len(alias) > 200 || strings.ContainsAny(alias, "*? \r\n\t") || seen[key] || compositeFamilyKey(alias) != compositeFamilyKey(input.PublicModel) {
+				return input, infraerrors.BadRequest("INVALID_COMPOSITE_ALIAS", "Aliases must be distinct spellings of the same model and tier")
+			}
+			seen[key] = true
+			aliases = append(aliases, alias)
+		}
+		input.Aliases = aliases
 	}
 	input.Notes = strings.TrimSpace(input.Notes)
 	return input, nil

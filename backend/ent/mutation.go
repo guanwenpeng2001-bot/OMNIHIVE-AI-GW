@@ -21447,6 +21447,8 @@ type CompositeModelRouteMutation struct {
 	addpriority           *int
 	enabled               *bool
 	notes                 *string
+	aliases               *[]string
+	appendaliases         []string
 	ordered_targets       *jsontext.Value
 	appendordered_targets jsontext.Value
 	clearedFields         map[string]struct{}
@@ -22069,6 +22071,71 @@ func (m *CompositeModelRouteMutation) ResetNotes() {
 	delete(m.clearedFields, compositemodelroute.FieldNotes)
 }
 
+// SetAliases sets the "aliases" field.
+func (m *CompositeModelRouteMutation) SetAliases(s []string) {
+	m.aliases = &s
+	m.appendaliases = nil
+}
+
+// Aliases returns the value of the "aliases" field in the mutation.
+func (m *CompositeModelRouteMutation) Aliases() (r []string, exists bool) {
+	v := m.aliases
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAliases returns the old "aliases" field's value of the CompositeModelRoute entity.
+// If the CompositeModelRoute object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CompositeModelRouteMutation) OldAliases(ctx context.Context) (v []string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAliases is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAliases requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAliases: %w", err)
+	}
+	return oldValue.Aliases, nil
+}
+
+// AppendAliases adds s to the "aliases" field.
+func (m *CompositeModelRouteMutation) AppendAliases(s []string) {
+	m.appendaliases = append(m.appendaliases, s...)
+}
+
+// AppendedAliases returns the list of values that were appended to the "aliases" field in this mutation.
+func (m *CompositeModelRouteMutation) AppendedAliases() ([]string, bool) {
+	if len(m.appendaliases) == 0 {
+		return nil, false
+	}
+	return m.appendaliases, true
+}
+
+// ClearAliases clears the value of the "aliases" field.
+func (m *CompositeModelRouteMutation) ClearAliases() {
+	m.aliases = nil
+	m.appendaliases = nil
+	m.clearedFields[compositemodelroute.FieldAliases] = struct{}{}
+}
+
+// AliasesCleared returns if the "aliases" field was cleared in this mutation.
+func (m *CompositeModelRouteMutation) AliasesCleared() bool {
+	_, ok := m.clearedFields[compositemodelroute.FieldAliases]
+	return ok
+}
+
+// ResetAliases resets all changes to the "aliases" field.
+func (m *CompositeModelRouteMutation) ResetAliases() {
+	m.aliases = nil
+	m.appendaliases = nil
+	delete(m.clearedFields, compositemodelroute.FieldAliases)
+}
+
 // SetOrderedTargets sets the "ordered_targets" field.
 func (m *CompositeModelRouteMutation) SetOrderedTargets(j jsontext.Value) {
 	m.ordered_targets = &j
@@ -22195,7 +22262,7 @@ func (m *CompositeModelRouteMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *CompositeModelRouteMutation) Fields() []string {
-	fields := make([]string, 0, 14)
+	fields := make([]string, 0, 15)
 	if m.created_at != nil {
 		fields = append(fields, compositemodelroute.FieldCreatedAt)
 	}
@@ -22235,6 +22302,9 @@ func (m *CompositeModelRouteMutation) Fields() []string {
 	if m.notes != nil {
 		fields = append(fields, compositemodelroute.FieldNotes)
 	}
+	if m.aliases != nil {
+		fields = append(fields, compositemodelroute.FieldAliases)
+	}
 	if m.ordered_targets != nil {
 		fields = append(fields, compositemodelroute.FieldOrderedTargets)
 	}
@@ -22272,6 +22342,8 @@ func (m *CompositeModelRouteMutation) Field(name string) (ent.Value, bool) {
 		return m.Enabled()
 	case compositemodelroute.FieldNotes:
 		return m.Notes()
+	case compositemodelroute.FieldAliases:
+		return m.Aliases()
 	case compositemodelroute.FieldOrderedTargets:
 		return m.OrderedTargets()
 	}
@@ -22309,6 +22381,8 @@ func (m *CompositeModelRouteMutation) OldField(ctx context.Context, name string)
 		return m.OldEnabled(ctx)
 	case compositemodelroute.FieldNotes:
 		return m.OldNotes(ctx)
+	case compositemodelroute.FieldAliases:
+		return m.OldAliases(ctx)
 	case compositemodelroute.FieldOrderedTargets:
 		return m.OldOrderedTargets(ctx)
 	}
@@ -22411,6 +22485,13 @@ func (m *CompositeModelRouteMutation) SetField(name string, value ent.Value) err
 		}
 		m.SetNotes(v)
 		return nil
+	case compositemodelroute.FieldAliases:
+		v, ok := value.([]string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAliases(v)
+		return nil
 	case compositemodelroute.FieldOrderedTargets:
 		v, ok := value.(jsontext.Value)
 		if !ok {
@@ -22469,6 +22550,9 @@ func (m *CompositeModelRouteMutation) ClearedFields() []string {
 	if m.FieldCleared(compositemodelroute.FieldNotes) {
 		fields = append(fields, compositemodelroute.FieldNotes)
 	}
+	if m.FieldCleared(compositemodelroute.FieldAliases) {
+		fields = append(fields, compositemodelroute.FieldAliases)
+	}
 	if m.FieldCleared(compositemodelroute.FieldOrderedTargets) {
 		fields = append(fields, compositemodelroute.FieldOrderedTargets)
 	}
@@ -22491,6 +22575,9 @@ func (m *CompositeModelRouteMutation) ClearField(name string) error {
 		return nil
 	case compositemodelroute.FieldNotes:
 		m.ClearNotes()
+		return nil
+	case compositemodelroute.FieldAliases:
+		m.ClearAliases()
 		return nil
 	case compositemodelroute.FieldOrderedTargets:
 		m.ClearOrderedTargets()
@@ -22541,6 +22628,9 @@ func (m *CompositeModelRouteMutation) ResetField(name string) error {
 		return nil
 	case compositemodelroute.FieldNotes:
 		m.ResetNotes()
+		return nil
+	case compositemodelroute.FieldAliases:
+		m.ResetAliases()
 		return nil
 	case compositemodelroute.FieldOrderedTargets:
 		m.ResetOrderedTargets()

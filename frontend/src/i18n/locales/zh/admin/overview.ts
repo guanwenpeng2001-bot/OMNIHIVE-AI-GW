@@ -996,6 +996,8 @@ export default {
         preview: '预览',
         matched: '已匹配',
         notMatched: '未匹配',
+        aliases: '模型别名',
+        aliasesHelp: '填写同一模型带厂商前缀的名称，用逗号分隔。目录只展示公开模型名，不合并不同版本、档位或免费版。',
         publicModelRequired: '请输入公开模型',
         targetsRequired: '请至少配置一个路由目标',
         targetsEnabledRequired: '请至少启用一个路由目标',

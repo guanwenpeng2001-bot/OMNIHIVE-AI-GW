@@ -63,15 +63,28 @@ func (r *CompositeRouteResolver) Resolve(ctx context.Context, groupID int64, mod
 				return decision, nil
 			}
 			primary := targets[0]
+			publicModel := model
+			var requestedAlias string
+			if route.MatchType == CompositeRouteMatchExact && len(route.Aliases) > 0 {
+				publicModel = strings.TrimSpace(route.PublicModel)
+				if publicModel != model {
+					requestedAlias = model
+				}
+				if !visibleModelPolicyAllows(ctx, publicModel) || !visibleModelPolicyAllows(ctx, model) {
+					decision.Reason = "model is not available for this key"
+					return decision, nil
+				}
+			}
 			upstreamModel := strings.TrimSpace(primary.UpstreamModel)
 			if upstreamModel == "" {
-				upstreamModel = model
+				upstreamModel = publicModel
 			}
 			return CompositeRouteDecision{
 				Matched:        true,
 				Source:         CompositeRouteSourceExplicit,
 				GroupID:        groupID,
-				PublicModel:    model,
+				PublicModel:    publicModel,
+				RequestedAlias: requestedAlias,
 				TargetPlatform: primary.TargetPlatform,
 				AccountType:    primary.AccountType,
 				UpstreamModel:  upstreamModel,
@@ -176,10 +189,14 @@ func matchCompositeRoute(routes []CompositeModelRoute, model, endpoint string) (
 		prefixLen := len(publicModel)
 		switch route.MatchType {
 		case CompositeRouteMatchExact:
-			if publicModel != model {
+			switch {
+			case publicModel == model:
+				matchStrength = 3
+			case compositeAliasMatches(route, model):
+				matchStrength = 2
+			default:
 				continue
 			}
-			matchStrength = 2
 		case CompositeRouteMatchPrefix:
 			if !strings.HasPrefix(model, publicModel) {
 				continue

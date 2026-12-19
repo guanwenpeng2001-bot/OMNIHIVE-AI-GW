@@ -210,6 +210,24 @@ func (_u *CompositeModelRouteUpdate) ClearNotes() *CompositeModelRouteUpdate {
 	return _u
 }
 
+// SetAliases sets the "aliases" field.
+func (_u *CompositeModelRouteUpdate) SetAliases(v []string) *CompositeModelRouteUpdate {
+	_u.mutation.SetAliases(v)
+	return _u
+}
+
+// AppendAliases appends value to the "aliases" field.
+func (_u *CompositeModelRouteUpdate) AppendAliases(v []string) *CompositeModelRouteUpdate {
+	_u.mutation.AppendAliases(v)
+	return _u
+}
+
+// ClearAliases clears the value of the "aliases" field.
+func (_u *CompositeModelRouteUpdate) ClearAliases() *CompositeModelRouteUpdate {
+	_u.mutation.ClearAliases()
+	return _u
+}
+
 // SetOrderedTargets sets the "ordered_targets" field.
 func (_u *CompositeModelRouteUpdate) SetOrderedTargets(v jsontext.Value) *CompositeModelRouteUpdate {
 	_u.mutation.SetOrderedTargets(v)
@@ -377,6 +395,17 @@ func (_u *CompositeModelRouteUpdate) sqlSave(ctx context.Context) (_node int, er
 	}
 	if _u.mutation.NotesCleared() {
 		_spec.ClearField(compositemodelroute.FieldNotes, field.TypeString)
+	}
+	if value, ok := _u.mutation.Aliases(); ok {
+		_spec.SetField(compositemodelroute.FieldAliases, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.AppendedAliases(); ok {
+		_spec.AddModifier(func(u *sql.UpdateBuilder) {
+			sqljson.Append(u, compositemodelroute.FieldAliases, value)
+		})
+	}
+	if _u.mutation.AliasesCleared() {
+		_spec.ClearField(compositemodelroute.FieldAliases, field.TypeJSON)
 	}
 	if value, ok := _u.mutation.OrderedTargets(); ok {
 		_spec.SetField(compositemodelroute.FieldOrderedTargets, field.TypeJSON, value)
@@ -617,6 +646,24 @@ func (_u *CompositeModelRouteUpdateOne) ClearNotes() *CompositeModelRouteUpdateO
 	return _u
 }
 
+// SetAliases sets the "aliases" field.
+func (_u *CompositeModelRouteUpdateOne) SetAliases(v []string) *CompositeModelRouteUpdateOne {
+	_u.mutation.SetAliases(v)
+	return _u
+}
+
+// AppendAliases appends value to the "aliases" field.
+func (_u *CompositeModelRouteUpdateOne) AppendAliases(v []string) *CompositeModelRouteUpdateOne {
+	_u.mutation.AppendAliases(v)
+	return _u
+}
+
+// ClearAliases clears the value of the "aliases" field.
+func (_u *CompositeModelRouteUpdateOne) ClearAliases() *CompositeModelRouteUpdateOne {
+	_u.mutation.ClearAliases()
+	return _u
+}
+
 // SetOrderedTargets sets the "ordered_targets" field.
 func (_u *CompositeModelRouteUpdateOne) SetOrderedTargets(v jsontext.Value) *CompositeModelRouteUpdateOne {
 	_u.mutation.SetOrderedTargets(v)
@@ -814,6 +861,17 @@ func (_u *CompositeModelRouteUpdateOne) sqlSave(ctx context.Context) (_node *Com
 	}
 	if _u.mutation.NotesCleared() {
 		_spec.ClearField(compositemodelroute.FieldNotes, field.TypeString)
+	}
+	if value, ok := _u.mutation.Aliases(); ok {
+		_spec.SetField(compositemodelroute.FieldAliases, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.AppendedAliases(); ok {
+		_spec.AddModifier(func(u *sql.UpdateBuilder) {
+			sqljson.Append(u, compositemodelroute.FieldAliases, value)
+		})
+	}
+	if _u.mutation.AliasesCleared() {
+		_spec.ClearField(compositemodelroute.FieldAliases, field.TypeJSON)
 	}
 	if value, ok := _u.mutation.OrderedTargets(); ok {
 		_spec.SetField(compositemodelroute.FieldOrderedTargets, field.TypeJSON, value)

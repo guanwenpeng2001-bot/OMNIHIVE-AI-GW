@@ -190,6 +190,12 @@ func (_c *CompositeModelRouteCreate) SetNillableNotes(v *string) *CompositeModel
 	return _c
 }
 
+// SetAliases sets the "aliases" field.
+func (_c *CompositeModelRouteCreate) SetAliases(v []string) *CompositeModelRouteCreate {
+	_c.mutation.SetAliases(v)
+	return _c
+}
+
 // SetOrderedTargets sets the "ordered_targets" field.
 func (_c *CompositeModelRouteCreate) SetOrderedTargets(v jsontext.Value) *CompositeModelRouteCreate {
 	_c.mutation.SetOrderedTargets(v)
@@ -426,6 +432,10 @@ func (_c *CompositeModelRouteCreate) createSpec() (*CompositeModelRoute, *sqlgra
 		_spec.SetField(compositemodelroute.FieldNotes, field.TypeString, value)
 		_node.Notes = &value
 	}
+	if value, ok := _c.mutation.Aliases(); ok {
+		_spec.SetField(compositemodelroute.FieldAliases, field.TypeJSON, value)
+		_node.Aliases = value
+	}
 	if value, ok := _c.mutation.OrderedTargets(); ok {
 		_spec.SetField(compositemodelroute.FieldOrderedTargets, field.TypeJSON, value)
 		_node.OrderedTargets = value
@@ -658,6 +668,24 @@ func (u *CompositeModelRouteUpsert) UpdateNotes() *CompositeModelRouteUpsert {
 // ClearNotes clears the value of the "notes" field.
 func (u *CompositeModelRouteUpsert) ClearNotes() *CompositeModelRouteUpsert {
 	u.SetNull(compositemodelroute.FieldNotes)
+	return u
+}
+
+// SetAliases sets the "aliases" field.
+func (u *CompositeModelRouteUpsert) SetAliases(v []string) *CompositeModelRouteUpsert {
+	u.Set(compositemodelroute.FieldAliases, v)
+	return u
+}
+
+// UpdateAliases sets the "aliases" field to the value that was provided on create.
+func (u *CompositeModelRouteUpsert) UpdateAliases() *CompositeModelRouteUpsert {
+	u.SetExcluded(compositemodelroute.FieldAliases)
+	return u
+}
+
+// ClearAliases clears the value of the "aliases" field.
+func (u *CompositeModelRouteUpsert) ClearAliases() *CompositeModelRouteUpsert {
+	u.SetNull(compositemodelroute.FieldAliases)
 	return u
 }
 
@@ -910,6 +938,27 @@ func (u *CompositeModelRouteUpsertOne) UpdateNotes() *CompositeModelRouteUpsertO
 func (u *CompositeModelRouteUpsertOne) ClearNotes() *CompositeModelRouteUpsertOne {
 	return u.Update(func(s *CompositeModelRouteUpsert) {
 		s.ClearNotes()
+	})
+}
+
+// SetAliases sets the "aliases" field.
+func (u *CompositeModelRouteUpsertOne) SetAliases(v []string) *CompositeModelRouteUpsertOne {
+	return u.Update(func(s *CompositeModelRouteUpsert) {
+		s.SetAliases(v)
+	})
+}
+
+// UpdateAliases sets the "aliases" field to the value that was provided on create.
+func (u *CompositeModelRouteUpsertOne) UpdateAliases() *CompositeModelRouteUpsertOne {
+	return u.Update(func(s *CompositeModelRouteUpsert) {
+		s.UpdateAliases()
+	})
+}
+
+// ClearAliases clears the value of the "aliases" field.
+func (u *CompositeModelRouteUpsertOne) ClearAliases() *CompositeModelRouteUpsertOne {
+	return u.Update(func(s *CompositeModelRouteUpsert) {
+		s.ClearAliases()
 	})
 }
 
@@ -1331,6 +1380,27 @@ func (u *CompositeModelRouteUpsertBulk) UpdateNotes() *CompositeModelRouteUpsert
 func (u *CompositeModelRouteUpsertBulk) ClearNotes() *CompositeModelRouteUpsertBulk {
 	return u.Update(func(s *CompositeModelRouteUpsert) {
 		s.ClearNotes()
+	})
+}
+
+// SetAliases sets the "aliases" field.
+func (u *CompositeModelRouteUpsertBulk) SetAliases(v []string) *CompositeModelRouteUpsertBulk {
+	return u.Update(func(s *CompositeModelRouteUpsert) {
+		s.SetAliases(v)
+	})
+}
+
+// UpdateAliases sets the "aliases" field to the value that was provided on create.
+func (u *CompositeModelRouteUpsertBulk) UpdateAliases() *CompositeModelRouteUpsertBulk {
+	return u.Update(func(s *CompositeModelRouteUpsert) {
+		s.UpdateAliases()
+	})
+}
+
+// ClearAliases clears the value of the "aliases" field.
+func (u *CompositeModelRouteUpsertBulk) ClearAliases() *CompositeModelRouteUpsertBulk {
+	return u.Update(func(s *CompositeModelRouteUpsert) {
+		s.ClearAliases()
 	})
 }
 

@@ -93,6 +93,7 @@ export interface CompositeModelRoute {
   id: number
   group_id: number
   public_model: string
+  aliases?: string[]
   match_type: CompositeRouteMatchType
   target_platform: Exclude<GroupPlatform, 'composite'>
   upstream_model: string
@@ -109,6 +110,7 @@ export interface CompositeModelRoute {
 export interface CompositeModelRouteInput {
   account_type?: '' | 'bedrock' | 'service_account'
   public_model: string
+  aliases?: string[]
   match_type: CompositeRouteMatchType
   target_platform: Exclude<GroupPlatform, 'composite'>
   upstream_model?: string
@@ -126,6 +128,7 @@ export interface CompositeRoutePreviewRequest {
 }
 
 export interface CompositeRouteDecision {
+  requested_alias?: string
   targets?: CompositeRouteTarget[] | null
   account_type?: '' | 'bedrock' | 'service_account'
   matched: boolean

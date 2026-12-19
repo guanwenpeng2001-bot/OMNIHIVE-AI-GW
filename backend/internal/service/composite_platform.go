@@ -37,6 +37,13 @@ func WithCompositeRouteDecision(ctx context.Context, decision CompositeRouteDeci
 	if ctx == nil || !decision.Matched {
 		return ctx
 	}
+	if decision.Route != nil && len(decision.Route.Aliases) > 0 {
+		requested := decision.RequestedAlias
+		if requested == "" {
+			requested = decision.PublicModel
+		}
+		ctx = context.WithValue(ctx, aliasRequestKey{}, aliasRequest{decision.PublicModel, requested})
+	}
 	ctx = WithResolvedTargetPlatform(ctx, decision.TargetPlatform)
 	if len(decision.Targets) > 0 {
 		ctx = WithCompositeRouteTargets(ctx, decision.Targets)
