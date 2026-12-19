@@ -4,6 +4,13 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.15 - 2026-12-19
+
+### Fixed
+
+- Composite route aliases recognize DeepSeek's official API short name `deepseek-flash` as the same model family as `deepseek-v4.1-flash` (DeepSeek documents `deepseek-flash` as DeepSeek-V4.1-Flash-1214), so the canonical `deepseek-v4.1-flash` route can hide and serve both spellings. Other versioned names remain distinct.
+
+
 ## 0.3.14 - 2026-12-19
 
 ### Added

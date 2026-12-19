@@ -5,6 +5,12 @@ import (
 	"strings"
 )
 
+// Official API short names that the vendor documents as the same model as a
+// versioned id. DeepSeek API: model `deepseek-flash` is DeepSeek-V4.1-Flash-1214.
+var compositeKnownModelFamilies = map[string]string{
+	"deepseek-flash": "deepseek-v4.1-flash",
+}
+
 var compositePublisherPrefixes = map[string]string{
 	"deepseek":   "deepseek-",
 	"qwen":       "qwen",
@@ -30,6 +36,9 @@ var compositePublisherPrefixes = map[string]string{
 // identifies the same family. Keep versions, dates, speed and price suffixes.
 func compositeFamilyKey(model string) string {
 	name := strings.ToLower(strings.TrimSpace(model))
+	if canonical, ok := compositeKnownModelFamilies[name]; ok {
+		return canonical
+	}
 	publisher, id, qualified := strings.Cut(name, "/")
 	if !qualified {
 		return name
