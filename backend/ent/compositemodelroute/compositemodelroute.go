@@ -41,6 +41,8 @@ const (
 	FieldEnabled = "enabled"
 	// FieldNotes holds the string denoting the notes field in the database.
 	FieldNotes = "notes"
+	// FieldAliases holds the string denoting the aliases field in the database.
+	FieldAliases = "aliases"
 	// FieldOrderedTargets holds the string denoting the ordered_targets field in the database.
 	FieldOrderedTargets = "ordered_targets"
 	// EdgeGroup holds the string denoting the group edge name in mutations.
@@ -72,6 +74,7 @@ var Columns = []string{
 	FieldPriority,
 	FieldEnabled,
 	FieldNotes,
+	FieldAliases,
 	FieldOrderedTargets,
 }
 

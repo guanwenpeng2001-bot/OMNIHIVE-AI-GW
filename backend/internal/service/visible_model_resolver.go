@@ -17,6 +17,7 @@ import (
 // FullyEnumerable=false means wildcard routing may accept additional concrete
 // names; every such request must still authorize its public name and rebind.
 type VisibleModelSet struct {
+	Aliases         map[string]string `json:"-"`
 	Models          []string
 	Revision        string
 	FullyEnumerable bool
@@ -294,6 +295,7 @@ func (r *VisibleModelResolver) resolveScoped(ctx context.Context, groupID *int64
 		view.Bindings = make(map[string][]AccountModelBinding)
 		view.ExecutableEndpoints = make(map[string][]string)
 		view.FullyEnumerable = true
+		view.Aliases = nil
 		for key := range metadata {
 			delete(metadata, key)
 		}
@@ -358,6 +360,8 @@ func (s *GatewayService) resolveVisibleModelIDs(ctx context.Context, groupID *in
 	}
 	privateTargets := make(map[string]bool)
 	explicitPublicNames := make(map[string]bool)
+	var aliasIndex map[string]string
+	var routeNames map[string]bool
 	for i := range accounts {
 		account := &accounts[i]
 		if len(mixedOnly) > 0 && mixedOnly[0] && account.Platform == PlatformAntigravity && !account.IsMixedSchedulingEnabled() {
@@ -484,6 +488,22 @@ func (s *GatewayService) resolveVisibleModelIDs(ctx context.Context, groupID *in
 				if route.MatchType == CompositeRouteMatchExact {
 					addCandidate(route.PublicModel)
 					explicitPublicNames[route.PublicModel] = true
+					if routeNames == nil {
+						routeNames = make(map[string]bool)
+					}
+					routeNames[route.PublicModel] = true
+					for _, alias := range route.Aliases {
+						if !compositeAliasMatches(route, alias) {
+							continue
+						}
+						if aliasIndex == nil {
+							aliasIndex = make(map[string]string)
+						}
+						aliasIndex[strings.ToLower(alias)] = route.PublicModel
+						if requestedModel != nil && strings.EqualFold(*requestedModel, alias) {
+							addCandidate(*requestedModel)
+						}
+					}
 					if route.UpstreamModel != route.PublicModel && route.UpstreamModel != "" {
 						privateTargets[route.UpstreamModel] = true
 					}
@@ -508,7 +528,13 @@ func (s *GatewayService) resolveVisibleModelIDs(ctx context.Context, groupID *in
 		}
 	}
 	for model := range candidates {
-		if strings.ContainsAny(model, "*?") || (privateTargets[model] && !explicitPublicNames[model]) {
+		// Deduplicate public lists only. Admission still resolves the caller's
+		// exact spelling against the same route and account policy snapshot.
+		canonicalAlias := aliasIndex[strings.ToLower(model)]
+		if requestedModel == nil && canonicalAlias != "" && !routeNames[model] {
+			continue
+		}
+		if strings.ContainsAny(model, "*?") || (privateTargets[model] && !explicitPublicNames[model] && canonicalAlias == "") {
 			continue
 		}
 		if !visibleModelPolicyAllows(ctx, model) {
@@ -519,7 +545,8 @@ func (s *GatewayService) resolveVisibleModelIDs(ctx context.Context, groupID *in
 		}
 		supported := false
 		for _, endpoint := range []string{CompositeRouteEndpointResponses, CompositeRouteEndpointChatCompletions, CompositeRouteEndpointMessages, CompositeRouteEndpointCountTokens, CompositeRouteEndpointGemini, CompositeRouteEndpointEmbeddings, CompositeRouteEndpointImages, string(OpenAIEndpointCapabilityLive), string(OpenAIEndpointCapabilityAlphaSearch), string(OpenAIEndpointCapabilityGrokMediaGeneration)} {
-			candidateCtx := ctx
+			routeCtx := ctx
+			var targets []CompositeRouteTarget
 			if platform == PlatformComposite {
 				decision, err := resolver.Resolve(ctx, *groupID, model, endpoint)
 				if err != nil {
@@ -528,33 +555,45 @@ func (s *GatewayService) resolveVisibleModelIDs(ctx context.Context, groupID *in
 				if !decision.Matched {
 					continue
 				}
-				candidateCtx = WithCompositeRouteDecision(ctx, decision)
-			}
-			lookupModel := model
-			if resolved, ok := ResolvedUpstreamModelFromContext(candidateCtx); ok {
-				lookupModel = resolved
-			}
-			if s.channelService != nil && groupID != nil {
-				mapping := s.channelService.ResolveChannelMapping(candidateCtx, *groupID, lookupModel)
-				if mapping.Mapped {
-					candidateCtx = WithOpenAIForwardModel(candidateCtx, mapping.MappedModel, false)
+				routeCtx = WithCompositeRouteDecision(ctx, decision)
+				if decision.Route != nil && len(decision.Route.Aliases) > 0 {
+					targets = decision.Targets
 				}
 			}
-			for i := range accounts {
-				account := &accounts[i]
-				if len(mixedOnly) > 0 && mixedOnly[0] && account.Platform == PlatformAntigravity && !account.IsMixedSchedulingEnabled() {
-					continue
+			for targetIndex := 0; targetIndex < max(1, len(targets)); targetIndex++ {
+				candidateCtx := routeCtx
+				if len(targets) > 0 {
+					candidateCtx = WithCompositeTargetSelectionContext(routeCtx, targets[targetIndex])
 				}
-				options := AccountModelBindingOptions{Endpoint: endpoint, CredentialAccount: account.modelCatalogCredentialAccount}
-				if group != nil && endpoint == CompositeRouteEndpointMessages {
-					options.MessagesDispatchModel = group.ResolveMessagesDispatchModel(model)
+				lookupModel := model
+				if resolved, ok := ResolvedUpstreamModelFromContext(candidateCtx); ok {
+					lookupModel = resolved
 				}
-				binding := ResolveAccountModelBinding(candidateCtx, account, model, options)
-				if binding.Supported {
-					view.Bindings[model] = append(view.Bindings[model], binding)
-					supported = true
-					view.ExecutableEndpoints[model] = append(view.ExecutableEndpoints[model], endpoint)
+				if s.channelService != nil && groupID != nil {
+					mapping := s.channelService.ResolveChannelMapping(candidateCtx, *groupID, lookupModel)
+					if mapping.Mapped {
+						candidateCtx = WithOpenAIForwardModel(candidateCtx, mapping.MappedModel, false)
+					}
+				}
+				for i := range accounts {
+					account := &accounts[i]
+					if len(targets) > 0 && !compositeTargetAllowsAccount(targets[targetIndex], account) {
+						continue
+					}
+					if len(mixedOnly) > 0 && mixedOnly[0] && account.Platform == PlatformAntigravity && !account.IsMixedSchedulingEnabled() {
+						continue
+					}
+					options := AccountModelBindingOptions{Endpoint: endpoint, CredentialAccount: account.modelCatalogCredentialAccount}
+					if group != nil && endpoint == CompositeRouteEndpointMessages {
+						options.MessagesDispatchModel = group.ResolveMessagesDispatchModel(model)
+					}
+					binding := ResolveAccountModelBinding(candidateCtx, account, model, options)
+					if binding.Supported {
+						view.Bindings[model] = append(view.Bindings[model], binding)
+						supported = true
+						view.ExecutableEndpoints[model] = append(view.ExecutableEndpoints[model], endpoint)
 
+					}
 				}
 			}
 		}
@@ -579,6 +618,15 @@ func (s *GatewayService) resolveVisibleModelIDs(ctx context.Context, groupID *in
 		}
 	}
 	sort.Strings(result)
+	for alias, name := range aliasIndex {
+		if len(view.Bindings[name]) == 0 || !visibleModelPolicyAllows(ctx, alias) || (group != nil && !group.ModelAllowlist.Allows(alias)) {
+			continue
+		}
+		if view.Aliases == nil {
+			view.Aliases = make(map[string]string)
+		}
+		view.Aliases[alias] = name
+	}
 	return result, nil
 }
 

@@ -98,6 +98,7 @@ export function useCompositeRoutes(
   };
 
   type CompositeRouteFormState = {
+    aliases: string;
     public_model: string;
     match_type: CompositeRouteMatchType;
     target_platform: ConcreteGroupPlatform;
@@ -156,6 +157,7 @@ export function useCompositeRoutes(
 
   // 顶层 target_platform / upstream_model 始终镜像 targets[0]，保证载荷里的旧字段与目标列表一致。
   const compositeRouteForm = reactive<CompositeRouteFormState>({
+    aliases: "",
     public_model: "",
     match_type: "exact",
     endpoint: "any",
@@ -217,6 +219,7 @@ export function useCompositeRoutes(
         !query ||
         [
           route.public_model,
+          ...(route.aliases ?? []),
           route.notes,
           route.upstream_model,
           formatCompositePlatform(route.target_platform),
@@ -331,6 +334,7 @@ export function useCompositeRoutes(
 
   const resetCompositeRouteForm = () => {
     compositeRouteEditingId.value = null;
+    compositeRouteForm.aliases = "";
     compositeRouteForm.public_model = "";
     compositeRouteForm.match_type = "exact";
     compositeRouteForm.targets = [createCompositeRouteTargetRow("openai")];
@@ -488,6 +492,11 @@ export function useCompositeRoutes(
       enabled: compositeRouteForm.enabled,
       notes: compositeRouteForm.notes.trim(),
     };
+    const aliases = compositeRouteForm.match_type === "exact"
+      ? compositeRouteForm.aliases.split(/[,，\n]/).map(name => name.trim()).filter(Boolean)
+      : [];
+    const original = compositeRoutes.value.find(route => route.id === compositeRouteEditingId.value);
+    if (aliases.length || original?.aliases?.length) input.aliases = aliases;
     if (!compositeRouteTargetsUseLegacyDefaults()) {
       input.targets = compositeRouteForm.targets.map(
         toCompositeRouteTargetInput,
@@ -556,6 +565,7 @@ export function useCompositeRoutes(
     if (compositeRouteEditingId.value === route.id) return false;
     if (!canDiscardDraft()) return false;
     compositeRouteEditingId.value = route.id;
+    compositeRouteForm.aliases = (route.aliases ?? []).join(", ");
     compositeRouteForm.public_model = route.public_model;
     compositeRouteForm.match_type = route.match_type;
     compositeRouteForm.targets = compositeRouteTargetRowsFromRoute(route);

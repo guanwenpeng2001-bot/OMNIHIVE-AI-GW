@@ -999,6 +999,8 @@ export default {
         preview: 'Preview',
         matched: 'Matched',
         notMatched: 'No Match',
+        aliases: 'Model aliases',
+        aliasesHelp: 'Separate equivalent provider-prefixed IDs with commas. Only the public name appears in lists. Versions, tiers and free variants must match.',
         publicModelRequired: 'Public model is required',
         targetsRequired: 'Add at least one routing target',
         targetsEnabledRequired: 'Enable at least one routing target',

@@ -174,3 +174,23 @@ SET ordered_targets = jsonb_build_array(
 WHERE ordered_targets IS NULL`)
 	return err
 }
+
+func TestCompositeRouteAliasesPersistAndCollide(t *testing.T) {
+	ctx := t.Context()
+	client := testEntClient(t)
+	repo := NewCompositeModelRouteRepository(client)
+	group := compositeRouteFixtureGroup(t, client, "composite-aliases")
+	route := &service.CompositeModelRoute{GroupID: group.ID, PublicModel: "deepseek-v4.1-flash", Aliases: []string{"deepseek/deepseek-v4.1-flash"}, MatchType: "exact", TargetPlatform: service.PlatformWorkBuddy, UpstreamModel: "deepseek-v4.1-flash", Endpoint: "any", Enabled: true}
+	require.NoError(t, repo.Create(ctx, route))
+	stored := loadCompositeRouteByID(t, ctx, repo, group.ID, route.ID)
+	require.Equal(t, []string{"deepseek/deepseek-v4.1-flash"}, stored.Aliases)
+	conflict := *route
+	conflict.ID = 0
+	conflict.PublicModel = "DeepSeek/DeepSeek-V4.1-Flash"
+	conflict.Aliases = nil
+	require.Error(t, repo.Create(ctx, &conflict))
+	route.Aliases = []string{}
+	require.NoError(t, repo.Update(ctx, route))
+	require.Empty(t, loadCompositeRouteByID(t, ctx, repo, group.ID, route.ID).Aliases)
+	require.NoError(t, repo.Create(ctx, &conflict))
+}

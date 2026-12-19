@@ -47,6 +47,24 @@ describe("Composite routes controller", () => {
     modelCandidates.mockResolvedValue([]);
   });
 
+  it("edits and explicitly clears public aliases on an exact route", async () => {
+    const route = {
+      id: 7, group_id: 1, public_model: "deepseek-v4.1-flash",
+      aliases: ["deepseek/deepseek-v4.1-flash"], match_type: "exact",
+      target_platform: "workbuddy", upstream_model: "deepseek-v4.1-flash",
+      endpoint: "any", enabled: true, priority: 100, notes: "",
+    } as CompositeModelRoute;
+    listRoutes.mockResolvedValueOnce([route]);
+    const controller = useCompositeRoutes(PRODUCT_PLATFORM_OPTIONS);
+    await controller.handleCompositeRoutes({ id: 1 } as AdminGroup);
+    controller.editCompositeRoute(route);
+    expect(controller.toCompositeRouteInput().aliases).toEqual(route.aliases);
+    controller.compositeRouteForm.aliases = "";
+    expect(controller.toCompositeRouteInput().aliases).toEqual([]);
+    controller.resetCompositeRouteForm();
+    expect(controller.toCompositeRouteInput().aliases).toBeUndefined();
+  });
+
   it("renders a persistent save action, labelled target controls and collapsed advanced fields", async () => {
     const controller = useCompositeRoutes(PRODUCT_PLATFORM_OPTIONS);
     await controller.handleCompositeRoutes({ id: 1 } as AdminGroup);

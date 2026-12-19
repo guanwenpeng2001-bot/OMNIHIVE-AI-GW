@@ -785,6 +785,16 @@ func NotesContainsFold(v string) predicate.CompositeModelRoute {
 	return predicate.CompositeModelRoute(sql.FieldContainsFold(FieldNotes, v))
 }
 
+// AliasesIsNil applies the IsNil predicate on the "aliases" field.
+func AliasesIsNil() predicate.CompositeModelRoute {
+	return predicate.CompositeModelRoute(sql.FieldIsNull(FieldAliases))
+}
+
+// AliasesNotNil applies the NotNil predicate on the "aliases" field.
+func AliasesNotNil() predicate.CompositeModelRoute {
+	return predicate.CompositeModelRoute(sql.FieldNotNull(FieldAliases))
+}
+
 // OrderedTargetsIsNil applies the IsNil predicate on the "ordered_targets" field.
 func OrderedTargetsIsNil() predicate.CompositeModelRoute {
 	return predicate.CompositeModelRoute(sql.FieldIsNull(FieldOrderedTargets))

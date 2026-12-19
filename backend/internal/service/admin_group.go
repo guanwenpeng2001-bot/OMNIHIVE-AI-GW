@@ -188,6 +188,9 @@ func (s *adminServiceImpl) UpdateCompositeRoute(ctx context.Context, groupID, ro
 		input.AccountType = existing.AccountType
 	}
 	// 未提供 targets 时保留已配置的有序目标；空数组显式清空回单目标兼容模式。
+	if input.Aliases == nil {
+		input.Aliases = existing.Aliases
+	}
 	if input.Targets == nil {
 		input.Targets = existing.Targets
 	}
@@ -292,6 +295,7 @@ func compositeRouteFromInput(groupID int64, input CompositeRouteInput) (*Composi
 	return &CompositeModelRoute{
 		GroupID:        groupID,
 		PublicModel:    input.PublicModel,
+		Aliases:        input.Aliases,
 		MatchType:      input.MatchType,
 		TargetPlatform: input.TargetPlatform,
 		AccountType:    input.AccountType,

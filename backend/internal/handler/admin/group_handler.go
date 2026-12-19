@@ -376,6 +376,7 @@ type UpdateGroupRequest struct {
 }
 
 type CompositeRouteRequest struct {
+	Aliases        []string                       `json:"aliases"`
 	AccountType    *string                        `json:"account_type"`
 	PublicModel    string                         `json:"public_model" binding:"required"`
 	MatchType      string                         `json:"match_type" binding:"omitempty,oneof=exact prefix"`
@@ -585,6 +586,7 @@ func compositeRouteRequestToInput(req CompositeRouteRequest, defaultEnabled bool
 	}
 	return service.CompositeRouteInput{
 		PublicModel:    req.PublicModel,
+		Aliases:        req.Aliases,
 		MatchType:      req.MatchType,
 		TargetPlatform: req.TargetPlatform,
 		AccountType:    accountType,
