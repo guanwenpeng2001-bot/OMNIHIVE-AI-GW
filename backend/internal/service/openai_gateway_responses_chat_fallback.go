@@ -305,15 +305,10 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 	})
 
 	if scan.Err != nil {
-		if !semanticCommitted && !clientDisconnected && !c.Writer.Written() &&
-			c.Request.Context().Err() == nil &&
-			!errors.Is(scan.Err, context.Canceled) &&
-			!errors.Is(scan.Err, context.DeadlineExceeded) {
-			return nil, &UpstreamFailoverError{
-				StatusCode:   http.StatusBadGateway,
-				ResponseBody: openAITransportFailoverBody,
-			}
-		}
+		// The upstream accepted the request, so the attempt may already be billed
+		// and cannot be replayed. Report it as interrupted for settlement review.
+		// Buffered prelude events stay unsent, so the handler can still return a
+		// clean error response when no semantic output reached the client.
 		return &OpenAIForwardResult{
 			UsageIncomplete:             true,
 			RequestID:                   requestID,

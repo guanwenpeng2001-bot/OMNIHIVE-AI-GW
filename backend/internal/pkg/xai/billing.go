@@ -18,8 +18,8 @@ const (
 	// CLIClientVersion is the one place the pinned Grok CLI version lives. The
 	// repository and service layers build their own client identity from it, so
 	// one bump here covers OAuth traffic and billing probes together.
-	// Verified against the installed official CLI: grok 1.0.44 (5b807183dd79).
-	CLIClientVersion = "1.0.44"
+	// Keep aligned with https://x.ai/cli/stable. Last verified pin: grok 1.0.46.
+	CLIClientVersion = "1.0.46"
 
 	BillingWeeklyPath  = "/billing?format=credits"
 	BillingMonthlyPath = "/billing"

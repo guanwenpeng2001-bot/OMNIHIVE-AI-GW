@@ -460,7 +460,7 @@ func (r *failingAfterChunkReadCloser) Read(p []byte) (int, error) {
 
 func (r *failingAfterChunkReadCloser) Close() error { return nil }
 
-func TestStreamChatCompletionsAsResponses_PreSemanticResetFailsOverWithoutWriting(t *testing.T) {
+func TestStreamChatCompletionsAsResponses_PreSemanticResetIsInterruptedWithoutWriting(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	body := []byte(`{"model":"gpt-5.4","input":"hello","stream":true}`)
@@ -482,9 +482,11 @@ func TestStreamChatCompletionsAsResponses_PreSemanticResetFailsOverWithoutWritin
 	}
 
 	result, err := svc.Forward(context.Background(), c, forceChatResponsesFallbackAccount(), body)
+	require.Error(t, err)
 	var failoverErr *UpstreamFailoverError
-	require.ErrorAs(t, err, &failoverErr)
-	require.Nil(t, result)
+	require.False(t, errors.As(err, &failoverErr), "an accepted upstream request must not be replayed on another account")
+	require.NotNil(t, result)
+	require.True(t, result.UsageIncomplete)
 	require.False(t, c.Writer.Written(), "downstream headers/body must stay uncommitted before first semantic output")
 	require.Empty(t, rec.Body.String())
 }

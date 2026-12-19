@@ -4,6 +4,22 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.13 - 2026-12-19
+
+### Changed
+
+- WorkBuddy requests identify as the current desktop clients: China build 5.13.1 (CLI 2.185.0) and WorkBuddy AI 5.12.5 (CLI 2.181.0), with OpenAI SDK 7.39.0 Stainless headers, `X-Agent-Type: main` and `X-Private-Data: true`. Requests for `custom:` and `custom-local:` models omit `X-Private-Data` and `X-Agent-Intent`, matching the official CLI.
+- The built-in Claude Code CLI identity moves from 2.1.258 to 2.1.321, the minimum version upstream accepts for `claude-fable-5-2`. `OMNIHIVE_CLAUDE_CLI_VERSION` still overrides it.
+- The Grok CLI identity moves from 1.0.44 to 1.0.46.
+- Requests to official OpenCode upstreams use `opencode/1.19.6` as the User-Agent instead of `opencode/1.0.0`, which Cloudflare increasingly rejects as a non-client signature.
+
+### Fixed
+
+- An upstream stream that ends before its first semantic output is again recorded as interrupted for settlement review instead of being replayed on another account. v0.3.11 retried these accepted requests, which could bill the same request twice. Non-semantic prelude events are still held back, so the client receives a clean error rather than a partial stream.
+- A WorkBuddy stream that ends before its first event keeps the underlying cause in the error and is no longer replayed on another account.
+- The model-capability release generation advances to bind the v0.3.12 change to native catalog evidence hashing, restoring the release dependency check.
+- The quality gate falls back to Launchpad when the Ubuntu pool no longer serves a pinned PostgreSQL, Redis or jq package.
+
 ## 0.3.12 - 2026-12-19
 
 ### Fixed

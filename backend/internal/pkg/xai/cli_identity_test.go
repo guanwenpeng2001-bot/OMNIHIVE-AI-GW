@@ -13,7 +13,7 @@ func TestResolveCLIVersionDefaultsToPinnedClientVersion(t *testing.T) {
 	require.Equal(t, CLIClientVersion, ResolveCLIVersion())
 	require.True(t, IsSupportedCLIVersion(CLIClientVersion))
 	require.True(t, IsSupportedCLIVersion(CLIStableVersion))
-	require.Equal(t, "1.0.44", CLIClientVersion)
+	require.Equal(t, "1.0.46", CLIClientVersion)
 	require.Equal(t, "1.0.13", CLIStableVersion)
 }
 
@@ -28,7 +28,7 @@ func TestCLIHeaderVersionsStayConsistent(t *testing.T) {
 	}{
 		{"default", "", CLIClientVersion},
 		{"minimum", "1.0.13", "1.0.13"},
-		{"trimmed override", " 1.0.44 ", "1.0.44"},
+		{"trimmed override", " 1.0.46 ", "1.0.46"},
 		{"future prerelease", "1.0.45-alpha.1", "1.0.45-alpha.1"},
 		{"outdated default", "0.2.120", CLIClientVersion},
 		{"below minimum", "1.0.12", CLIClientVersion},
