@@ -110,6 +110,11 @@ func TestCompositeAliasFamilyValidation(t *testing.T) {
 		_, err := compositeRouteFromInput(2, input)
 		require.Error(t, err, alias)
 	}
+	official := CompositeRouteInput{PublicModel: "deepseek-v4.1-flash", MatchType: "exact", TargetPlatform: PlatformWorkBuddy, Aliases: []string{"deepseek-flash"}}
+	officialRoute, err := compositeRouteFromInput(2, official)
+	require.NoError(t, err)
+	require.Equal(t, []string{"deepseek-flash"}, officialRoute.Aliases)
+	require.False(t, compositeAliasMatches(CompositeModelRoute{PublicModel: "deepseek-v4.1-flash", MatchType: "exact", Aliases: []string{"deepseek-v4-flash"}}, "deepseek-v4-flash"))
 	input.Aliases = route.Aliases
 	input.MatchType = "prefix"
 	_, err = compositeRouteFromInput(2, input)
