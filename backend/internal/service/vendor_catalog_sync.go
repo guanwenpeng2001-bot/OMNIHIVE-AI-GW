@@ -191,7 +191,7 @@ func (s *VendorCatalogSyncService) sync(ctx context.Context, opts VendorCatalogS
 		if err != nil {
 			return nil, err
 		}
-		defer tx.Rollback()
+		defer func() { _ = tx.Rollback() }()
 		ctx = dbent.NewTxContext(ctx, tx)
 		if err := lockVendorSync(ctx, tx); err != nil {
 			return nil, err

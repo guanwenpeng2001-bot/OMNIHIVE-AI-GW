@@ -73,7 +73,7 @@ func configuredCatalogAccounts(ctx context.Context, resolver *VisibleModelResolv
 	return nil, nil
 }
 
-func (s *ModelPlazaService) expandConfiguredCatalog(ctx context.Context, groups []Group, channels []Channel, output map[int64]*PlazaGroup, selection *PlazaCatalogSelection, resolver *VisibleModelResolver) error {
+func (s *ModelPlazaService) expandConfiguredCatalog(ctx context.Context, groups []Group, channels []Channel, output map[int64]*PlazaGroup, selection *PlazaCatalogSelection, resolver *VisibleModelResolver, bindings map[int64]map[string][]PlazaCatalogBinding) error {
 	accounts, err := configuredCatalogAccounts(ctx, resolver, groups)
 	if err != nil {
 		return err
@@ -115,6 +115,7 @@ func (s *ModelPlazaService) expandConfiguredCatalog(ctx context.Context, groups 
 			pg.Models = append(pg.Models, PlazaModel{Name: model, Platform: platform, CatalogOnly: true})
 			return &pg.Models[len(pg.Models)-1]
 		}
+		var publishedChannel *Channel
 		for _, channel := range channels {
 			if channel.Status != StatusActive || !slices.Contains(channel.GroupIDs, group.ID) || (selection != nil && !selection.Channels[channel.ID]) {
 				continue
@@ -127,6 +128,9 @@ func (s *ModelPlazaService) expandConfiguredCatalog(ctx context.Context, groups 
 			}
 			// An operator-published name remains listed during a quota outage.
 			channel.normalizeBillingModelSource()
+			if _, requiresConfirmation := channel.FeaturesConfig[PlazaConfirmationConfigKey]; !requiresConfirmation {
+				publishedChannel = &channel
+			}
 			for _, model := range PlazaVisibleModels(&channel, group.ID) {
 				configure(model.Platform)
 				if entry := add(model.Platform, model.Name); entry != nil && !slices.ContainsFunc(entry.CatalogOffers, func(o PlazaCatalogOffer) bool { return o.ChannelID == channel.ID }) {
@@ -163,7 +167,7 @@ func (s *ModelPlazaService) expandConfiguredCatalog(ctx context.Context, groups 
 			}
 			appendCatalogDiscoveries(account, platform, selection.IncludeHistorical, now, add)
 		}
-		if group.Platform == PlatformComposite && (selection == nil || !selection.SelectedKey) && resolver != nil && resolver.gateway != nil {
+		if group.Platform == PlatformComposite && resolver != nil && resolver.gateway != nil {
 			routeResolver := resolver.gateway.compositeResolver
 			if routeResolver != nil && routeResolver.repo != nil {
 				routes, err := routeResolver.repo.ListByGroup(ctx, group.ID, true)
@@ -171,8 +175,14 @@ func (s *ModelPlazaService) expandConfiguredCatalog(ctx context.Context, groups 
 					return err
 				}
 				for _, route := range routes {
-					if route.Notes == vendorCatalogManagedRoute && route.MatchType == CompositeRouteMatchExact {
+					if route.Notes != vendorCatalogManagedRoute || route.MatchType != CompositeRouteMatchExact {
+						continue
+					}
+					if selection == nil || !selection.SelectedKey {
 						add(route.TargetPlatform, route.PublicModel)
+					}
+					if route.Enabled && publishedChannel != nil {
+						publishVendorCatalogRoute(route.PublicModel, publishedChannel, bindings[group.ID][route.PublicModel], add)
 					}
 				}
 			}
@@ -184,6 +194,22 @@ func (s *ModelPlazaService) expandConfiguredCatalog(ctx context.Context, groups 
 		}
 	}
 	return nil
+}
+
+func publishVendorCatalogRoute(model string, channel *Channel, bindings []PlazaCatalogBinding, add func(string, string) *PlazaModel) {
+	byPlatform := make(map[string][]PlazaCatalogBinding)
+	for _, binding := range bindings {
+		byPlatform[binding.Identity.Platform] = append(byPlatform[binding.Identity.Platform], binding)
+	}
+	for platform, matching := range byPlatform {
+		entry := add(platform, model)
+		if entry == nil || !entry.CatalogOnly {
+			continue
+		}
+		entry.CatalogOnly = false
+		entry.CatalogBindings = matching
+		entry.CatalogOffers = []PlazaCatalogOffer{plazaOffer(channel, SupportedModel{Name: model, Platform: platform}, matching, true)}
+	}
 }
 
 func appendCatalogDiscoveries(account *Account, platform string, includeHistorical bool, now time.Time, add func(string, string) *PlazaModel) {

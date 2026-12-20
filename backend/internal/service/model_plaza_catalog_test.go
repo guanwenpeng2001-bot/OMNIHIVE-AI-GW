@@ -10,6 +10,24 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestVendorCatalogRoutePublishesScopedRelayBinding(t *testing.T) {
+	const model = "deepseek-flash"
+	entries := map[string]*PlazaModel{PlatformDeepseek: {Name: model, Platform: PlatformDeepseek, CatalogOnly: true}}
+	add := func(platform, name string) *PlazaModel {
+		if entries[platform] == nil {
+			entries[platform] = &PlazaModel{Name: name, Platform: platform, CatalogOnly: true}
+		}
+		return entries[platform]
+	}
+	binding := PlazaCatalogBinding{Identity: domain.ActionIdentity{Platform: PlatformWorkBuddy}}
+	publishVendorCatalogRoute(model, &Channel{ID: 12}, []PlazaCatalogBinding{binding}, add)
+	require.True(t, entries[PlatformDeepseek].CatalogOnly)
+	live := entries[PlatformWorkBuddy]
+	require.False(t, live.CatalogOnly)
+	require.Len(t, live.CatalogOffers, 1)
+	require.Equal(t, []PlazaCatalogBinding{binding}, live.CatalogOffers[0].Bindings)
+}
+
 func catalogFixtureContext() context.Context {
 	return WithModelRegistrySnapshot(context.Background(), &ModelRegistrySnapshot{presets: []PlatformModelPreset{
 		{Platform: PlatformOpenAI, Models: []PlatformPresetModel{{ID: "live"}, {ID: "image-only", TaskType: "image_generation"}}},

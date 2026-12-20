@@ -1067,7 +1067,7 @@ func (r *groupRepository) loadAccountCounts(ctx context.Context, groupIDs []int6
 		return counts, nil
 	}
 
-	var reader sqlExecutor = r.sql
+	reader := r.sql
 	if tx := dbent.TxFromContext(ctx); tx != nil {
 		reader = tx
 	}

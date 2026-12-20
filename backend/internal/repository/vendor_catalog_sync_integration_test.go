@@ -36,7 +36,7 @@ func TestVendorCatalogChannelAndRoutesShareTransaction(t *testing.T) {
 
 	tx, err := client.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	require.NoError(t, err)
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	txCtx := dbent.NewTxContext(ctx, tx)
 	vendorGroup := service.Group{Name: name + "-vendor", Platform: service.PlatformComposite, Status: service.StatusActive, RateMultiplier: 1, SubscriptionType: service.SubscriptionTypeStandard}
 	require.NoError(t, groups.Create(txCtx, &vendorGroup))

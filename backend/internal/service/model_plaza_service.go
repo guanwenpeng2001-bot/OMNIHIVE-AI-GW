@@ -309,7 +309,7 @@ func (s *ModelPlazaService) listGroups(ctx context.Context, permitted func(Group
 	}
 
 	if fullCatalog {
-		if err := s.expandConfiguredCatalog(ctx, groups, channels, byGroup, selection, visibility); err != nil {
+		if err := s.expandConfiguredCatalog(ctx, groups, channels, byGroup, selection, visibility, bindings); err != nil {
 			return nil, err
 		}
 	}
