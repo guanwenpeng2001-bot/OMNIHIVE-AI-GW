@@ -100,3 +100,25 @@ func TestCompositeLaneUsesAccountBoundNativeModel(t *testing.T) {
 		require.Equal(t, platform, plan.selectedPrice.Load().provider)
 	}
 }
+
+func TestTranslatedChatCacheHintOnlyAppliesToActualWire(t *testing.T) {
+	original := RequestBudgetEstimate{InputTokens: 32768, OutputTokens: 4096, CacheCreationTokens: 32000}
+	ctx := context.WithValue(t.Context(), translatedChatKey{}, int64(7))
+	for _, tc := range []struct {
+		id         int64
+		path, body string
+		want       int
+	}{
+		{7, "/v1/chat/completions", `{"model":"m","messages":[]}`, 0},
+		{7, "/v1/messages", `{"model":"m"}`, 32000},
+		{8, "/v1/chat/completions", `{"model":"m"}`, 32000},
+		{7, "/v1/chat/completions", `{"messages":[{"cache_control":{"type":"ephemeral"}}]}`, 32000},
+		{7, "/v1/chat/completions", `{`, 32000},
+	} {
+		got := translatedChatEstimate(withTPMWire(ctx, []byte(tc.body), tc.path), tc.id, original)
+		require.Equal(t, tc.want, got.CacheCreationTokens)
+		require.Equal(t, original.InputTokens, got.InputTokens)
+		require.Equal(t, original.OutputTokens, got.OutputTokens)
+	}
+	require.Equal(t, 32000, original.CacheCreationTokens)
+}

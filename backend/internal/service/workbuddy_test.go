@@ -494,3 +494,18 @@ func TestWorkBuddyTurnIDsAndToolAggregation(t *testing.T) {
 	require.Equal(t, "call-1", gjson.GetBytes(body, "choices.0.message.tool_calls.0.id").String())
 	require.Equal(t, `{"a":1}`, gjson.GetBytes(body, "choices.0.message.tool_calls.0.function.arguments").String())
 }
+
+func TestWorkBuddyAssistantHistoryAndSafeRejections(t *testing.T) {
+	wire, err := prepareWorkBuddyChat([]byte(`{"messages":[{"role":"system","content":"hello"},{"role":"assistant","content":"ok","reasoning_content":"prior"},{"role":"assistant","reasoning":"keep","reasoning_content":"discard"}]}`))
+	require.NoError(t, err)
+	require.Equal(t, "prior", gjson.GetBytes(wire, "messages.1.reasoning").String())
+	require.Equal(t, "keep", gjson.GetBytes(wire, "messages.2.reasoning").String())
+	require.False(t, gjson.GetBytes(wire, "messages.1.reasoning_content").Exists())
+	rejection := workBuddyPublicRejection([]byte(`{"code":11133,"msg":"bad input","extError":{"param":"tools[4].function.parameters","message":"private content","Request":"private request","Response":"private response"}}`))
+	require.Contains(t, string(rejection), "tool definition")
+	require.Contains(t, string(rejection), "11133")
+	require.NotContains(t, string(rejection), "private")
+	for _, raw := range []string{`{"code":14018}`, `{"error":{"code":"cyber_policy"}}`, `{"code":123,"response":{"error":{"code":"cyber_policy"}}}`} {
+		require.Equal(t, raw, string(workBuddyPublicRejection([]byte(raw))))
+	}
+}

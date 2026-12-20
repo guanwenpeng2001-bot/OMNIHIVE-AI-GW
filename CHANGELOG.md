@@ -4,6 +4,13 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.23 - 2026-12-21
+
+### Fixed
+
+- Preserve the original request budget while evaluating translated Chat attempts without cache directives that did not reach the upstream. Keep the actual usage and settlement price checks unchanged.
+- Preserve assistant history when translating WorkBuddy reasoning fields. Classify provider rejection envelopes without exposing request or response payloads.
+
 ## 0.3.22 - 2026-12-21
 
 ### Fixed

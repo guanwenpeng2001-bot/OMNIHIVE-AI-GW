@@ -29,6 +29,14 @@ func prepareWorkBuddyChat(body []byte) ([]byte, error) {
 	}
 	for _, raw := range messages {
 		if m, ok := raw.(map[string]any); ok {
+			if m["role"] == "assistant" {
+				if reasoning, ok := m["reasoning_content"].(string); ok && reasoning != "" {
+					if existing, _ := m["reasoning"].(string); existing == "" {
+						m["reasoning"] = reasoning
+					}
+					delete(m, "reasoning_content")
+				}
+			}
 			if m["role"] == "developer" {
 				m["role"] = "system"
 			}
@@ -273,6 +281,9 @@ func (s *OpenAIGatewayService) normalizeWorkBuddyResponse(ctx context.Context, a
 		_ = resp.Body.Close()
 		if err != nil || len(body) > 8<<20 {
 			return nil, errors.New("WorkBuddy response could not be read")
+		}
+		if resp.StatusCode == http.StatusBadRequest {
+			body = workBuddyPublicRejection(body)
 		}
 		resp.Body = io.NopCloser(bytes.NewReader(body))
 		if failure := s.workBuddyFailover(ctx, a, resp, body); failure != nil {

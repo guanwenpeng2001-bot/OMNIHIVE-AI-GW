@@ -89,7 +89,7 @@ func (p *GatewayRequestPlan) admitPublicModelLane(ctx context.Context, accountID
 		return ErrModelPricingUnavailable
 	}
 
-	estimate := *p.budgetEstimate
+	estimate := translatedChatEstimate(ctx, accountID, *p.budgetEstimate)
 	estimate.Model = model
 	resolver := NewModelPricingResolver(p.channels, p.billing)
 	_, _, base := NormalizeBudgetEstimateBounds(estimate)
