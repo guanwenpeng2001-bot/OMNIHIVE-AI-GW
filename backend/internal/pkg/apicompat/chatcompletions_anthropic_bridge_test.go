@@ -1104,3 +1104,24 @@ func TestAnthropicToChatCompletionsRequestNil(testingT *testing.T) {
 	require.EqualError(testingT, err, "anthropic request is nil")
 	require.Nil(testingT, result)
 }
+
+func TestAnthropicChatBridgePreservesDeferredToolDefinitions(t *testing.T) {
+	for _, flags := range []string{`"defer_loading":true`, `"defer_loading":false`, `"custom":{"defer_loading":true}`} {
+		var req AnthropicRequest
+		require.NoError(t, json.Unmarshal([]byte(`{"model":"glm-5.4","messages":[{"role":"user","content":"hello"}],"tools":[{"name":"read_file","input_schema":{"type":"object","properties":{"path":{"type":"string"}}},`+flags+`}]}`), &req))
+		out, err := AnthropicToChatCompletionsRequest(&req)
+		require.NoError(t, err)
+		require.Len(t, out.Tools, 1)
+		require.Equal(t, "read_file", out.Tools[0].Function.Name)
+		raw, err := json.Marshal(out)
+		require.NoError(t, err)
+		require.Contains(t, string(raw), `"path"`)
+		require.NotContains(t, string(raw), "defer_loading")
+	}
+	for _, flags := range []string{`"defer_loading":"yes"`, `"defer_loading":true,"future_option":true`, `"custom":{"defer_loading":true,"other":false}`} {
+		var req AnthropicRequest
+		require.NoError(t, json.Unmarshal([]byte(`{"tools":[{"name":"read_file",`+flags+`}]}`), &req))
+		_, err := AnthropicToChatCompletionsRequest(&req)
+		require.Error(t, err)
+	}
+}

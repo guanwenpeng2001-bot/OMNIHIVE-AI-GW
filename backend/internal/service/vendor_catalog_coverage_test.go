@@ -179,3 +179,12 @@ func TestRelayPriceCandidatesKeepProviderAndFreeTariffs(t *testing.T) {
 	require.Equal(t, PlatformWorkBuddy, rows[0].Platform)
 	require.Equal(t, price, *rows[0].InputPrice)
 }
+
+func TestCompiledCatalogAllowlistMatchesAdmission(t *testing.T) {
+	for _, list := range []GroupModelAllowlist{{}, {Enabled: true}, {Enabled: true, Models: []string{"  KIMI-K3 ", "claude-*", "gemini-2.5-flash", "gpt-5.4"}}, {Enabled: true, Models: []string{"*"}}} {
+		allowed := list.compileForCatalog()
+		for _, id := range []string{"", "  ", "Kimi-K3", "private", "models/gemini-2.5-flash", "claude-opus-5-5-thinking", "gpt-5.4-high"} {
+			require.Equal(t, list.Allows(id), allowed(id), id)
+		}
+	}
+}

@@ -40,6 +40,13 @@ func (s *VendorCatalogSyncService) SupplementPlatformPresets(presets []PlatformM
 				CoverageStatus: "partial", SourceRefs: []string{"https://models.dev/api.json"}, Models: []PlatformPresetModel{}})
 		}
 	}
+	// This channel can have a live public catalog without a bundled preset.
+	// Publish candidates only; account selections and tariffs remain separate.
+	if !seenProfiles[PlatformOpenRouter+"/"+PlatformOpenRouter] && len(providers[PlatformOpenRouter].Models)+len(media[PlatformOpenRouter].Models) > 0 {
+		presets = append(presets, PlatformModelPreset{Platform: PlatformOpenRouter, ProviderProfile: PlatformOpenRouter,
+			Revision: updated.UTC().Format(time.RFC3339), CheckedAt: updated.UTC().Format(time.RFC3339), CoverageStatus: "partial",
+			SourceRefs: []string{"https://models.dev/api.json"}, Models: []PlatformPresetModel{}})
+	}
 	for i := range presets {
 		p := &presets[i]
 		profile := vendorPresetSource(p.Platform, p.ProviderProfile)

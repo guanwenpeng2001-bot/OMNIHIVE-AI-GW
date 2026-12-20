@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-const workBuddyVersion = "5.13.1"
+const workBuddyVersion = "5.13.2"
 const workBuddyCLI = "2.185.0"
 const workBuddyAIVersion = "5.12.5"
 const workBuddyAICLI = "2.181.0"
