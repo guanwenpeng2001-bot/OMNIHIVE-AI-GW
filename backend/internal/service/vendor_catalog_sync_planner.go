@@ -1292,6 +1292,7 @@ func diffVendorRoutes(desired []CompositeRouteInput, existing []CompositeModelRo
 			continue
 		}
 		matchedIDs[cur.ID] = struct{}{}
+		want = preserveVendorTargetOrder(cur, want)
 		if !compositeRouteMatchesDesired(cur, want) {
 			ops.update = append(ops.update, struct {
 				current CompositeModelRoute
@@ -1316,7 +1317,10 @@ func compositeRouteMatchesDesired(cur CompositeModelRoute, want CompositeRouteIn
 	if cur.MatchType != want.MatchType || cur.Endpoint != want.Endpoint || cur.Enabled != want.Enabled || cur.Notes != want.Notes {
 		return false
 	}
-	curTargets := cur.EffectiveTargets()
+	curTargets := cur.Targets
+	if len(curTargets) == 0 {
+		curTargets = cur.EffectiveTargets()
+	}
 	if len(curTargets) != len(want.Targets) {
 		return false
 	}
