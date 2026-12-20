@@ -126,7 +126,7 @@ func TestCatalogOpenAPIContractAlignment(t *testing.T) {
 
 func TestDirectionalCatalogTasksDoNotGrantActions(t *testing.T) {
 	facts := Facts{InputModalities: []string{"image", "video", "audio"}, OutputModalities: []string{"text"}}
-	require.ElementsMatch(t, []string{"image_input", "video_input"}, catalogCapabilityTags(facts, "chat", nil))
+	require.ElementsMatch(t, []string{"image_input", "video_input", "audio_input"}, catalogCapabilityTags(facts, "chat", nil))
 	for task, tag := range map[string]string{"image": "image_generation", "video": "video_generation", "speech": "speech_synthesis", "transcription": "speech_recognition"} {
 		d := projectModel(Perspective{}, Candidate{Provider: "openrouter", Model: "example-" + task, DescriptiveTask: task, Offers: []Offer{{CatalogOnly: true}}}, nil, Window{}, Metrics{})
 		require.Equal(t, []string{tag}, d.Model.CapabilityTags)

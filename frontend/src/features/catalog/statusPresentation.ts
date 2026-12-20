@@ -405,6 +405,9 @@ export type ModalityFilterKey =
   | 'embedding'
   | 'realtime'
   | 'pdf'
+  | 'audio_input'
+  | 'audio_generation'
+  | 'rerank'
   | 'image_input'
   | 'image_generation'
   | 'video_input'
@@ -421,13 +424,13 @@ export interface ModalityFilterPill {
 export const MODALITY_FILTER_PILLS: readonly ModalityFilterPill[] = [
   { key: 'all', labelZh: '全部', labelEn: 'All' },
   { key: 'text', labelZh: '文本', labelEn: 'Text' },
-  { key: 'image', labelZh: '图像', labelEn: 'Image' },
-  { key: 'video', labelZh: '视频', labelEn: 'Video' },
-  { key: 'audio', labelZh: '音频', labelEn: 'Audio' },
   { key: 'image_input', labelZh: '图像理解', labelEn: 'Image understanding' },
   { key: 'image_generation', labelZh: '图像生成', labelEn: 'Image generation' },
   { key: 'video_input', labelZh: '视频理解', labelEn: 'Video understanding' },
   { key: 'video_generation', labelZh: '视频生成', labelEn: 'Video generation' },
+  { key: 'audio_input', labelZh: '音频理解', labelEn: 'Audio understanding' },
+  { key: 'audio_generation', labelZh: '音频生成', labelEn: 'Audio generation' },
+  { key: 'rerank', labelZh: '重排', labelEn: 'Reranking' },
   { key: 'speech_synthesis', labelZh: '语音合成', labelEn: 'Text to speech' },
   { key: 'speech_recognition', labelZh: '语音识别', labelEn: 'Speech to text' },
   { key: 'embedding', labelZh: '向量', labelEn: 'Embeddings' },
@@ -449,10 +452,15 @@ export function matchesModalityFilter(
   const acts = normalizedTokens(model.actions)
 
   switch (key) {
-    case 'image_input':
     case 'image_generation':
-    case 'video_input':
+      return normalizedTokens(model.capability_tags).includes(key) || acts.includes('image.generate')
     case 'video_generation':
+      return normalizedTokens(model.capability_tags).includes(key) || acts.includes('video.generate')
+    case 'audio_input':
+    case 'audio_generation':
+    case 'rerank':
+    case 'image_input':
+    case 'video_input':
     case 'speech_synthesis':
     case 'speech_recognition':
       return normalizedTokens(model.capability_tags).includes(key)
@@ -530,7 +538,7 @@ export function extractDisplayModalities(
   )
   if (tags.some((tag) => tag.startsWith('image_'))) seen.delete('image')
   if (tags.some((tag) => tag.startsWith('video_'))) seen.delete('video')
-  if (tags.some((tag) => tag.startsWith('speech_'))) {
+  if (tags.some((tag) => tag.startsWith('speech_') || tag.startsWith('audio_'))) {
     seen.delete('audio')
     seen.delete('speech')
   }
@@ -540,7 +548,7 @@ export function extractDisplayModalities(
 export function modalityLabel(modality: string, isZh = false): string {
   const key = modality.trim().toLowerCase()
   const pill = MODALITY_FILTER_PILLS.find((item) => item.key === key)
-  if (pill && key.includes('_')) return isZh ? pill.labelZh : pill.labelEn
+  if (pill && (key.includes('_') || key === 'rerank')) return isZh ? pill.labelZh : pill.labelEn
   switch (key) {
     case 'text':
       return isZh ? '文本' : 'Text'

@@ -1062,6 +1062,9 @@ func (a *Account) GetBaseURL() string {
 		return ""
 	}
 	baseURL := a.GetCredential("base_url")
+	if baseURL == "" && a.IsCommandCode() {
+		return strings.TrimSuffix(strings.TrimRight(DefaultCommandCodeBaseURL, "/"), "/v1")
+	}
 	if baseURL == "" {
 		return "https://api.anthropic.com"
 	}

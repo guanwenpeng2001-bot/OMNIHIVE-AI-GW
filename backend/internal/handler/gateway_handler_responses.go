@@ -296,7 +296,14 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		}
 		var result *service.ForwardResult
 		setActualUpstreamEndpoint(c, "")
-		if shouldUseAntigravityCompat(account) {
+		var compatibleResult *service.OpenAIForwardResult
+		if compatibleCompositeAdapter(apiKey, account, "responses") {
+			if h.openAIGatewayService == nil {
+				err = errors.New("compatible responses adapter unavailable")
+			} else {
+				compatibleResult, err = h.openAIGatewayService.Forward(requestCtx, c, account, forwardBody)
+			}
+		} else if shouldUseAntigravityCompat(account) {
 			if h.antigravityGatewayService == nil {
 				h.responsesErrorResponse(c, http.StatusBadGateway, "upstream_error", "Antigravity compatibility service is not configured")
 				if accountReleaseFunc != nil {
@@ -328,6 +335,10 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		}
 
 		recordUsage := func() {
+			if compatibleResult != nil {
+				h.recordCompatibleAttempt(c, compatibleResult, account, apiKey, subscription, pricingAt, channelMapping, reqModel, body)
+				return
+			}
 			if result == nil {
 				return
 			}
@@ -369,7 +380,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		}
 
 		if err != nil {
-			if result != nil && (result.UsageIncomplete || result.Usage.InputTokens > 0 || result.Usage.OutputTokens > 0 || result.Usage.CacheReadInputTokens > 0 || result.Usage.CacheCreationInputTokens > 0) {
+			if compatibleResult != nil || result != nil && (result.UsageIncomplete || result.Usage.InputTokens > 0 || result.Usage.OutputTokens > 0 || result.Usage.CacheReadInputTokens > 0 || result.Usage.CacheCreationInputTokens > 0) {
 				recordUsage()
 			}
 			if writeGatewayTPMRequestError(c, err) {
@@ -378,7 +389,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
 				// Can't failover if streaming content already sent
-				if result != nil {
+				if result != nil || compatibleResult != nil {
 					h.handleResponsesFailoverExhausted(c, failoverErr, true)
 					return
 				}

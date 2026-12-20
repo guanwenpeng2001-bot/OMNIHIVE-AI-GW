@@ -303,6 +303,17 @@ func mediaTargets(accounts []Account, equivalences map[string]string) map[string
 		if snapshot == nil || !snapshot.Complete || snapshot.SourceKind != "live" || !modelCatalogIdentityMatches(account, account.modelCatalogCredentialAccount, snapshot) {
 			continue
 		}
+		for _, id := range hostedMediaCandidates(account) {
+			if !selectedHostedMedia(account, id) || internalMappedTarget(account, id) {
+				continue
+			}
+			vendor := domain.PublicModelVendor(id, account.Platform)
+			key := generationTask(id) + "\x00" + vendor + "\x00" + canonicalCatalogDedupKey(id, vendor, equivalences)
+			if byTask[key] == nil {
+				byTask[key] = map[string]string{}
+			}
+			byTask[key][account.Platform] = id
+		}
 		for _, model := range snapshot.EligibleModels {
 			if shouldSkipAccountRelayModel(model.ID) || internalMappedTarget(account, model.ID) || !slices.Contains(snapshot.DiscoveredModels, model.ID) {
 				continue
@@ -853,6 +864,10 @@ func BuildVendorCatalogSyncPlan(in vendorCatalogPlanInput) VendorCatalogSyncPlan
 		allowSet := make(map[string]struct{})
 
 		for _, om := range officialModels {
+			if task := generationTask(om.canonical); task != "" && (slug == "openai" || slug == "xai" || slug == "google") {
+				om.task = task
+				om.inventoryOnly = true
+			}
 			if _, dup := claimedNames[om.canonical]; dup {
 				continue
 			}

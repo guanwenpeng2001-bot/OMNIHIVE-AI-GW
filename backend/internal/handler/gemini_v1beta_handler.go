@@ -371,8 +371,35 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		c.Request = c.Request.WithContext(ctx)
 	}
 
+	initialModel := modelName
 	for {
-		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), apiKey.GroupID, sessionKey, modelName, fs.FailedAccountIDs, "", int64(0)) // Gemini 不使用会话限制
+		modelName = initialModel
+		selectionCtx := c.Request.Context()
+		if targets, ok := service.CompositeRouteTargetsFromContext(selectionCtx); ok && len(targets) > 1 {
+			// Only native Google transports accept a generateContent path. Never
+			// forward a compatible provider's key through the Google client.
+			var native []service.CompositeRouteTarget
+			for _, target := range targets {
+				if target.Enabled && (target.TargetPlatform == service.PlatformGemini || target.TargetPlatform == service.PlatformAntigravity) &&
+					(target.UpstreamModel == "" || service.IsSafeGeminiModelPathSegment(target.UpstreamModel)) {
+					native = append(native, target)
+				}
+			}
+			if len(native) == 0 {
+				googleError(c, http.StatusServiceUnavailable, "No compatible model route available")
+				return
+			}
+			selectionCtx = service.WithCompositeTargetAdvancement(service.WithCompositeRouteTargets(selectionCtx, native))
+			target, found, targetErr := h.gatewayService.CompositeTargetForAttempt(service.WithCompositeExcludedAccounts(selectionCtx, fs.FailedAccountIDs), apiKey.GroupID)
+			if targetErr != nil || !found {
+				googleError(c, http.StatusServiceUnavailable, "No compatible model route available")
+				return
+			}
+			selectionCtx = service.WithCompositeTargetSelectionContext(selectionCtx, target)
+			modelName = service.CompositeTargetForwardModel(selectionCtx, &target, channelMapping, reqModel)
+			c.Request = c.Request.WithContext(selectionCtx)
+		}
+		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(selectionCtx, apiKey.GroupID, sessionKey, modelName, fs.FailedAccountIDs, "", int64(0)) // Gemini 不使用会话限制
 		if err != nil {
 			if failoverClientGone(c) {
 				reqLog.Info("gemini.account_select_aborted_client_disconnected", zap.Error(err))
@@ -405,6 +432,17 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			}
 		}
 		account := selection.Account
+		if selection.CompositeTarget != nil {
+			c.Request = c.Request.WithContext(service.WithCompositeTargetSelectionContext(c.Request.Context(), *selection.CompositeTarget))
+			modelName = service.CompositeTargetForwardModel(c.Request.Context(), selection.CompositeTarget, channelMapping, reqModel)
+			if (account.Platform != service.PlatformGemini && account.Platform != service.PlatformAntigravity) || !service.IsSafeGeminiModelPathSegment(modelName) {
+				if selection.ReleaseFunc != nil {
+					selection.ReleaseFunc()
+				}
+				googleError(c, http.StatusServiceUnavailable, "No compatible model route available")
+				return
+			}
+		}
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 
 		// 检测账号切换：如果粘性会话绑定的账号与当前选择的账号不同，清除 thoughtSignature

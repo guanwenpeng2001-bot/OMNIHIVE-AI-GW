@@ -27,6 +27,7 @@ func TestCommandCodeProtocolAndBases(t *testing.T) {
 	require.Equal(t, APIProtocolAdaptive, a.GetAPIProtocol())
 	require.Equal(t, DefaultCommandCodeBaseURL, a.GetOpenAIBaseURL())
 	require.Equal(t, DefaultCommandCodeBaseURL, a.GetAnthropicProtocolBaseURL())
+	require.Equal(t, strings.TrimSuffix(DefaultCommandCodeBaseURL, "/v1"), a.GetBaseURL())
 	for _, tc := range []struct{ model, protocol string }{
 		{"claude-sonnet-5", APIProtocolAnthropic}, {" ANTHROPIC/Claude-Opus-5 ", APIProtocolAnthropic},
 		{"foo/claude-sonnet-5", APIProtocolChatCompletions}, {"Qwen/Qwen3.7-Max", APIProtocolChatCompletions},

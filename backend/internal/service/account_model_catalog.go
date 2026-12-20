@@ -271,6 +271,7 @@ func projectAccountModelCatalog(account *Account, catalog *UpstreamModelCatalog)
 	catalog.DiscoveryComplete = true
 	catalog.DiscoveredModels = dedupeAndSortModelIDs(catalog.Models)
 	catalog.CandidateModels = append([]string{}, catalog.DiscoveredModels...)
+	addHostedMediaCandidates(account, catalog)
 	catalog.Models = []string{}
 	catalog.ExcludedModels = []ExcludedCatalogModel{}
 	catalog.InvalidAliases = []string{}
@@ -392,7 +393,7 @@ func accountCatalogModelEndpoints(account *Account, modelID string, metadata Ups
 			}
 		}
 		endpoints := chatOnlyAccountCatalogModelEndpoints(account, task, metadata)
-		if slices.Contains(metadata.InputModalities, "audio") && slices.Contains(metadata.OutputModalities, "text") {
+		if task == "transcription" || task == "audio_transcription" || task == "speech_to_text" {
 			methods = append(methods, "transcriptions")
 		}
 		for _, method := range methods {

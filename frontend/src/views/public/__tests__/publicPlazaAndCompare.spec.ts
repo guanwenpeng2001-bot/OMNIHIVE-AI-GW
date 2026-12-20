@@ -514,7 +514,7 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
       expect(wrapper.text()).not.toContain(forbidden)
     }
     // When next_cursor is present, pill numeric counts must NOT show misleading unloaded counts
-    expect(wrapper.get('[data-testid="modality-pill-audio"]').text()).toBe('Audio')
+    expect(wrapper.get('[data-testid="modality-pill-speech_synthesis"]').text()).toBe('Text to speech')
     expect(wrapper.find('[data-testid="modality-badge-image"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="modality-badge-video"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="modality-badge-embedding"]').exists()).toBe(true)
@@ -555,12 +555,12 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     await tableRadio!.trigger('click')
     await flushPromises()
 
-    await wrapper.get('[data-testid="modality-pill-image"]').trigger('click')
+    await wrapper.get('[data-testid="modality-pill-image_generation"]').trigger('click')
     await flushPromises()
     expect(apiGetMock).toHaveBeenLastCalledWith(
       '/api/v2/public/models',
       expect.objectContaining({
-        params: expect.objectContaining({ modality: ['image'] })
+        params: expect.objectContaining({ modality: ['image_generation'] })
       })
     )
     expect(wrapper.text()).toContain('GPT Image 1')
@@ -568,12 +568,12 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     expect(wrapper.text()).not.toContain('Veo 2.0')
     expect(wrapper.text()).not.toContain('GPT-4o')
 
-    await wrapper.get('[data-testid="modality-pill-video"]').trigger('click')
+    await wrapper.get('[data-testid="modality-pill-video_generation"]').trigger('click')
     await flushPromises()
     expect(apiGetMock).toHaveBeenLastCalledWith(
       '/api/v2/public/models',
       expect.objectContaining({
-        params: expect.objectContaining({ modality: ['video'] })
+        params: expect.objectContaining({ modality: ['video_generation'] })
       })
     )
     expect(wrapper.text()).toContain('Veo 2.0')
@@ -1074,8 +1074,8 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     wrappers.push(wrapper)
     await flushPromises()
 
-    expect(wrapper.get('[data-testid="modality-pill-video"]').text()).toBe('Video')
-    expect(wrapper.get('[data-testid="modality-pill-video"]').text()).not.toContain('0')
+    expect(wrapper.get('[data-testid="modality-pill-video_generation"]').text()).toBe('Video generation')
+    expect(wrapper.get('[data-testid="modality-pill-video_generation"]').text()).not.toContain('0')
   })
 
   it('presents first-party vendors with icons, grouping, and ?vendor= filtering across plaza, detail, compare, pricing, and home without leaking relay channels', async () => {

@@ -64,13 +64,24 @@ func (s *VendorCatalogSyncService) SupplementPlatformPresets(presets []PlatformM
 				InputModalities: slices.Clone(modes.Input), OutputModalities: slices.Clone(modes.Output),
 				Methods: []string{}, FieldSources: map[string]string{"display_name": "models.dev"}})
 		}
-		for _, source := range profiles {
+		mediaProfiles := slices.Clone(profiles)
+		switch p.Platform {
+		case PlatformGrok:
+			mediaProfiles = append(mediaProfiles, "xai")
+		case PlatformOpenAI:
+			mediaProfiles = append(mediaProfiles, "openai")
+		case PlatformGemini:
+			mediaProfiles = append(mediaProfiles, "google")
+		}
+		for _, source := range mediaProfiles {
 			for _, id := range slices.Sorted(maps.Keys(media[source].Models)) {
 				model := media[source].Models[id]
 				if kind := vendorCatalogTask(model.Type); kind != "" {
 					add(id, model.Name, model.Status, kind, model.Modalities)
 				}
 			}
+		}
+		for _, source := range profiles {
 			for _, id := range slices.Sorted(maps.Keys(providers[source].Models)) {
 				model := providers[source].Models[id]
 				add(id, model.Name, model.Status, "", model.Modalities)

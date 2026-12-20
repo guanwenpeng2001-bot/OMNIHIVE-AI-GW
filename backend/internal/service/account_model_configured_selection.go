@@ -70,6 +70,12 @@ func configuredCompactSelectionEvidence(account *Account, member AccountCatalogM
 
 // Configured endpoints describe installed adapters, never an upstream capability guarantee.
 func configuredSelectionEndpoints(account *Account, modelID string) []string {
+	if account.IsOpenAIOAuth() && IsGPTImageGenerationModel(modelID) {
+		return []string{CompositeRouteEndpointImages}
+	}
+	if account.IsGrok() && generationTask(modelID) != "" {
+		return []string{string(OpenAIEndpointCapabilityGrokMediaGeneration)}
+	}
 	metadata, _ := account.GetUpstreamModelMetadata(modelID)
 	endpoints := accountCatalogModelEndpoints(account, modelID, metadata)
 	if account.IsGemini() {
