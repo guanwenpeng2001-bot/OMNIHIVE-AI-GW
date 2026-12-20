@@ -210,7 +210,7 @@ func (h *OpenAIGatewayHandler) chatCompletions(c *gin.Context, native service.Qi
 		reqLog.Debug("openai_chat_completions.account_selecting", zap.Int("excluded_account_count", len(attempts.FailedAccountIDs)))
 		attemptPlatform := requestPlatform
 		attemptForwardModel := forwardModel
-		selectContext := attempts.compositeSelectionContext(c.Request.Context())
+		selectContext := service.WithCompositeStickySession(attempts.compositeSelectionContext(c.Request.Context()), sessionHash)
 		// Native DashScope keeps its platform-specific operation contract.
 		if native == "" {
 			attemptTarget, hasAttemptTarget, targetErr := h.gatewayService.CompositeTargetForAttempt(

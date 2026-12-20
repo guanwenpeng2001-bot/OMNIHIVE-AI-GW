@@ -222,6 +222,7 @@ func (s *FailoverState) handleFailure(ctx context.Context, unscheduler TempUnsch
 			}
 			s.FailedPlatforms[platform] = struct{}{}
 		}
+		service.ClearFailedAttemptStickyBinding(ctx, id)
 		logger.FromContext(ctx).Warn("gateway.failover_switch_account", zap.Int64("account_id", id), zap.Int("upstream_status", failure.StatusCode),
 			zap.Int("switch_count", s.SwitchCount), zap.Int("max_switches", s.MaxSwitches))
 		if platform == service.PlatformAntigravity {

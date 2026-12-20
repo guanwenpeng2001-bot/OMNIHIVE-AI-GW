@@ -380,9 +380,15 @@ func (s *OpenAIGatewayService) BindStickySessionAfterProfitAdmission(ctx context
 	if IsV2AffinityKey(sessionHash) {
 		_, _ = s.getStickySessionAccountID(ctx, groupID, sessionHash)
 		group := derefGroupID(groupID)
-		deferGatewayRequestBinding(ctx, accountID, func(admitted context.Context) error {
-			return s.BindStickySession(admitted, &group, sessionHash, accountID)
-		})
+		requestTTL := stickySessionTTLForRequestWithDefault(ctx, openaiStickySessionTTL)
+		deferGatewayRequestBindingWithClear(ctx, accountID,
+			func(admitted context.Context) error {
+				return s.BindStickySession(WithStickySessionTTL(admitted, requestTTL), &group, sessionHash, accountID)
+			},
+			func(clearCtx context.Context) error {
+				return s.deleteStickySessionAccountID(clearCtx, &group, sessionHash)
+			},
+		)
 		return nil
 	}
 

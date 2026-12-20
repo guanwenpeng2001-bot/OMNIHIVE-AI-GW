@@ -283,7 +283,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		UserAgent: c.GetHeader("User-Agent"),
 		APIKeyID:  apiKey.ID,
 	}
-	sessionHash := h.gatewayService.GenerateRequestSessionHash(c.Request.Context(), parsedReq, "")
+	sessionHash := h.gatewayService.GenerateRequestSessionHash(c.Request.Context(), parsedReq, service.ExplicitRequestSessionID(c, body))
 
 	// [DEBUG-STICKY] 逐请求身份信息只走 debug 级别：session_hash/账号绑定属现场排查细节，
 	// 默认 info 级别下每请求滚动会让日志量与会话关联被淹没；聚合指标仍见
@@ -480,7 +480,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			// 等待路径保持既有 eager 绑定（无门时 helper 直接绑定）；调度器已
 			// 抢槽的直达路径无门时由选号内部绑定，这里只在门下补准入后绑定。
 			if selection.ProfitGateActive() || !selection.Acquired {
-				if err := h.gatewayService.BindStickySessionAfterProfitAdmission(admissionCtx, apiKey.GroupID, sessionKey, account.ID); err != nil {
+				if err := h.gatewayService.BindStickySessionAfterProfitAdmission(service.WithSelectionStickyTTL(admissionCtx, selection), apiKey.GroupID, sessionKey, account.ID); err != nil {
 					reqLog.Warn("gateway.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 				}
 			}
@@ -687,7 +687,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			)
 			// 只有本主干会在每次尝试内把出站模型改写成被选中目标的模型，因此只有它
 			// 启用有序目标推进（见 service.WithCompositeTargetAdvancement）。
-			selectCtx := fs.compositeSelectionContext(c.Request.Context())
+			selectCtx := service.WithCompositeStickySession(fs.compositeSelectionContext(c.Request.Context()), sessionKey)
 			attemptTarget, hasAttemptTarget, targetErr := h.gatewayService.CompositeTargetForAttempt(
 				service.WithCompositeTargetAdvancement(selectCtx), currentAPIKey.GroupID)
 			if targetErr != nil {
