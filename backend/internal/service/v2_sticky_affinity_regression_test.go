@@ -288,13 +288,21 @@ func TestCompositeChannelAffinityPrefersWarmStickyTarget(t *testing.T) {
 	ordered = gw.orderCompositeTargetsForSticky(excludedPlatformCtx, &groupID, targets, "deepseek-flash")
 	require.Equal(t, PlatformWorkBuddy, ordered[0].TargetPlatform)
 
-	// RemainingCompositeTargets removes the selected sticky target without dropping Target 0.
+	// When the sticky account is excluded after failover, declared priority resumes.
+	excludedAccountCtx := WithCompositeExcludedAccounts(ctx, map[int64]struct{}{46: {}})
+	ordered = gw.orderCompositeTargetsForSticky(excludedAccountCtx, &groupID, targets, "deepseek-flash")
+	require.Equal(t, PlatformWorkBuddy, ordered[0].TargetPlatform)
+
+	// RemainingCompositeTargets advances strictly forward and never wraps backward.
 	base := WithCompositeTargetAdvancement(WithCompositeRouteTargets(context.Background(), targets))
-	remCtx, ok := RemainingCompositeTargets(WithCompositeTargetSelectionContext(base, targets[1]))
+	remCtx, ok := RemainingCompositeTargets(WithCompositeTargetSelectionContext(base, targets[0]))
 	require.True(t, ok)
 	remTargets, ok := CompositeRouteTargetsFromContext(remCtx)
 	require.True(t, ok)
 	require.Len(t, remTargets, 2)
-	require.Equal(t, PlatformWorkBuddy, remTargets[0].TargetPlatform)
+	require.Equal(t, PlatformCommandCode, remTargets[0].TargetPlatform)
 	require.Equal(t, PlatformDeepseek, remTargets[1].TargetPlatform)
+
+	_, ok = RemainingCompositeTargets(WithCompositeTargetSelectionContext(base, targets[2]))
+	require.False(t, ok, "last target must not wrap backward")
 }

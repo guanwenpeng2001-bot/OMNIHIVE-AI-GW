@@ -321,7 +321,7 @@ func TestOpenAIAttemptsNextExcludesPlatformOnCompatibilityFailover(t *testing.T)
 	}
 
 	decision := attempts.next(context.Background(), oai, account, failure, true, "")
-	require.Equal(t, "switch", string(decision.Action))
+	require.Equal(t, "switch_account", string(decision.Action))
 	require.Contains(t, attempts.FailedAccountIDs, int64(19))
 	require.Contains(t, attempts.FailedPlatforms, service.PlatformWorkBuddy)
 }

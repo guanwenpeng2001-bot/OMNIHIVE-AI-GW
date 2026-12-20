@@ -37,14 +37,21 @@ var explicitOpenAIHeaderSessionNames = []string{
 	openCodeSessionIDHeader,
 	openCodeNativeSessionHeader,
 	codeBuddyConversationHeader,
-	claudeCodeSessionIDHeader,
 }
 
 // ExplicitRequestSessionID extracts a stable session identifier from mainstream
 // agent harness headers (Claude Code, Codex CLI, Pi, OpenCode, Cline, Roo Code,
 // Cursor/CodeBuddy) or a body prompt_cache_key.
 func ExplicitRequestSessionID(c *gin.Context, body []byte) string {
-	return explicitOpenAISessionID(c, body)
+	if sessionID := explicitOpenAISessionID(c, body); sessionID != "" {
+		return sessionID
+	}
+	if c != nil {
+		if sessionID := strings.TrimSpace(c.GetHeader(claudeCodeSessionIDHeader)); sessionID != "" {
+			return sessionID
+		}
+	}
+	return ""
 }
 
 // explicitOpenAIHeaderSessionID resolves stable conversation identifiers sent

@@ -359,29 +359,19 @@ func (s *OpenAIGatewayService) compositeTargetHasCandidate(ctx context.Context, 
 	return false, lookupErr
 }
 
-// RemainingCompositeTargets returns the remaining action-compatible targets
-// after authoritative selection exhausts the current one, before any upstream send.
+// RemainingCompositeTargets returns the later, action-compatible targets after
+// authoritative selection exhausts the current one, before any upstream send.
 func RemainingCompositeTargets(ctx context.Context) (context.Context, bool) {
 	selected, ok := compositeSelectedTargetFromContext(ctx)
 	if !ok {
 		return ctx, false
 	}
 	targets, _, err := compositeGatedTargetsForAttempt(ctx)
-	if err == nil && len(targets) > 1 {
-		remaining := make([]CompositeRouteTarget, 0, len(targets)-1)
-		removed := false
-		for _, target := range targets {
-			if !removed && target == selected {
-				removed = true
-				continue
+	if err == nil {
+		for i, target := range targets {
+			if target == selected && i+1 < len(targets) {
+				return WithCompositeRouteTargets(ctx, targets[i+1:]), true
 			}
-			if compositePlatformExcluded(ctx, target.TargetPlatform) {
-				continue
-			}
-			remaining = append(remaining, target)
-		}
-		if removed && len(remaining) > 0 {
-			return WithCompositeRouteTargets(ctx, remaining), true
 		}
 	}
 	return ctx, false
