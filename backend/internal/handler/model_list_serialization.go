@@ -557,6 +557,27 @@ func clientModelKind(id string, endpoints []string, meta *publicClientModelMetad
 	if meta.OutputModalities != nil {
 		outputs = *meta.OutputModalities
 	}
+	// A broad chat adapter can expose several handlers. Only a matching
+	// dedicated family plus endpoint may fill in missing output evidence.
+	if len(outputs) == 0 {
+		switch {
+		case slices.Contains(endpoints, "embeddings") && (strings.Contains(name, "-embed-") || strings.Contains(name, "embedding")):
+			meta.OutputModalities = &[]string{"embeddings"}
+			return "embedding"
+		case slices.Contains(endpoints, "rerank") && strings.Contains(name, "rerank"):
+			meta.OutputModalities = &[]string{"score"}
+			return "rerank"
+		case slices.Contains(endpoints, "speech") && (strings.HasPrefix(name, "tts-") || strings.HasSuffix(name, "-tts")):
+			meta.OutputModalities = &[]string{"audio"}
+			return "speech"
+		case slices.Contains(endpoints, "transcriptions") && (strings.HasPrefix(name, "whisper-") || strings.Contains(name, "-transcribe")):
+			meta.OutputModalities = &[]string{"text"}
+			return "transcription"
+		case strings.HasPrefix(name, "gemini-") && strings.HasSuffix(name, "-image") && (slices.Contains(endpoints, "images") || slices.Contains(endpoints, "gemini") || slices.Contains(endpoints, "generate_content")):
+			meta.OutputModalities = &[]string{"image"}
+			return "image"
+		}
+	}
 	// Compatibility adapters can implement several protocols. Do not turn
 	// a chat model into a reranker or speech model merely because a bridge
 	// has that handler. A declared dedicated output takes precedence.

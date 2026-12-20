@@ -131,6 +131,12 @@ func TestModelListMediaKindsAndTransport(t *testing.T) {
 		require.NotNil(t, meta.OutputModalities)
 		require.Equal(t, []string{tc.output}, *meta.OutputModalities)
 	}
+	for id, kind := range map[string]string{"nemotron-3.5-embed-1b": "embedding", "nemotron-3.5-rerank-8b": "rerank", "gemini-3.1-flash-image": "image"} {
+		meta := publicClientModelMetadata{}
+		require.Equal(t, kind, clientModelKind(id, []string{"chat_completions", "embeddings", "rerank", "speech", "transcriptions", "gemini"}, &meta))
+		require.NotNil(t, meta.OutputModalities)
+		require.Empty(t, clientModelKind(id, []string{"chat_completions"}, &publicClientModelMetadata{}))
+	}
 	chat := publicClientModelMetadata{InputModalities: &[]string{"text", "image", "video"}, OutputModalities: &[]string{"text"}}
 	require.Empty(t, clientModelKind("vision-model", []string{"chat_completions"}, &chat))
 	for _, id := range []string{"grok-4.7", "glm-5.3", "gemma-4-31b-it"} {
