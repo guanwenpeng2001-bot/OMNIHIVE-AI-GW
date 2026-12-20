@@ -92,13 +92,32 @@ const moreFiltersContainerRef = ref<HTMLElement | null>(null)
 const moreFiltersOpen = ref(false)
 const copy = computed(() => getCatalogCopy(props.isZh))
 
-const displayedVendorOptions = computed(() => {
+const vendorsExpanded = ref(false)
+const vendorQuery = ref('')
+const featuredVendors = ['openai', 'anthropic', 'google', 'deepseek', 'moonshot', 'zhipu', 'alibaba', 'xai']
+const allVendors = computed(() => {
   const seen = new Set<string>(props.vendorOptions)
   for (const selected of props.selectedVendors) {
     if (selected) seen.add(selected)
   }
   return [...seen].sort()
 })
+const displayedVendorOptions = computed(() => {
+  if (allVendors.value.length <= 12) return allVendors.value
+  if (!vendorsExpanded.value) {
+    const featured = featuredVendors.filter((vendor) => allVendors.value.includes(vendor))
+    const initial = [...new Set([...featured, ...allVendors.value])].slice(0, 8)
+    return [...new Set([...initial, ...props.selectedVendors])]
+  }
+  const query = vendorQuery.value.toLowerCase().trim()
+  return allVendors.value.filter((vendor) =>
+    [vendor, formatVendorLabel(vendor, true), formatVendorLabel(vendor, false)].some((value) => value.toLowerCase().includes(query))
+  )
+})
+function toggleVendorList() {
+  vendorsExpanded.value = !vendorsExpanded.value
+  vendorQuery.value = ''
+}
 
 const isFreeOnly = computed(() => props.billingFilter === 'free')
 const isOnlyConnected = computed(() => props.availabilityState === 'live')
@@ -407,12 +426,24 @@ defineExpose({
     </div>
 
     <!-- Vendor chip row + Clear filters -->
-    <div v-if="displayedVendorOptions.length > 0 || activeFilters" class="flex flex-wrap items-center gap-1.5">
-      <template v-if="displayedVendorOptions.length > 0">
+    <div v-if="allVendors.length > 0 || activeFilters" class="flex flex-wrap items-center gap-1.5">
+      <template v-if="allVendors.length > 0">
         <span class="mr-1 font-mono text-[11px] uppercase tracking-wider text-oh-muted">
           {{ copy.filters.vendorLabel }}
         </span>
+        <input
+          v-if="vendorsExpanded && allVendors.length > 12"
+          v-model="vendorQuery"
+          type="search"
+          class="oh-focus-ring min-w-0 rounded-oh-sm border border-oh-default bg-transparent px-2 py-1 text-xs text-oh-primary"
+          :aria-label="isZh ? '搜索厂商' : 'Search vendors'"
+          :placeholder="isZh ? '搜索厂商' : 'Search vendors'"
+          @keydown.esc="toggleVendorList"
+        />
         <div class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5" data-testid="filter-vendor-group">
+          <span v-if="displayedVendorOptions.length === 0" class="text-xs text-oh-secondary">
+            {{ isZh ? '没有匹配的厂商' : 'No matching vendors' }}
+          </span>
           <button
             v-for="vendor in displayedVendorOptions"
             :key="vendor"
@@ -429,6 +460,11 @@ defineExpose({
           >
             <VendorIcon :vendor="vendor" size="xs" />
             <span>{{ formatVendorLabel(vendor, isZh) }}</span>
+          </button>
+          <button v-if="allVendors.length > 12" type="button" data-testid="filter-vendors-expand"
+            class="oh-focus-ring rounded-oh-sm px-2 py-1 text-xs font-medium text-oh-accent-text"
+            :aria-expanded="vendorsExpanded" @click="toggleVendorList">
+            {{ vendorsExpanded ? (isZh ? '收起' : 'Show less') : (isZh ? `全部厂商 (${allVendors.length})` : `All vendors (${allVendors.length})`) }}
           </button>
         </div>
       </template>

@@ -134,3 +134,14 @@ func TestDirectionalCatalogTasksDoNotGrantActions(t *testing.T) {
 		require.Equal(t, "catalog_only", d.Model.AvailabilityState)
 	}
 }
+
+func TestCatalogConnectionDoesNotGrantPublicationOrAccess(t *testing.T) {
+	m := Candidate{Provider: "openrouter", Model: "example-embedding", DescriptiveTask: "embedding", Connected: true, Offers: []Offer{{CatalogOnly: true}}}
+	d := projectModel(Perspective{}, m, nil, Window{}, Metrics{})
+	require.NotNil(t, d.Model.Connected)
+	require.True(t, *d.Model.Connected)
+	require.Equal(t, "catalog_only", d.Model.AvailabilityState)
+	require.Equal(t, "requires_scope", d.Model.Availability.Access)
+	require.Equal(t, "unpublished", d.Model.Availability.Publication)
+	require.Empty(t, d.EligibleGroups)
+}

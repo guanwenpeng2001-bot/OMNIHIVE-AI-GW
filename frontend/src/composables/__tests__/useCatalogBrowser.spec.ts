@@ -165,7 +165,7 @@ describe('useCatalogBrowser vendor filtering', () => {
     expect(plazaBrowser.activeFilters.value).toBe(true)
     expect(plazaRouter.currentRoute.value.query.availability_state).toBe('live')
     expect(listPublicModelsMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({ availability_state: 'live' }),
+      expect.objectContaining({ connected: true }),
       expect.any(Object)
     )
 
@@ -205,7 +205,7 @@ describe('useCatalogBrowser vendor filtering', () => {
     expect(catalogOnlyBrowser.onlyConnected.value).toBe(false)
     expect(catalogOnlyBrowser.activeFilters.value).toBe(true)
     expect(listPublicModelsMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({ availability_state: 'catalog_only' }),
+      expect.objectContaining({ connected: false }),
       expect.any(Object)
     )
 

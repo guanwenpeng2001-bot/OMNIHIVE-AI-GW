@@ -88,6 +88,7 @@ function buildListQueryParams(params: CatalogListParams = {}): Record<string, un
     region: params.region?.length ? params.region : undefined,
     retention: params.retention?.length ? params.retention : undefined,
     stability: params.stability?.length ? params.stability : undefined,
+    ...(typeof params.connected === 'boolean' ? { connected: params.connected } : {}),
     availability_state: params.availability_state || undefined,
     availability: params.availability || undefined,
     billing: params.billing || undefined,

@@ -256,3 +256,18 @@ func TestCommandCodeWAFAndCredentialState(t *testing.T) {
 	}
 	require.False(t, isCommandCodeTransientUpstreamError(403, []byte(`{"error":{"message":"permission denied"}}`)))
 }
+
+func TestCommandCodePlanDenialBeforeRemainingCompositeTarget(t *testing.T) {
+	a := commandCodeTestAccount()
+	c := adaptiveProtocolTestContext("/v1/chat/completions", []byte(`{"model":"gemini-4-neon"}`))
+	targets := []CompositeRouteTarget{{Enabled: true, TargetPlatform: PlatformCommandCode, UpstreamModel: "google/gemini-4-neon"}, {Enabled: true, Position: 1, TargetPlatform: PlatformOpenRouter, UpstreamModel: "google/gemini-4-neon"}}
+	ctx := WithCompositeRouteTargets(c.Request.Context(), targets)
+	c.Request = c.Request.WithContext(WithCompositeTargetSelectionContext(ctx, targets[0]))
+	svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig()}
+	resp := &http.Response{StatusCode: 403, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"error":{"code":"MODEL_NOT_IN_PLAN","message":"upgrade plan"}}`))}
+	_, err := svc.handleCompatErrorResponse(resp, c, a, writeChatCompletionsError)
+	var failure *UpstreamFailoverError
+	require.ErrorAs(t, err, &failure)
+	require.True(t, failure.RequestScopedTransient)
+	require.False(t, c.Writer.Written())
+}

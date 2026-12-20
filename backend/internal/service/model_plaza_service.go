@@ -11,9 +11,10 @@ import (
 
 // PlazaModel 模型广场中单个模型条目：按实收口径合成的展示定价。
 type PlazaModel struct {
-	CatalogTask string `json:"-"`
-	Name        string
-	Platform    string
+	CatalogConnected bool   `json:"-"`
+	CatalogTask      string `json:"-"`
+	Name             string
+	Platform         string
 	// CatalogOnly is inventory, never an inference or billing authorization.
 	CatalogOnly bool `json:"-"`
 	Pricing     *ChannelModelPricing

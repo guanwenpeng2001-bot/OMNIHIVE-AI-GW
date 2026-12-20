@@ -528,7 +528,7 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     expect(apiGetMock).toHaveBeenLastCalledWith(
       '/api/v2/public/models',
       expect.objectContaining({
-        params: expect.objectContaining({ availability_state: 'live', sort: 'availability' })
+        params: expect.objectContaining({ connected: true, sort: 'availability' })
       })
     )
     expect(wrapper.text()).toContain('GPT-4o')
@@ -714,7 +714,7 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
 
   it('omits public requires_scope badge, provides 3-action empty state on live filter, and separates varies vs error in Compare/Plaza', async () => {
     apiGetMock.mockImplementation(async (_url: string, config?: { params?: Record<string, unknown> }) => {
-      if (config?.params?.availability_state === 'live') {
+      if (config?.params?.connected === true) {
         return { data: { items: [], next_cursor: null } }
       }
       return {

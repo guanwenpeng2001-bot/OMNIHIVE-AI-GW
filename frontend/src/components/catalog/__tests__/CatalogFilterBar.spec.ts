@@ -21,6 +21,18 @@ function mountBar(overrides: Record<string, unknown> = {}) {
 }
 
 describe('CatalogFilterBar vendor filters', () => {
+  it('searches all vendors and keeps selected vendors visible after collapsing', async () => {
+    const wrapper = mountBar({ vendorOptions: Array.from({ length: 15 }, (_, i) => `vendor-${i}`), selectedVendors: ['zhipu'] })
+    const expand = wrapper.get('[data-testid="filter-vendors-expand"]')
+    await expand.trigger('click')
+    await wrapper.get('input[aria-label="搜索厂商"]').setValue('智谱')
+    expect(wrapper.find('[data-testid="filter-vendor-vendor-1"]').exists()).toBe(false)
+    await expand.trigger('click')
+    expect(wrapper.get('[data-testid="filter-vendor-zhipu"]').attributes('aria-pressed')).toBe('true')
+    expect(wrapper.get('[data-testid="modality-pill-speech_recognition"]').text()).toBe('语音识别')
+    expect(wrapper.get('[data-testid="modality-pill-image_generation"]').text()).toBe('图像生成')
+  })
+
   it('renders translated zh/en vendor labels with icons and emits toggleFilter vendor', async () => {
     const zhWrapper = mountBar({ isZh: true, selectedVendors: ['zhipu'] })
     expect(zhWrapper.text()).toContain('厂商')

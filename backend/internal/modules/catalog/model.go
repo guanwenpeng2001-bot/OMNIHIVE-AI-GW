@@ -149,6 +149,7 @@ type Offer struct {
 }
 
 type Candidate struct {
+	Connected       bool
 	Provider, Model string
 	DescriptiveTask string
 	Offers          []Offer
@@ -238,6 +239,7 @@ type Price struct {
 }
 
 type Summary struct {
+	Connected         *bool           `json:"connected,omitempty"`
 	ID                string          `json:"id"`
 	CanonicalID       string          `json:"canonical_id,omitempty"`
 	Source            *SourceAxis     `json:"source,omitempty"`

@@ -22,6 +22,7 @@ import (
 )
 
 type filter struct {
+	Connected                 *bool `json:",omitempty"`
 	Text, Sort, Access, Route string
 	Availability              string `json:",omitempty"`
 	AvailabilityAxis, Billing string
@@ -82,6 +83,12 @@ func filters(q url.Values, p catalog.Perspective) (filter, int, error) {
 				return f, 0, fault.Invalid("/sort")
 			}
 			f.Sort = v
+		case "connected":
+			if !p.Public() || (v != "true" && v != "false") {
+				return f, 0, fault.Invalid("/connected")
+			}
+			value := v == "true"
+			f.Connected = &value
 		case "availability_state":
 			f.Availability = v
 		case "availability":
@@ -210,6 +217,9 @@ func (f filter) availabilityFor(p catalog.Perspective, d catalog.Detail) *catalo
 
 func (f filter) matches(d catalog.Detail) bool {
 	m := d.Model
+	if f.Connected != nil && (m.Connected == nil || *m.Connected != *f.Connected) {
+		return false
+	}
 	if f.Availability != "" && m.AvailabilityState != f.Availability {
 		return false
 	}
@@ -259,6 +269,12 @@ func compareModels(a, b catalog.Detail, sort string) int {
 	var order int
 	switch sort {
 	case "availability":
+		if x.Connected != nil && y.Connected != nil && *x.Connected != *y.Connected {
+			if *x.Connected {
+				return -1
+			}
+			return 1
+		}
 		if x.AvailabilityState != y.AvailabilityState {
 			if x.AvailabilityState == "live" {
 				return -1

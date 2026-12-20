@@ -299,18 +299,18 @@ func mediaTargets(accounts []Account, equivalences map[string]string) map[string
 		if account.IsShadow() || !isAcceptedVendorTargetPlatform(account.Platform) {
 			continue
 		}
-		snapshot := routingInventory(account)
-		if snapshot == nil {
+		snapshot := account.GetUpstreamModelCatalog()
+		if snapshot == nil || !snapshot.Complete || snapshot.SourceKind != "live" || !modelCatalogIdentityMatches(account, account.modelCatalogCredentialAccount, snapshot) {
 			continue
 		}
 		for _, model := range snapshot.EligibleModels {
-			if shouldSkipAccountRelayModel(model.ID) || internalMappedTarget(account, model.ID) {
+			if shouldSkipAccountRelayModel(model.ID) || internalMappedTarget(account, model.ID) || !slices.Contains(snapshot.DiscoveredModels, model.ID) {
 				continue
 			}
-			base := model.ID
-			if snapshot.Complete && snapshot.SourceKind == "live" && slices.Contains(snapshot.DiscoveredModels, model.ID) {
-				base = verifiedLaneBase(account, model.ID, true)
+			if scope := account.restrictedPublicModels(); scope != nil && !scope.allowsWireModel(account, model.ID) {
+				continue
 			}
+			base := verifiedLaneBase(account, model.ID, true)
 			vendor := domain.PublicModelVendor(base, account.Platform)
 			key := vendor + "\x00" + canonicalCatalogDedupKey(base, vendor, equivalences)
 			for _, endpoint := range model.Endpoints {

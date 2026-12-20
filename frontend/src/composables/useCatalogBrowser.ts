@@ -225,6 +225,7 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
   const favoriteSet = computed(() => new Set(favoriteIds.value))
   const compareSet = computed(() => new Set(compareIds.value))
 
+  const filterByConnection = defaultAvailability === 'all'
   const onlyConnected = computed(() => availabilityState.value === 'live')
   const freeOnly = computed(() => billingFilter.value === 'free')
   const zeroRetentionOnly = computed(() => selectedRetentions.value.includes('zero'))
@@ -276,7 +277,9 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
     let list = viewModels.value
     if (availabilityState.value !== 'all') {
       const filteredByAvail = list.filter((vm) =>
-        matchesAvailabilityFilter(vm, availabilityState.value)
+        filterByConnection && typeof vm.raw.connected === 'boolean'
+          ? vm.raw.connected === (availabilityState.value === 'live')
+          : matchesAvailabilityFilter(vm, availabilityState.value)
       )
       const anyHasExplicitAvailability = list.some((vm) => vm.availability.state !== 'unknown')
       if (anyHasExplicitAvailability) {
@@ -344,8 +347,9 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
           protocol: selectedProtocols.value.length ? selectedProtocols.value : undefined,
           region: selectedRegions.value.length ? selectedRegions.value : undefined,
           retention: selectedRetentions.value.length ? selectedRetentions.value : undefined,
+          connected: filterByConnection && availabilityState.value !== 'all' ? availabilityState.value === 'live' : undefined,
           availability_state:
-            availabilityState.value === 'live' || availabilityState.value === 'catalog_only'
+            !filterByConnection && (availabilityState.value === 'live' || availabilityState.value === 'catalog_only')
               ? availabilityState.value
               : undefined,
           billing: billingFilter.value === 'free' ? 'free' : undefined,

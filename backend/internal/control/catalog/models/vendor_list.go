@@ -53,6 +53,9 @@ func preferVendorCard(a, b catalog.Summary) bool {
 	if live(a) != live(b) {
 		return live(a)
 	}
+	if a.Connected != nil && b.Connected != nil && *a.Connected != *b.Connected {
+		return *a.Connected
+	}
 	base := func(m catalog.Summary) bool {
 		return domain.PublicVendorModelKey(m.Model, m.Vendor) == plazaModelKey(m)
 	}

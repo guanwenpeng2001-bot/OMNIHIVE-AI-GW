@@ -4671,6 +4671,8 @@ export interface components {
             provider: string;
             /** @description First-party model vendor slug used for display and browsing. */
             vendor: string;
+            /** @description A public model has a supported route. Account access and pricing are evaluated separately. */
+            connected?: boolean;
             /** @description Descriptive model tasks for browsing. These do not grant API access. */
             capability_tags?: string[];
             catalog_version: string;
@@ -7307,6 +7309,7 @@ export interface operations {
                 stability?: string[];
                 availability?: components["parameters"]["CatalogAvailability"];
                 billing?: components["parameters"]["CatalogBilling"];
+                connected?: boolean;
                 /** @deprecated */
                 availability_state?: "live" | "catalog_only";
                 sort?: "name" | "price_input" | "context" | "ttft" | "availability";

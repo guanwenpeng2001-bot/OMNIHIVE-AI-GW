@@ -129,6 +129,11 @@ const isUnfilteredEmpty = computed(
 )
 
 function plazaAvailabilityBadge(vm: CatalogModelVM): AvailabilityBadgeVM | null {
+  if (typeof vm.raw.connected === 'boolean') {
+    return vm.raw.connected
+      ? { state: 'live', tone: 'success', label: isZh.value ? '已接入' : 'Connected' }
+      : { state: 'catalog_only', tone: 'neutral', label: isZh.value ? '未接入' : 'Not connected' }
+  }
   const badge = vm.availability.badge
   if (vm.raw.availability_state === 'catalog_only' || badge?.state === 'catalog_only') {
     return { state: 'catalog_only', tone: 'neutral', label: isZh.value ? '未接入' : 'Not connected' }
