@@ -33,13 +33,21 @@ func collapseVendorModels(items []catalog.Detail) []catalog.Detail {
 }
 
 func preferVendorCard(a, b catalog.Summary) bool {
-	live := func(m catalog.Summary) bool { return m.Availability != nil && m.Availability.State == "live" }
+	live := func(m catalog.Summary) bool {
+		return m.AvailabilityState == "live" || m.Availability != nil && m.Availability.State == "live"
+	}
 	if live(a) != live(b) {
 		return live(a)
 	}
 	native := func(m catalog.Summary) bool { return domain.PublicModelVendor("", m.Provider) == m.Vendor }
 	if native(a) != native(b) {
 		return native(a)
+	}
+	canonical := func(m catalog.Summary) bool {
+		return strings.EqualFold(m.Model, domain.PublicVendorModelKey(m.Model, m.Vendor))
+	}
+	if canonical(a) != canonical(b) {
+		return canonical(a)
 	}
 	if strings.Contains(a.Model, "/") != strings.Contains(b.Model, "/") {
 		return !strings.Contains(a.Model, "/")
