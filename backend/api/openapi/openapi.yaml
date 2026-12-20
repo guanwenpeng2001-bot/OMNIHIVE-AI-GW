@@ -1121,6 +1121,10 @@ paths:
               type: string
         - $ref: '#/components/parameters/CatalogAvailability'
         - $ref: '#/components/parameters/CatalogBilling'
+        - name: connected
+          in: query
+          schema:
+            type: boolean
         - name: availability_state
           in: query
           deprecated: true
@@ -10182,6 +10186,14 @@ components:
         vendor:
           type: string
           description: First-party model vendor slug used for display and browsing.
+        connected:
+          type: boolean
+          description: A public model has a supported route. Account access and pricing are evaluated separately.
+        capability_tags:
+          type: array
+          description: Descriptive model tasks for browsing. These do not grant API access.
+          items:
+            type: string
         catalog_version:
           type: string
         modalities:

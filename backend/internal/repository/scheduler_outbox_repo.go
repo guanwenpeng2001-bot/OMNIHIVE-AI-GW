@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	dbent "github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/ent"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/config"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/service"
 	"github.com/lib/pq"
@@ -265,6 +266,9 @@ func readCatalogGeneration(ctx context.Context, executor sqlExecutor, scope stri
 }
 
 func (r *accountRepository) ModelCatalogGeneration(ctx context.Context, scope string) (int64, error) {
+	if tx := dbent.TxFromContext(ctx); tx != nil {
+		return readCatalogGeneration(ctx, tx.Client(), scope)
+	}
 	return readCatalogGeneration(ctx, r.sql, scope)
 }
 func (r *groupRepository) ModelCatalogGeneration(ctx context.Context, scope string) (int64, error) {

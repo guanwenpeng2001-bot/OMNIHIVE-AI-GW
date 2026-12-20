@@ -122,4 +122,129 @@ describe('useCatalogBrowser vendor filtering', () => {
       expect.any(Object)
     )
   })
+
+  it('defaults availability to all with onlyConnected=false, toggles live/all cleanly, preserves URL filters, and keeps live default sensible for pricing', async () => {
+    listPublicModelsMock.mockResolvedValue({
+      items: [],
+      next_cursor: null,
+      as_of: '2026-12-20T00:00:00Z'
+    })
+
+    // 1. Default (plaza): availabilityState='all', onlyConnected=false, no availability_state query param
+    let plazaBrowser!: ReturnType<typeof useCatalogBrowser>
+    const PlazaHarness = defineComponent({
+      setup() {
+        plazaBrowser = useCatalogBrowser({
+          isZh: computed(() => false)
+        })
+        return {}
+      },
+      template: '<div />'
+    })
+
+    const plazaRouter = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/model-plaza', component: PlazaHarness }]
+    })
+    await plazaRouter.push('/model-plaza')
+    await plazaRouter.isReady()
+
+    mount(PlazaHarness, { global: { plugins: [plazaRouter] } })
+    await plazaBrowser.load(true)
+    await flushPromises()
+
+    expect(plazaBrowser.availabilityState.value).toBe('all')
+    expect(plazaBrowser.onlyConnected.value).toBe(false)
+    expect(plazaBrowser.activeFilters.value).toBe(false)
+    expect(listPublicModelsMock.mock.calls[0]?.[0]?.availability_state).toBeUndefined()
+
+    plazaBrowser.setOnlyConnected(true)
+    await flushPromises()
+    expect(plazaBrowser.availabilityState.value).toBe('live')
+    expect(plazaBrowser.onlyConnected.value).toBe(true)
+    expect(plazaBrowser.activeFilters.value).toBe(true)
+    expect(plazaRouter.currentRoute.value.query.availability_state).toBe('live')
+    expect(listPublicModelsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ connected: true }),
+      expect.any(Object)
+    )
+
+    plazaBrowser.setOnlyConnected(false)
+    await flushPromises()
+    expect(plazaBrowser.availabilityState.value).toBe('all')
+    expect(plazaBrowser.onlyConnected.value).toBe(false)
+    expect(plazaRouter.currentRoute.value.query.availability_state).toBeUndefined()
+    expect(
+      listPublicModelsMock.mock.calls[listPublicModelsMock.mock.calls.length - 1]?.[0]
+        ?.availability_state
+    ).toBeUndefined()
+
+    // 2. Preserves ?availability_state=catalog_only URL filter
+    let catalogOnlyBrowser!: ReturnType<typeof useCatalogBrowser>
+    const CatalogOnlyHarness = defineComponent({
+      setup() {
+        catalogOnlyBrowser = useCatalogBrowser({
+          isZh: computed(() => false),
+          defaultAvailability: 'all'
+        })
+        return {}
+      },
+      template: '<div />'
+    })
+    const catalogOnlyRouter = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/model-plaza', component: CatalogOnlyHarness }]
+    })
+    await catalogOnlyRouter.push('/model-plaza?availability_state=catalog_only')
+    await catalogOnlyRouter.isReady()
+    mount(CatalogOnlyHarness, { global: { plugins: [catalogOnlyRouter] } })
+    await catalogOnlyBrowser.load(true)
+    await flushPromises()
+
+    expect(catalogOnlyBrowser.availabilityState.value).toBe('catalog_only')
+    expect(catalogOnlyBrowser.onlyConnected.value).toBe(false)
+    expect(catalogOnlyBrowser.activeFilters.value).toBe(true)
+    expect(listPublicModelsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ connected: false }),
+      expect.any(Object)
+    )
+
+    // 3. Pricing defaultAvailability='live' starts connected-only and syncs ?availability_state=all when toggled off
+    let pricingBrowser!: ReturnType<typeof useCatalogBrowser>
+    const PricingHarness = defineComponent({
+      setup() {
+        pricingBrowser = useCatalogBrowser({
+          isZh: computed(() => false),
+          defaultAvailability: 'live'
+        })
+        return {}
+      },
+      template: '<div />'
+    })
+    const pricingRouter = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/pricing', component: PricingHarness }]
+    })
+    await pricingRouter.push('/pricing')
+    await pricingRouter.isReady()
+    mount(PricingHarness, { global: { plugins: [pricingRouter] } })
+    await pricingBrowser.load(true)
+    await flushPromises()
+
+    expect(pricingBrowser.availabilityState.value).toBe('live')
+    expect(pricingBrowser.onlyConnected.value).toBe(true)
+    expect(pricingBrowser.activeFilters.value).toBe(false)
+
+    pricingBrowser.setOnlyConnected(false)
+    await flushPromises()
+    expect(pricingBrowser.availabilityState.value).toBe('all')
+    expect(pricingBrowser.onlyConnected.value).toBe(false)
+    expect(pricingRouter.currentRoute.value.query.availability_state).toBe('all')
+
+    pricingBrowser.resetFilters()
+    await flushPromises()
+    expect(pricingBrowser.availabilityState.value).toBe('live')
+    expect(pricingBrowser.onlyConnected.value).toBe(true)
+    expect(pricingRouter.currentRoute.value.query.availability_state).toBeUndefined()
+  })
 })

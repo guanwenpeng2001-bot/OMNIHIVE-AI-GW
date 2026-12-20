@@ -18,6 +18,7 @@ import (
 )
 
 type Source struct {
+	publicGroups   publicGroupCache
 	store          *postgres.Store
 	plaza          *service.ModelPlazaService
 	settings       *service.SettingService
@@ -161,7 +162,7 @@ func (s *Source) load(ctx context.Context, p catalog.Perspective, window catalog
 	var priceErr error
 	endpoints := map[int64]postgres.EndpointEvidence{}
 	if p.Public() {
-		groups, err = s.plaza.ListPublicCatalogGroups(ctx)
+		groups, err = s.cachedPublicGroups(ctx, p, snapshot.Version(), priceRevision, fallbackRevision, now)
 	} else {
 		resources, err = s.store.ProjectResources(ctx, p)
 		if err == nil {
@@ -227,6 +228,9 @@ func (s *Source) load(ctx context.Context, p catalog.Perspective, window catalog
 				i = len(out.Models)
 				modelAt[id] = i
 				out.Models = append(out.Models, catalog.Candidate{Provider: identity.Provider, Model: identity.Model})
+			}
+			if p.Public() && model.CatalogConnected {
+				out.Models[i].Connected = true
 			}
 			if out.Models[i].DescriptiveTask == "" {
 				out.Models[i].DescriptiveTask = model.CatalogTask

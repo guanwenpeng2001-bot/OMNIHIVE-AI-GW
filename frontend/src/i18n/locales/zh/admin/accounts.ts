@@ -1448,6 +1448,7 @@ export default {
         }
 },
       modelSync: {
+        followFreeCatalog: "仅使用已确认免费的模型，并自动更新选择",
         configuredSelection: '{direct} 个直接 ID，{mappings} 条映射规则（含 {wildcards} 条通配规则）',
         scopeModeLabel: '模型范围模式',
         modeInherit: '全部允许 (默认)',

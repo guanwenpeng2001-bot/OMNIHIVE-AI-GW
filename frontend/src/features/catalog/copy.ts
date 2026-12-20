@@ -57,7 +57,7 @@ export interface CatalogUiCopy {
     availabilityLive: string
     availabilityUnavailable: string
     availabilityCatalogOnly: string
-    includeComingSoon: string
+    onlyConnected: string
     billingLabel: string
     billingAll: string
     billingFree: string
@@ -153,7 +153,7 @@ const ZH_COPY: CatalogUiCopy = {
     availabilityLive: '可用',
     availabilityUnavailable: '暂不可用',
     availabilityCatalogOnly: '未开放',
-    includeComingSoon: '包含未开放的模型',
+    onlyConnected: '仅看已接入',
     billingLabel: '价格',
     billingAll: '全部',
     billingFree: '仅看免费',
@@ -246,7 +246,7 @@ const EN_COPY: CatalogUiCopy = {
     availabilityLive: 'Available',
     availabilityUnavailable: 'Unavailable',
     availabilityCatalogOnly: 'Not available',
-    includeComingSoon: 'Include unavailable models',
+    onlyConnected: 'Connected only',
     billingLabel: 'Pricing',
     billingAll: 'All',
     billingFree: 'Free only',

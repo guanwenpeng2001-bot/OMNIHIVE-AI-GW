@@ -29,6 +29,7 @@ export interface AccountWorkflowModelSelection {
 }
 
 export interface ModelAllowlist {
+  follow_free_catalog?: boolean
   enabled: boolean
   models: string[]
   identity_revision?: number
@@ -288,6 +289,7 @@ export interface AccountModelCatalog extends AccountModelCatalogBaseline, Accoun
 /** expected_rules_revision is also accepted as a number for legacy clients. */
 
 export interface UpdateModelAllowlistRequest {
+  follow_free_catalog?: boolean
   mode?: AccountModelSelectionMode
   enabled?: boolean
   models: string[]

@@ -125,7 +125,7 @@ func managedVendorRoute(notes string) bool {
 
 func vendorCatalogTask(kind string) string {
 	switch kind {
-	case "image", "video", "speech", "transcription", "embedding":
+	case "image", "video", "speech", "transcription", "embedding", "rerank", "decision":
 		return kind
 	default:
 		return ""
@@ -299,18 +299,18 @@ func mediaTargets(accounts []Account, equivalences map[string]string) map[string
 		if account.IsShadow() || !isAcceptedVendorTargetPlatform(account.Platform) {
 			continue
 		}
-		snapshot := routingInventory(account)
-		if snapshot == nil {
+		snapshot := account.GetUpstreamModelCatalog()
+		if snapshot == nil || !snapshot.Complete || snapshot.SourceKind != "live" || !modelCatalogIdentityMatches(account, account.modelCatalogCredentialAccount, snapshot) {
 			continue
 		}
 		for _, model := range snapshot.EligibleModels {
-			if shouldSkipAccountRelayModel(model.ID) || internalMappedTarget(account, model.ID) {
+			if shouldSkipAccountRelayModel(model.ID) || internalMappedTarget(account, model.ID) || !slices.Contains(snapshot.DiscoveredModels, model.ID) {
 				continue
 			}
-			base := model.ID
-			if snapshot.Complete && snapshot.SourceKind == "live" && slices.Contains(snapshot.DiscoveredModels, model.ID) {
-				base = verifiedLaneBase(account, model.ID, true)
+			if scope := account.restrictedPublicModels(); scope != nil && !scope.allowsWireModel(account, model.ID) {
+				continue
 			}
+			base := verifiedLaneBase(account, model.ID, true)
 			vendor := domain.PublicModelVendor(base, account.Platform)
 			key := vendor + "\x00" + canonicalCatalogDedupKey(base, vendor, equivalences)
 			for _, endpoint := range model.Endpoints {
@@ -324,9 +324,11 @@ func mediaTargets(accounts []Account, equivalences map[string]string) map[string
 					tasks = []string{"transcription"}
 				case "embeddings":
 					tasks = []string{"embedding"}
+				case "rerank":
+					tasks = []string{"rerank"}
 				}
 				for _, task := range tasks {
-					action := map[string]string{"image": "image.generate", "video": "video.generate", "speech": "audio.tts", "transcription": "audio.stt", "embedding": "embeddings"}[task]
+					action := map[string]string{"image": "image.generate", "video": "video.generate", "speech": "audio.tts", "transcription": "audio.stt", "embedding": "embeddings", "rerank": "rerank"}[task]
 					if !platformActionAdapterBound(account, action) {
 						continue
 					}
@@ -369,12 +371,29 @@ func verifiedLaneBase(account *Account, model string, eligible bool) string {
 	switch {
 	case account.IsOpenRouterFreeModel(model) && verifiedOpenRouterFreeTariff(account, model):
 		return strings.TrimSuffix(model, ":free")
-	case account.IsKiloFree() && strings.HasSuffix(model, ":free") && verifiedKiloFreeTariff(account, model):
-		return strings.TrimSuffix(model, ":free")
+	case account.IsKiloFree() && verifiedKiloFreeTariff(account, model):
+		return strings.TrimSuffix(strings.TrimSuffix(model, ":free"), "-free")
 	case account.IsOpenCodeZenFree() && strings.HasSuffix(model, "-free") && zenFreeModelAllowed(account, model):
 		return strings.TrimSuffix(model, "-free")
 	}
 	return model
+}
+
+func observedRelayName(platform, spelling string) string {
+	switch platform {
+	case PlatformWorkBuddy:
+		switch spelling {
+		case "deepseek-v4.1-flash-sg":
+			return "deepseek-v4.1-flash"
+		case "hy4flash-free":
+			return "hy4-flash"
+		}
+	case PlatformCommandCode:
+		if strings.HasPrefix(spelling, "recursive/flint-") || strings.HasPrefix(spelling, "reflection/beam-") {
+			return strings.TrimSuffix(spelling, ":free")
+		}
+	}
+	return spelling
 }
 
 func buildServedRelayIndex(accounts []Account, equivalences map[string]string) servedRelayIndex {
@@ -406,6 +425,11 @@ func buildServedRelayIndex(accounts []Account, equivalences map[string]string) s
 				continue
 			}
 			base := verifiedLaneBase(acc, spelling, eligible[spelling])
+			// Provider-specific spellings identify the same published model. This
+			// never grants the zero tariff or changes the outbound billing ID.
+			if eligible[spelling] {
+				base = observedRelayName(acc.Platform, base)
+			}
 			vendor := domain.PublicModelVendor(base, acc.Platform)
 			if equivalent := equivalences[strings.ToLower(base)]; equivalent != "" {
 				vendor = domain.PublicModelVendor(equivalent, acc.Platform)
@@ -794,6 +818,7 @@ func BuildVendorCatalogSyncPlan(in vendorCatalogPlanInput) VendorCatalogSyncPlan
 
 	relayIdx := buildServedRelayIndex(in.Accounts, in.Spec.RelayEquivalences)
 	mediaIdx := mediaTargets(in.Accounts, in.Spec.RelayEquivalences)
+	publishers := publisherInventory(in.Accounts, in.Spec)
 
 	// Build each vendor group plan.
 	vendorPlans := make([]VendorGroupPlan, 0, len(in.Spec.Vendors))
@@ -809,6 +834,7 @@ func BuildVendorCatalogSyncPlan(in vendorCatalogPlanInput) VendorCatalogSyncPlan
 		}
 
 		officialModels := collectVendorOfficialModels(vendor, in.Registry, in.Labs, in.V2Registry, in.Spec.RelayEquivalences)
+		officialModels = appendPublisherInventory(officialModels, publishers[slug])
 		officialModels = supplementAccountModels(slug, officialModels, relayIdx)
 		if len(officialModels) == 0 {
 			continue

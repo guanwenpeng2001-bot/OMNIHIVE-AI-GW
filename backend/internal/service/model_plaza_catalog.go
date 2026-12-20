@@ -190,7 +190,12 @@ func (s *ModelPlazaService) expandConfiguredCatalog(ctx context.Context, groups 
 						return entry
 					}
 					if selection == nil || !selection.SelectedKey {
-						addRoute(route.TargetPlatform, route.PublicModel)
+						entry := addRoute(route.TargetPlatform, route.PublicModel)
+						// Report the existence of a usable route independently of manual
+						// channel publication. Do not publish an offer, price or account.
+						if selection == nil && entry != nil && route.Enabled && vendorBindingConnected(task, bindings[group.ID][route.PublicModel]) {
+							entry.CatalogConnected = true
+						}
 					}
 					if route.Enabled && publishedChannel != nil {
 						publishVendorCatalogRoute(route.PublicModel, publishedChannel, bindings[group.ID][route.PublicModel], addRoute)
@@ -205,6 +210,31 @@ func (s *ModelPlazaService) expandConfiguredCatalog(ctx context.Context, groups 
 		}
 	}
 	return nil
+}
+
+func vendorBindingConnected(task string, bindings []PlazaCatalogBinding) bool {
+	for _, binding := range bindings {
+		if !binding.Supported {
+			continue
+		}
+		switch task {
+		case "embedding":
+			if binding.Endpoint == CompositeRouteEndpointEmbeddings {
+				return true
+			}
+		case "image", "video":
+			if binding.Endpoint == CompositeRouteEndpointImages || binding.Endpoint == string(OpenAIEndpointCapabilityGrokMediaGeneration) {
+				return true
+			}
+		case "speech", "transcription", "rerank", "decision":
+			if binding.Endpoint == task || task == "transcription" && binding.Endpoint == "transcriptions" {
+				return true
+			}
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 func publishVendorCatalogRoute(model string, channel *Channel, bindings []PlazaCatalogBinding, add func(string, string) *PlazaModel) {

@@ -270,6 +270,10 @@ func projectModel(p Perspective, m Candidate, entries []RegistryModel, w Window,
 	d.Model.Source = sourceAxis(p, len(entries) > 0, m.Offers, d.Provenance)
 	availability, legacy := projectAvailability(p, m.Offers, d.Model.Source)
 	d.Model.Availability, d.Model.AvailabilityState = &availability, legacy
+	if p.Public() {
+		connected := m.Connected || legacy == "live"
+		d.Model.Connected = &connected
+	}
 	for _, c := range d.Capabilities {
 		if c.State != "stale" {
 			d.Model.Protocols = append(d.Model.Protocols, c.Protocol)
@@ -282,6 +286,7 @@ func projectModel(p Perspective, m Candidate, entries []RegistryModel, w Window,
 	d.Model.Protocols = stringsSorted(d.Model.Protocols)
 	d.Model.Actions = stringsSorted(d.Model.Actions)
 	d.Model.Modalities = stringsSorted(d.Model.Modalities)
+	d.Model.CapabilityTags = catalogCapabilityTags(common, m.DescriptiveTask, d.Model.Actions)
 	d.Model.Regions = stringsSorted(d.Model.Regions)
 	slices.Sort(d.EligibleGroups)
 	for _, fact := range d.Facts {

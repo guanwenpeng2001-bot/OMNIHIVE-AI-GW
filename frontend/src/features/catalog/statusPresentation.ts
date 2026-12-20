@@ -405,6 +405,12 @@ export type ModalityFilterKey =
   | 'embedding'
   | 'realtime'
   | 'pdf'
+  | 'image_input'
+  | 'image_generation'
+  | 'video_input'
+  | 'video_generation'
+  | 'speech_synthesis'
+  | 'speech_recognition'
 
 export interface ModalityFilterPill {
   key: ModalityFilterKey
@@ -418,6 +424,12 @@ export const MODALITY_FILTER_PILLS: readonly ModalityFilterPill[] = [
   { key: 'image', labelZh: '图像', labelEn: 'Image' },
   { key: 'video', labelZh: '视频', labelEn: 'Video' },
   { key: 'audio', labelZh: '音频', labelEn: 'Audio' },
+  { key: 'image_input', labelZh: '图像理解', labelEn: 'Image understanding' },
+  { key: 'image_generation', labelZh: '图像生成', labelEn: 'Image generation' },
+  { key: 'video_input', labelZh: '视频理解', labelEn: 'Video understanding' },
+  { key: 'video_generation', labelZh: '视频生成', labelEn: 'Video generation' },
+  { key: 'speech_synthesis', labelZh: '语音合成', labelEn: 'Text to speech' },
+  { key: 'speech_recognition', labelZh: '语音识别', labelEn: 'Speech to text' },
   { key: 'embedding', labelZh: '向量', labelEn: 'Embeddings' },
   { key: 'realtime', labelZh: '实时', labelEn: 'Realtime' },
   { key: 'pdf', labelZh: 'PDF', labelEn: 'PDF' }
@@ -429,7 +441,7 @@ function normalizedTokens(values?: string[] | null): string[] {
 }
 
 export function matchesModalityFilter(
-  model: { modalities?: string[] | null; actions?: string[] | null },
+  model: { modalities?: string[] | null; actions?: string[] | null; capability_tags?: string[] | null },
   key: ModalityFilterKey
 ): boolean {
   if (key === 'all') return true
@@ -437,6 +449,13 @@ export function matchesModalityFilter(
   const acts = normalizedTokens(model.actions)
 
   switch (key) {
+    case 'image_input':
+    case 'image_generation':
+    case 'video_input':
+    case 'video_generation':
+    case 'speech_synthesis':
+    case 'speech_recognition':
+      return normalizedTokens(model.capability_tags).includes(key)
     case 'text':
       return (
         mods.includes('text') ||
@@ -483,7 +502,7 @@ export function matchesModalityFilter(
 }
 
 export function extractDisplayModalities(
-  model?: { modalities?: string[] | null; actions?: string[] | null } | null
+  model?: { modalities?: string[] | null; actions?: string[] | null; capability_tags?: string[] | null } | null
 ): string[] {
   if (!model) return []
   const seen = new Set<string>()
@@ -506,11 +525,22 @@ export function extractDisplayModalities(
     else if (act.includes('pdf')) seen.add('pdf')
     else if (act.startsWith('text.chat') || act === 'chat') seen.add('text')
   }
-  return [...seen]
+  const tags = normalizedTokens(model.capability_tags).filter((tag) =>
+    MODALITY_FILTER_PILLS.some((pill) => pill.key === tag)
+  )
+  if (tags.some((tag) => tag.startsWith('image_'))) seen.delete('image')
+  if (tags.some((tag) => tag.startsWith('video_'))) seen.delete('video')
+  if (tags.some((tag) => tag.startsWith('speech_'))) {
+    seen.delete('audio')
+    seen.delete('speech')
+  }
+  return [...new Set([...tags, ...seen])]
 }
 
 export function modalityLabel(modality: string, isZh = false): string {
   const key = modality.trim().toLowerCase()
+  const pill = MODALITY_FILTER_PILLS.find((item) => item.key === key)
+  if (pill && key.includes('_')) return isZh ? pill.labelZh : pill.labelEn
   switch (key) {
     case 'text':
       return isZh ? '文本' : 'Text'

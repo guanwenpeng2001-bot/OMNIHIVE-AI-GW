@@ -849,6 +849,15 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 	}
 
 	if account.IsCommandCode() && commandCodePlanError(resp.StatusCode, body) != "" {
+		if c != nil && c.Request != nil && !IsResponseCommitted(c) && !c.Writer.Written() {
+			if _, remaining := RemainingCompositeTargets(c.Request.Context()); remaining {
+				// This entitlement only rejects the current account for this model.
+				// Keep the next target subject to normal eligibility and pricing.
+				return nil, &UpstreamFailoverError{StatusCode: http.StatusForbidden,
+					RequestScopedTransient: true, Scope: GatewayFailureScopeRequest,
+					ClientStatusCode: http.StatusForbidden, ClientMessage: "Model unavailable on the selected plan"}
+			}
+		}
 		MarkResponseCommitted(c)
 		writeError(c, resp.StatusCode, "permission_error", upstreamMsg)
 		return nil, fmt.Errorf("commandcode plan restriction: %s", upstreamMsg)

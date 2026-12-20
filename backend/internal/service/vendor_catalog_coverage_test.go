@@ -144,3 +144,23 @@ func TestVendorCatalogIndexesBothSelectedAndDiscoveredNames(t *testing.T) {
 	require.Contains(t, index["moonshot\x00kimi-k2.8-preview"][PlatformWorkBuddy], "kimi-k2.8-preview")
 	require.Empty(t, index["moonshot\x00kimi-k2.8"])
 }
+
+func TestVendorRelaySpellingsAreScopedToObservedPlatform(t *testing.T) {
+	makeAccount := func(platform string, names ...string) Account {
+		snapshot := &AccountModelCatalogSnapshot{Complete: true, SourceKind: "live", DiscoveredModels: names}
+		for _, name := range names {
+			snapshot.EligibleModels = append(snapshot.EligibleModels, AccountCatalogModel{ID: name, Endpoints: []string{CompositeRouteEndpointChatCompletions}})
+		}
+		return Account{Platform: platform, Type: AccountTypeAPIKey, Extra: map[string]any{UpstreamModelCatalogExtraKey: snapshot}}
+	}
+	index := buildServedRelayIndex([]Account{
+		makeAccount(PlatformWorkBuddy, "deepseek-v4.1-flash-sg", "hy4flash-free"),
+		makeAccount(PlatformCommandCode, "recursive/flint-v1.1:free", "deepseek/deepseek-v4.1-flash-fast"),
+		makeAccount(PlatformCursor, "deepseek-v41-flash-1017"),
+	}, nil)
+	require.Equal(t, []string{"deepseek-v4.1-flash-sg"}, index["deepseek\x00deepseek-v4.1-flash"][PlatformWorkBuddy])
+	require.Empty(t, index["deepseek\x00deepseek-v4.1-flash"][PlatformCommandCode])
+	require.Empty(t, index["deepseek\x00deepseek-v4.1-flash"][PlatformCursor])
+	require.Equal(t, []string{"hy4flash-free"}, index["tencent\x00hy4-flash"][PlatformWorkBuddy])
+	require.Equal(t, []string{"recursive/flint-v1.1:free"}, index["recursive\x00flint-v1.1"][PlatformCommandCode])
+}

@@ -156,3 +156,14 @@ func TestModelPlazaCompositeConfiguredPlatformsAndProjectIsolation(t *testing.T)
 	require.Len(t, observation.CatalogObservations, 1)
 	require.Equal(t, "video_generation", observation.CatalogObservations[0].Metadata.TaskType)
 }
+
+func TestCatalogConnectionRequiresAnEligibleEndpoint(t *testing.T) {
+	b := []PlazaCatalogBinding{{AccountModelBinding: AccountModelBinding{Supported: true, Endpoint: CompositeRouteEndpointChatCompletions}}}
+	require.True(t, vendorBindingConnected("", b))
+	require.False(t, vendorBindingConnected("speech", b))
+	require.False(t, vendorBindingConnected("embedding", b))
+	b[0].Endpoint = CompositeRouteEndpointEmbeddings
+	require.True(t, vendorBindingConnected("embedding", b))
+	b[0].Supported = false
+	require.False(t, vendorBindingConnected("embedding", b))
+}

@@ -451,10 +451,16 @@
       <p v-else class="text-xs text-secondary">{{ t('admin.accounts.modelSync.availableRequestNamesEmpty') }}</p>
     </div>
     <div v-if="!catalogOnly" class="mb-4 space-y-2">
+      <label v-if="accountId && supportsFreeCatalog && !modelMappings?.length" class="flex items-center gap-2 text-sm">
+        <input type="checkbox" data-testid="follow-free-catalog" :checked="savedAllowlist?.follow_free_catalog === true"
+          :disabled="selectionBusy || !active || configurationDirty || !catalogSummary || selectionDirty"
+          @change="setFollowFreeCatalog" />
+        {{ t('admin.accounts.modelSync.followFreeCatalog') }}
+      </label>
       <div class="flex flex-wrap items-center gap-3">
         <button v-if="accountId" type="button" data-testid="save-model-selection" class="btn btn-primary w-full sm:w-auto"
           :aria-describedby="configurationDirty ? dirtyReasonId : undefined"
-          :disabled="!active || configurationDirty || selectionBusy || !catalogSummary || !canSubmitCurrentMode" @click="saveSelection(false)">
+          :disabled="!active || configurationDirty || selectionBusy || !catalogSummary || !canSubmitCurrentMode || (savedAllowlist?.follow_free_catalog && !selectionDirty)" @click="saveSelection(false)">
           {{ t(selectionBusy ? 'admin.accounts.modelSync.savingSelection' : denyAll ? 'admin.accounts.modelSync.reselect' : 'admin.accounts.modelSync.saveSelection') }}
         </button>
         <p v-if="accountId" role="status" data-testid="model-save-status" class="text-sm text-secondary">{{ t(`admin.accounts.modelSync.${selectionStatus}`) }}</p>
@@ -957,6 +963,22 @@ const persistSelection = async (requestBody: Parameters<typeof accountsAPI.updat
     await loadCatalog()
     return false
   } finally { if (selectionRequest === selectionGeneration) selectionBusy.value = false }
+}
+const supportsFreeCatalog = computed(() => normalizedPlatforms.value.some((platform) =>
+  platform === 'openrouter' || (platform === 'kilo' && (props.syncCredentials?.credentials?.account_mode ?? 'free') === 'free') ||
+  (platform === 'opencode_go' && props.syncCredentials?.credentials?.account_mode === 'zen_free')
+))
+const setFollowFreeCatalog = async (event: Event) => {
+  const input = event.target as HTMLInputElement
+  const enable = input.checked
+  input.checked = savedAllowlist.value?.follow_free_catalog === true
+  const revision = currentRulesRevision.value
+  if (revision === undefined || !supportsFreeCatalog.value || props.modelMappings?.length) return
+  await persistSelection({
+    mode: 'restricted', follow_free_catalog: enable, models: enable ? [] : (savedAllowlist.value?.models ?? []),
+    reason: t(enable ? 'admin.accounts.modelSync.followFreeCatalog' : 'admin.accounts.modelSync.saveSelection'),
+    expected_rules_revision: revision
+  })
 }
 const saveSelection = async (clear: boolean, explicitReason?: string): Promise<boolean> => {
   const revision = currentRulesRevision.value

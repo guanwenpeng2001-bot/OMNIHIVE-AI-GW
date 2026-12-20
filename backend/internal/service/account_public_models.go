@@ -8,10 +8,11 @@ import (
 // restrictedPublicModels separates public request names from authorized wire IDs.
 // Platform default mappings still apply in inherit mode.
 type restrictedPublicModels struct {
-	scope   map[string]bool
-	targets map[string]bool
-	direct  map[string]bool
-	aliases map[string]string
+	followFreeCatalog bool
+	scope             map[string]bool
+	targets           map[string]bool
+	direct            map[string]bool
+	aliases           map[string]string
 }
 
 func modelAliasTargets(mapping map[string]string) map[string]bool {
@@ -48,10 +49,11 @@ func (a *Account) restrictedPublicModels() *restrictedPublicModels {
 	mapping := configuredModelMapping(a)
 	targets := modelAliasTargets(mapping)
 	models := &restrictedPublicModels{
-		scope:   make(map[string]bool, len(scope.Models)),
-		targets: targets,
-		direct:  make(map[string]bool, len(scope.Models)),
-		aliases: make(map[string]string),
+		followFreeCatalog: scope.FollowFreeCatalog,
+		scope:             make(map[string]bool, len(scope.Models)),
+		targets:           targets,
+		direct:            make(map[string]bool, len(scope.Models)),
+		aliases:           make(map[string]string),
 	}
 	for _, model := range scope.Models {
 		models.scope[model] = true
