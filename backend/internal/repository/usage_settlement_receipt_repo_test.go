@@ -810,6 +810,17 @@ FROM api_key_budget_reservations h JOIN users u ON u.id=h.user_id JOIN api_keys 
 			require.ErrorIs(t, err, service.ErrUsageSettlementNeedsReview)
 		}
 	})
+	t.Run("retired_key_before_worker_commit_preserves_receipt_for_review", func(t *testing.T) {
+		stored, err := repo.Persist(ctx, fixture(t, 3))
+		require.NoError(t, err)
+		_, err = db.Exec(`UPDATE api_keys SET deleted_at=NOW() WHERE id=$1`, stored.Key.APIKeyID)
+		require.NoError(t, err)
+		_, err = repo.Settle(ctx, stored.Key, stored.Command.RequestFingerprint)
+		require.ErrorIs(t, err, service.ErrUsageSettlementNeedsReview)
+		var intact bool
+		require.NoError(t, db.QueryRow(`SELECT r.state='needs_review' AND u.balance=100 AND r.usage_log_id IS NULL AND NOT EXISTS (SELECT 1 FROM usage_logs l WHERE l.api_key_id=r.api_key_id) FROM usage_settlement_receipts r JOIN users u ON u.id=r.user_id WHERE r.id=$1`, stored.ID).Scan(&intact))
+		require.True(t, intact)
+	})
 	t.Run("pending_recovery_uses_frozen_input", func(t *testing.T) {
 		input := fixture(t, 3)
 		input.Usage.Account = &service.Account{Credentials: map[string]any{"api_key": "must-not-persist"}}

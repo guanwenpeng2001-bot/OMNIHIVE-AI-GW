@@ -170,8 +170,14 @@ func ResolveLockedModelSelection(account *Account, cmd ModelSelectionCommand) (M
 			return ModelSelectionResult{}, ErrModelSelectionInvalid
 		}
 		models := verifiedFreeCatalogModels(account)
-		if len(models) == 0 {
+		if models == nil || len(models) == 0 && (!view.Scope.FollowFreeCatalog || cmd.Source != ModelSelectionAccountWrite) {
 			return ModelSelectionResult{}, ErrModelSelectionInvalid
+		}
+		if len(models) == 0 {
+			// A completed refresh can legitimately retire every free model.
+			// Keep tracking enabled but never fall back to unrestricted access.
+			cmd.Mode = ModelSelectionDenyAll
+			cmd.Reason = "No verified free models in the current account catalog"
 		}
 		cmd.Models = models
 		cmd.ModelMapping = map[string]string{}

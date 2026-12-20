@@ -338,6 +338,20 @@ WHERE request_id=$1 AND api_key_id=$2 AND user_id=$3 FOR UPDATE`, strings.TrimSp
 		}
 		result.Billing.Applied = true
 		if err := billing.applyUsageBillingEffects(ctx, tx, &receipt.Command, result.Billing); err != nil {
+			if !reconcile && errors.Is(err, service.ErrAPIKeyNotFound) {
+				// The key may have been retired between durable receipt creation
+				// and settlement. Roll back all effects before entering review.
+				if _, rollbackErr := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT receipt_dedup`); rollbackErr != nil {
+					return nil, rollbackErr
+				}
+				var retired bool
+				if readErr := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM api_keys WHERE id=$1 AND user_id=$2 AND deleted_at IS NOT NULL)`, key.APIKeyID, key.UserID).Scan(&retired); readErr != nil {
+					return nil, readErr
+				}
+				if retired {
+					return nil, commitReceiptReview(ctx, tx, receipt, service.ErrUsageSettlementNeedsReview)
+				}
+			}
 			return nil, err
 		}
 		for _, effect := range r.effects {

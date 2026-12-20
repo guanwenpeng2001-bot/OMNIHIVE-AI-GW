@@ -28,7 +28,7 @@ func TestFreeCatalogSelectionFollowsVerifiedLiveEvidence(t *testing.T) {
 	preview := &VendorCatalogSyncResult{DryRun: true}
 	require.NoError(t, svc.syncFreeSelections(t.Context(), accounts, preview))
 	require.Zero(t, preview.FreeSelectionsUpdated)
-	a.Extra[UpstreamModelAllowlistExtraKey] = AccountModelAllowlist{Enabled: true, FollowFreeCatalog: true, Models: []string{"old:free"}}
+	a.Extra[UpstreamModelAllowlistExtraKey] = AccountModelAllowlist{Enabled: true, FollowFreeCatalog: true, ConfirmedBy: 1, Models: []string{"old:free"}}
 	require.NoError(t, svc.syncFreeSelections(t.Context(), accounts, preview))
 	require.Equal(t, 1, preview.FreeSelectionsUpdated)
 	require.Equal(t, []string{id}, AccountModelSelectionView(&accounts[0]).Models)
@@ -38,6 +38,12 @@ func TestFreeCatalogSelectionFollowsVerifiedLiveEvidence(t *testing.T) {
 	fixed, err := ResolveLockedModelSelection(&accounts[0], ModelSelectionCommand{Mode: ModelSelectionRestricted, Models: []string{id}})
 	require.NoError(t, err)
 	require.False(t, fixed.Scope.FollowFreeCatalog)
+	accounts[0].Extra[UpstreamModelCatalogExtraKey] = &AccountModelCatalogSnapshot{Complete: true, SourceKind: "live", DiscoveredModels: []string{paid}, EligibleModels: []AccountCatalogModel{{ID: paid, Endpoints: []string{"chat_completions"}}}}
+	require.NoError(t, svc.syncFreeSelections(t.Context(), accounts, preview))
+	require.True(t, accounts[0].ModelSelectionDeniesAll())
+	accounts[0].Extra[UpstreamModelCatalogExtraKey] = snapshot
+	require.NoError(t, svc.syncFreeSelections(t.Context(), accounts, preview))
+	require.Equal(t, []string{id}, AccountModelSelectionView(&accounts[0]).Models)
 	a.Extra[UpstreamModelCatalogExtraKey] = &AccountModelCatalogSnapshot{Complete: false, SourceKind: "live"}
 	require.Empty(t, verifiedFreeCatalogModels(&a))
 }
