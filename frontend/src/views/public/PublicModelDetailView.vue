@@ -16,6 +16,7 @@ import Tooltip from '@/components/ui/Tooltip.vue'
 import ModelOriginBadge from '@/components/catalog/ModelOriginBadge.vue'
 import ModelPriceCell from '@/components/catalog/ModelPriceCell.vue'
 import ModelStatusBadge from '@/components/catalog/ModelStatusBadge.vue'
+import VendorIcon from '@/components/common/VendorIcon.vue'
 import type { UiTone } from '@/components/ui/types'
 import { useAppStore } from '@/stores'
 import { getCatalogCopy } from '@/features/catalog/copy'
@@ -691,8 +692,12 @@ onBeforeUnmount(() => {
       <header class="flex flex-wrap items-start justify-between gap-4 border-b border-oh-default pb-6">
         <div class="min-w-0 max-w-full space-y-2">
           <div class="flex flex-wrap items-center gap-2">
-            <span class="break-all font-mono text-xs uppercase tracking-[0.18em] text-oh-muted">
-              {{ publicValue(model.provider, isZh ? '未声明供应商' : 'Undeclared Provider') }}
+            <span
+              class="inline-flex items-center gap-1.5 break-all font-mono text-xs tracking-[0.12em] text-oh-muted"
+              data-testid="detail-vendor-eyebrow"
+            >
+              <VendorIcon v-if="modelVm.vendor" :vendor="modelVm.vendor" size="xs" />
+              <span>{{ modelVm.vendor ? modelVm.vendorLabel : (isZh ? '未声明厂商' : 'Undeclared Vendor') }}</span>
             </span>
             <ModelStatusBadge
               :badge="modelVm.availability.badge"

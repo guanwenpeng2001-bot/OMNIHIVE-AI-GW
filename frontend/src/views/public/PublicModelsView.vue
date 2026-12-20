@@ -7,6 +7,7 @@ import CatalogFilterBar from '@/components/catalog/CatalogFilterBar.vue'
 import ModelOriginBadge from '@/components/catalog/ModelOriginBadge.vue'
 import ModelPriceCell from '@/components/catalog/ModelPriceCell.vue'
 import ModelStatusBadge from '@/components/catalog/ModelStatusBadge.vue'
+import VendorIcon from '@/components/common/VendorIcon.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
 import CopyButton from '@/components/ui/CopyButton.vue'
@@ -16,6 +17,7 @@ import Skeleton from '@/components/ui/Skeleton.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useCatalogBrowser } from '@/composables/useCatalogBrowser'
 import { getCatalogCopy } from '@/features/catalog/copy'
+import type { CatalogModelVM } from '@/features/catalog/viewModel'
 import {
   modalityLabel,
   modalityTone
@@ -53,7 +55,8 @@ const {
   selectedRegions,
   selectedRetentions,
   providers,
-  providerOptions,
+  vendors,
+  vendorOptions,
   discoveredRegions,
   favoriteIds,
   favoriteSet,
@@ -86,8 +89,30 @@ const {
   pageLimit: 100
 })
 
+const vendorGroups = computed(() => {
+  const groups = new Map<
+    string,
+    { key: string; vendor: string; label: string; items: CatalogModelVM[] }
+  >()
+  for (const vm of displayedViewModels.value) {
+    const key = vm.vendor || 'undeclared'
+    const existing = groups.get(key)
+    if (existing) {
+      existing.items.push(vm)
+    } else {
+      groups.set(key, {
+        key,
+        vendor: vm.vendor,
+        label: vm.vendorLabel,
+        items: [vm]
+      })
+    }
+  }
+  return [...groups.values()]
+})
+
 function handleToggleFilter(
-  kind: 'modality' | 'protocol' | 'provider' | 'region' | 'retention',
+  kind: 'modality' | 'protocol' | 'provider' | 'vendor' | 'region' | 'retention',
   value: string
 ): void {
   toggleFilterByKey(kind, value)
@@ -99,6 +124,7 @@ function handleEmptyClearFilters(): void {
     billingFilter.value !== 'all' ||
     originFilter.value !== 'all' ||
     activeModalityPill.value !== 'all' ||
+    vendors.value.length > 0 ||
     providers.value.length > 0 ||
     selectedModalities.value.length > 0 ||
     selectedProtocols.value.length > 0 ||
@@ -199,8 +225,8 @@ onBeforeUnmount(() => {
       :selected-protocols="selectedProtocols"
       :selected-regions="selectedRegions"
       :selected-retentions="selectedRetentions"
-      :selected-providers="providers"
-      :provider-options="providerOptions"
+      :selected-vendors="vendors"
+      :vendor-options="vendorOptions"
       :discovered-regions="discoveredRegions"
       :sort="sort"
       :view-mode="viewMode"
@@ -343,7 +369,7 @@ onBeforeUnmount(() => {
           <thead>
             <tr class="border-b border-oh-default bg-oh-subtle text-left font-mono text-[11px] uppercase tracking-wider text-oh-muted">
               <th class="px-4 py-2.5">{{ isZh ? '模型 / ID' : 'Model' }}</th>
-              <th class="px-4 py-2.5">{{ isZh ? '供应商与协议' : 'Provider & Protocols' }}</th>
+              <th class="px-4 py-2.5">{{ isZh ? '厂商与协议' : 'Vendor & Protocols' }}</th>
               <th class="px-4 py-2.5 text-right">{{ isZh ? '上下文' : 'Context' }}</th>
               <th class="px-4 py-2.5 text-right">{{ isZh ? '输入 / 1M' : 'Input / 1M' }}</th>
               <th class="px-4 py-2.5 text-right">{{ isZh ? '输出 / 1M' : 'Output / 1M' }}</th>
@@ -351,8 +377,23 @@ onBeforeUnmount(() => {
               <th class="px-4 py-2.5 text-right">{{ isZh ? '操作' : 'Actions' }}</th>
             </tr>
           </thead>
-          <tbody>
-            <tr v-for="vm in displayedViewModels" :key="vm.id" class="border-b border-oh-subtle last:border-0 hover:bg-oh-hover">
+          <tbody
+            v-for="group in vendorGroups"
+            :key="group.key"
+            :data-testid="`vendor-group-${group.key}`"
+          >
+            <tr class="border-b border-oh-default bg-oh-subtle/60">
+              <th colspan="7" scope="colgroup" class="px-4 py-2 text-left">
+                <div class="inline-flex items-center gap-2 text-xs font-semibold text-oh-primary">
+                  <VendorIcon v-if="group.vendor" :vendor="group.vendor" size="sm" />
+                  <span>{{ group.label }}</span>
+                  <Badge tone="neutral" size="xs" variant="subtle" mono>
+                    {{ group.items.length }}
+                  </Badge>
+                </div>
+              </th>
+            </tr>
+            <tr v-for="vm in group.items" :key="vm.id" class="border-b border-oh-subtle last:border-0 hover:bg-oh-hover">
               <td class="max-w-[18rem] break-all px-4 py-3 xl:max-w-[24rem]">
                 <div class="flex flex-wrap items-center gap-2">
                   <button
@@ -384,7 +425,10 @@ onBeforeUnmount(() => {
                 </div>
               </td>
               <td class="px-4 py-3">
-                <div class="font-mono text-xs text-oh-primary">{{ vm.provider }}</div>
+                <div class="inline-flex items-center gap-1.5 text-xs font-medium text-oh-primary" data-testid="model-vendor-label">
+                  <VendorIcon v-if="vm.vendor" :vendor="vm.vendor" size="xs" />
+                  <span>{{ vm.vendorLabel }}</span>
+                </div>
                 <div v-if="vm.displayModalities.length || vm.protocols.length" class="mt-1 flex flex-wrap gap-1">
                   <Badge
                     v-for="mod in vm.displayModalities.slice(0, 4)"
@@ -453,25 +497,40 @@ onBeforeUnmount(() => {
         </table>
       </div>
 
-      <div v-else class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        <div
-          v-for="vm in displayedViewModels"
-          :key="vm.id"
-          class="flex min-w-0 flex-col justify-between rounded-oh-md border border-oh-default bg-oh-surface p-4 transition-colors hover:border-oh-strong"
+      <div v-else class="space-y-6">
+        <section
+          v-for="group in vendorGroups"
+          :key="group.key"
+          :data-testid="`vendor-group-${group.key}`"
+          class="space-y-3"
         >
-          <div class="min-w-0">
-            <div class="flex items-start justify-between gap-2">
+          <div class="flex items-center gap-2 border-b border-oh-subtle pb-2">
+            <VendorIcon v-if="group.vendor" :vendor="group.vendor" size="sm" />
+            <h2 class="text-sm font-semibold text-oh-primary">{{ group.label }}</h2>
+            <Badge tone="neutral" size="xs" variant="subtle" mono>
+              {{ group.items.length }}
+            </Badge>
+          </div>
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <div
+              v-for="vm in group.items"
+              :key="vm.id"
+              class="flex min-w-0 flex-col justify-between rounded-oh-md border border-oh-default bg-oh-surface p-4 transition-colors hover:border-oh-strong"
+            >
               <div class="min-w-0">
-                <RouterLink
-                  :to="`/model-plaza/${encodeURIComponent(vm.id)}`"
-                  class="oh-focus-ring block truncate font-medium text-oh-primary hover:text-oh-accent-text"
-                >
-                  {{ vm.displayName }}
-                </RouterLink>
-                <p class="mt-0.5 truncate font-mono text-[11px] text-oh-muted">
-                  {{ vm.provider }} · {{ vm.contextDisplay }}
-                </p>
-              </div>
+                <div class="flex items-start justify-between gap-2">
+                  <div class="min-w-0">
+                    <RouterLink
+                      :to="`/model-plaza/${encodeURIComponent(vm.id)}`"
+                      class="oh-focus-ring block truncate font-medium text-oh-primary hover:text-oh-accent-text"
+                    >
+                      {{ vm.displayName }}
+                    </RouterLink>
+                    <p class="mt-0.5 flex items-center gap-1.5 truncate font-mono text-[11px] text-oh-muted" data-testid="model-card-vendor-label">
+                      <VendorIcon v-if="vm.vendor" :vendor="vm.vendor" size="xs" />
+                      <span class="truncate">{{ vm.vendorLabel }} · {{ vm.contextDisplay }}</span>
+                    </p>
+                  </div>
               <button
                 type="button"
                 class="oh-focus-ring shrink-0 rounded-oh-xs px-1 text-sm leading-none transition-colors"
@@ -528,7 +587,9 @@ onBeforeUnmount(() => {
               {{ compareSet.has(vm.id) ? (isZh ? '已加入对比' : 'In compare') : (isZh ? '+ 加入对比' : '+ Compare') }}
             </button>
           </div>
-        </div>
+            </div>
+          </div>
+        </section>
       </div>
 
       <ErrorState

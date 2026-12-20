@@ -13,6 +13,7 @@ import {
   statusStateTone
 } from '@/features/public/format'
 import { toCatalogModelVM } from '@/features/catalog/viewModel'
+import { resolveCatalogModelVendor } from '@/features/catalog/vendors'
 import {
   listPublicModels,
   getPublicStatus,
@@ -33,7 +34,7 @@ const modelPlazaVisible = computed(
   () => appStore?.cachedPublicSettings?.model_plaza_enabled !== false
 )
 const modelCountText = ref<string | null>(null)
-const providerCountText = ref<string | null>(null)
+const vendorCountText = ref<string | null>(null)
 const sampleModelId = ref('gpt-4o')
 const sampleProvider = ref('openai')
 const status = ref<PublicStatusResponse | null>(null)
@@ -150,11 +151,9 @@ onMounted(() => {
         if (catalogResult.status === 'fulfilled') {
           const page = catalogResult.value
           modelCountText.value = page.next_cursor ? `${catalogItems.length}+` : String(catalogItems.length)
-          const providers = new Set(
-            catalogItems.map((item) => item.provider).filter((p) => p && p !== 'unknown')
-          )
-          providerCountText.value =
-            page.next_cursor && providers.size > 0 ? `${providers.size}+` : String(providers.size)
+          const vendors = new Set(page.vendors ?? catalogItems.map(resolveCatalogModelVendor).filter(Boolean))
+          vendorCountText.value =
+            !page.vendors && page.next_cursor && vendors.size > 0 ? `${vendors.size}+` : String(vendors.size)
         }
       })
       .finally(() => {
@@ -233,10 +232,10 @@ const ctaTarget = () => (authStore.isAuthenticated ? '/dashboard' : '/login')
               </dd>
             </div>
             <div>
-              <dt class="text-[11px] uppercase tracking-wider text-oh-muted">{{ isZh ? '接入供应商' : 'Providers' }}</dt>
-              <dd class="mt-1 text-2xl tabular-nums text-oh-primary">
-                <Skeleton v-if="loadingCatalog" :label="isZh ? '正在加载供应商数量' : 'Loading provider count'" />
-                <template v-else>{{ providerCountText ?? '—' }}</template>
+              <dt class="text-[11px] uppercase tracking-wider text-oh-muted">{{ isZh ? '接入厂商' : 'Vendors' }}</dt>
+              <dd class="mt-1 text-2xl tabular-nums text-oh-primary" data-testid="home-vendor-count">
+                <Skeleton v-if="loadingCatalog" :label="isZh ? '正在加载厂商数量' : 'Loading vendor count'" />
+                <template v-else>{{ vendorCountText ?? '—' }}</template>
               </dd>
             </div>
             <div>

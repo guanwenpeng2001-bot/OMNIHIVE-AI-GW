@@ -38,14 +38,30 @@ export type CatalogReferencePrice = components['schemas']['CatalogReferencePrice
 export type CatalogSalePrice = components['schemas']['CatalogSalePrice']
 export type CatalogFieldProvenance = components['schemas']['CatalogFieldProvenance']
 export type CatalogCommonFacts = components['schemas']['CatalogCommonFacts']
-export type CatalogModelSummary = components['schemas']['ModelSummary']
-export type CatalogModelDetail = components['schemas']['ModelDetail']
-export type CatalogModelPage = components['schemas']['CatalogModelPage']
+export type CatalogModelSummary = Omit<components['schemas']['ModelSummary'], 'vendor'> & {
+  vendor?: string
+}
+export type CatalogModelDetail = Omit<components['schemas']['ModelDetail'], 'model'> & {
+  model: CatalogModelSummary
+}
+export type CatalogModelPage = Omit<components['schemas']['CatalogModelPage'], 'items'> & {
+  items: CatalogModelSummary[]
+}
 export type CatalogCompareInput = components['schemas']['CatalogCompareInput']
 export type CatalogEstimate = components['schemas']['CatalogEstimate']
 export type CatalogCompareRow = components['schemas']['CatalogCompareRow']
 export type CatalogCompareResult = components['schemas']['CatalogCompareResult']
 export type CatalogPublicationState = components['schemas']['CatalogAvailability']['publication']
 export type CatalogAccessAxisState = components['schemas']['CatalogAvailability']['access']
-export type CatalogListParams = NonNullable<operations['listPublicModels']['parameters']['query']>
-export type ProjectCatalogListParams = NonNullable<operations['listProjectModels']['parameters']['query']>
+export type CatalogListParams = Omit<
+  NonNullable<operations['listPublicModels']['parameters']['query']>,
+  'vendor'
+> & {
+  vendor?: string[]
+}
+export type ProjectCatalogListParams = Omit<
+  NonNullable<operations['listProjectModels']['parameters']['query']>,
+  'vendor'
+> & {
+  vendor?: string[]
+}

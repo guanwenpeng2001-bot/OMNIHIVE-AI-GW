@@ -230,4 +230,78 @@ describe('toCatalogModelVM 3-axis projection', () => {
     expect(be4Partial.billing.reasonLabel).toBe('部分分组或动作缺少定价')
     expect(be4Partial.contextDisplay).toBe('128K')
   })
+
+  it('maps first-party vendor slugs and zh/en labels while preserving provider identity and supporting older fixtures', () => {
+    const relayExplicit = toCatalogModelVM(
+      baseSummary({
+        provider: 'workbuddy',
+        vendor: 'anthropic',
+        model: 'claude-sonnet-4-5'
+      }),
+      null,
+      { isZh: true }
+    )
+    expect(relayExplicit.provider).toBe('workbuddy')
+    expect(relayExplicit.vendor).toBe('anthropic')
+    expect(relayExplicit.vendorLabel).toBe('Anthropic')
+
+    const zhipuZh = toCatalogModelVM(
+      baseSummary({
+        provider: 'openrouter',
+        vendor: 'zhipu',
+        model: 'z-ai/glm-5'
+      }),
+      null,
+      { isZh: true }
+    )
+    const zhipuEn = toCatalogModelVM(
+      baseSummary({
+        provider: 'openrouter',
+        vendor: 'zhipu',
+        model: 'z-ai/glm-5'
+      }),
+      null,
+      { isZh: false }
+    )
+    expect(zhipuZh.vendor).toBe('zhipu')
+    expect(zhipuZh.vendorLabel).toBe('智谱 GLM')
+    expect(zhipuEn.vendorLabel).toBe('Zhipu GLM')
+
+    const legacyInclusion = toCatalogModelVM(
+      baseSummary({
+        provider: 'bailing',
+        vendor: 'inclusionai',
+        model: 'ling-1t'
+      }),
+      null,
+      { isZh: true }
+    )
+    expect(legacyInclusion.vendor).toBe('ant')
+    expect(legacyInclusion.vendorLabel).toBe('蚂蚁百灵')
+
+    // Older fixture without vendor field: infer first-party vendor from model ID, never expose relay
+    const olderRelayFixture = toCatalogModelVM(
+      baseSummary({
+        provider: 'cursor',
+        model: 'auto/gemini-3.8-flash'
+      }),
+      null,
+      { isZh: false }
+    )
+    expect(olderRelayFixture.provider).toBe('cursor')
+    expect(olderRelayFixture.vendor).toBe('google')
+    expect(olderRelayFixture.vendorLabel).toBe('Google')
+
+    // Older fixture on relay with unknown model falls back to omnihive rather than leaking relay name
+    const unknownRelayModel = toCatalogModelVM(
+      baseSummary({
+        provider: 'commandcode',
+        model: 'internal-custom-model'
+      }),
+      null,
+      { isZh: false }
+    )
+    expect(unknownRelayModel.vendor).toBe('omnihive')
+    expect(unknownRelayModel.vendorLabel).toBe('OmniHive')
+  })
 })

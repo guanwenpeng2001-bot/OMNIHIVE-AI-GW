@@ -4,6 +4,13 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.16 - 2026-12-20
+
+### Added
+
+- Opt-in synchronization of first-party vendor composite groups and `omni-all` from models.dev and an embedded supplement. The admin sync endpoint supports previewing changes before applying them.
+- The public model catalog displays and filters first-party vendors and combines duplicate routes into one model listing. Vendor models can appear as catalog inventory before a usable account is connected.
+
 ## 0.3.15 - 2026-12-19
 
 ### Fixed

@@ -1009,4 +1009,183 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     expect(wrapper.get('[data-testid="modality-pill-video"]').text()).toBe('Video Generation')
     expect(wrapper.get('[data-testid="modality-pill-video"]').text()).not.toContain('0')
   })
+
+  it('presents first-party vendors with icons, grouping, and ?vendor= filtering across plaza, detail, compare, pricing, and home without leaking relay channels', async () => {
+    const relayItems = [
+      {
+        id: MODEL_A_ID,
+        provider: 'workbuddy',
+        vendor: 'anthropic',
+        model: 'claude-sonnet-4-5',
+        display_name: 'Claude Sonnet 4.5',
+        context_tokens: '200000',
+        modalities: ['text'],
+        protocols: ['anthropic_messages'],
+        actions: ['text.chat'],
+        regions: ['us'],
+        maturity: 'stable',
+        availability: { state: 'live', publication: 'published', access: 'allowed' },
+        billing: {
+          state: 'priced',
+          sale_price: {
+            input_rate: { currency: 'USD', amount: '3', per: '1000000', unit: 'input_token' },
+            output_rate: { currency: 'USD', amount: '15', per: '1000000', unit: 'output_token' }
+          }
+        },
+        input_rate: { currency: 'USD', amount: '3', per: '1000000', unit: 'input_token' },
+        output_rate: { currency: 'USD', amount: '15', per: '1000000', unit: 'output_token' }
+      },
+      {
+        id: MODEL_B_ID,
+        provider: 'openrouter',
+        vendor: 'zhipu',
+        model: 'z-ai/glm-5',
+        display_name: 'GLM-5',
+        context_tokens: '128000',
+        modalities: ['text'],
+        protocols: ['openai_chat'],
+        actions: ['text.chat'],
+        regions: ['apac'],
+        maturity: 'stable',
+        availability: { state: 'live', publication: 'published', access: 'allowed' },
+        billing: {
+          state: 'priced',
+          sale_price: {
+            input_rate: { currency: 'USD', amount: '1', per: '1000000', unit: 'input_token' },
+            output_rate: { currency: 'USD', amount: '2', per: '1000000', unit: 'output_token' }
+          }
+        },
+        input_rate: { currency: 'USD', amount: '1', per: '1000000', unit: 'input_token' },
+        output_rate: { currency: 'USD', amount: '2', per: '1000000', unit: 'output_token' }
+      }
+    ]
+
+    apiGetMock.mockImplementation(async (url: string, config?: { params?: Record<string, unknown> }) => {
+      if (url === '/api/v2/public/status') {
+        return { data: { overall: 'operational', components: [] } }
+      }
+      if (url === `/api/v2/public/models/${MODEL_A_ID}`) {
+        return {
+          data: {
+            model: relayItems[0],
+            aliases: [],
+            model_facts: [],
+            capabilities: [],
+            endpoints: [],
+            additional_rates: [],
+            time_bands: [],
+            benchmarks: []
+          }
+        }
+      }
+      const vendors = Array.isArray(config?.params?.vendor) ? (config?.params?.vendor as string[]) : []
+      const filtered = vendors.length
+        ? relayItems.filter((item) => vendors.includes(item.vendor))
+        : relayItems
+      return { data: { items: filtered, next_cursor: null } }
+    })
+
+    apiPostMock.mockResolvedValue({
+      data: {
+        rows: [
+          {
+            model_id: MODEL_A_ID,
+            capabilities: { tools: 'supported', stream: 'supported' },
+            metrics: { state: 'insufficient_samples', source: 'unavailable' }
+          },
+          {
+            model_id: MODEL_B_ID,
+            capabilities: { tools: 'supported', stream: 'supported' },
+            metrics: { state: 'insufficient_samples', source: 'unavailable' }
+          }
+        ]
+      }
+    })
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', component: PublicHomeView },
+        { path: '/model-plaza', component: PublicModelsView },
+        { path: '/model-plaza/compare', component: PublicCompareView },
+        { path: '/model-plaza/:id(.+)', name: 'PublicModelDetail', component: PublicModelDetailView },
+        { path: '/pricing', component: PublicPricingView }
+      ]
+    })
+
+    const i18n = createI18n({ legacy: false, locale: 'zh', messages: { zh: {}, en: {} } })
+
+    // 1. PublicModelsView: vendor groups, icons, zh labels, no relay leaks, ?vendor= filter
+    await router.push('/model-plaza')
+    await router.isReady()
+    const plaza = mount(PublicModelsView, {
+      global: { plugins: [router, i18n], stubs: { SiteICPFooter: true, LocaleSwitcher: true } }
+    })
+    wrappers.push(plaza)
+    await flushPromises()
+
+    expect(plaza.get('[data-testid="vendor-group-anthropic"]').text()).toContain('Anthropic')
+    expect(plaza.get('[data-testid="vendor-group-zhipu"]').text()).toContain('智谱 GLM')
+    expect(plaza.get('[data-testid="vendor-group-anthropic"] svg').exists()).toBe(true)
+    expect(plaza.text()).not.toContain('workbuddy')
+    expect(plaza.text()).not.toContain('openrouter')
+
+    await plaza.get('[data-testid="filter-vendor-zhipu"]').trigger('click')
+    await flushPromises()
+    expect(apiGetMock).toHaveBeenLastCalledWith(
+      '/api/v2/public/models',
+      expect.objectContaining({
+        params: expect.objectContaining({ vendor: ['zhipu'] })
+      })
+    )
+    expect(router.currentRoute.value.query.vendor).toEqual(['zhipu'])
+    expect(plaza.text()).toContain('GLM-5')
+    expect(plaza.text()).not.toContain('Claude Sonnet 4.5')
+
+    // 2. PublicModelDetailView: header eyebrow shows vendor icon + label, not relay provider
+    await router.push(`/model-plaza/${MODEL_A_ID}`)
+    const detail = mount(PublicModelDetailView, {
+      global: { plugins: [router, i18n], stubs: { SiteICPFooter: true, LocaleSwitcher: true } }
+    })
+    wrappers.push(detail)
+    await flushPromises()
+
+    const eyebrow = detail.get('[data-testid="detail-vendor-eyebrow"]')
+    expect(eyebrow.text()).toContain('Anthropic')
+    expect(eyebrow.text()).not.toContain('workbuddy')
+    expect(eyebrow.find('svg').exists()).toBe(true)
+
+    // 3. PublicCompareView: search matches vendor label/slug and compare row renders vendor
+    await router.push(`/model-plaza/compare?ids=${MODEL_A_ID},${MODEL_B_ID}`)
+    const compare = mount(PublicCompareView, {
+      global: { plugins: [router, i18n], stubs: { SiteICPFooter: true, LocaleSwitcher: true } }
+    })
+    wrappers.push(compare)
+    await flushPromises()
+
+    const vendorRow = compare.get('tr[data-metric-key="vendor"]')
+    expect(vendorRow.text()).toContain('厂商')
+    expect(vendorRow.text()).toContain('Anthropic')
+    expect(vendorRow.text()).toContain('智谱 GLM')
+    expect(vendorRow.text()).not.toContain('workbuddy')
+    expect(vendorRow.text()).not.toContain('openrouter')
+    expect(vendorRow.findAll('[data-testid="compare-vendor-cell"] svg').length).toBe(2)
+
+    await compare.get('input[type="search"]').setValue('智谱')
+    await flushPromises()
+    expect(compare.text()).toContain('GLM-5')
+
+    // 4. PublicPricingView: vendor column, estimator select label, and vendor chips
+    await router.push('/pricing')
+    const pricing = mount(PublicPricingView, {
+      global: { plugins: [router, i18n], stubs: { SiteICPFooter: true, LocaleSwitcher: true } }
+    })
+    wrappers.push(pricing)
+    await flushPromises()
+
+    expect(pricing.get('[data-testid="pricing-estimator-model-select"]').text()).toContain('GLM-5 (智谱 GLM)')
+    expect(pricing.text()).not.toContain('workbuddy')
+    expect(pricing.text()).not.toContain('openrouter')
+    expect(pricing.findAll('[data-testid="pricing-vendor-label"] svg').length).toBe(2)
+  })
 })

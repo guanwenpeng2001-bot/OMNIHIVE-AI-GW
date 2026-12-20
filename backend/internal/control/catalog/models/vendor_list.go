@@ -1,0 +1,48 @@
+package models
+
+import (
+	"strings"
+
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/domain"
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/modules/catalog"
+)
+
+// Collapse after filtering so the card represents an offer matching the query.
+// The underlying snapshot retains every identity for detail, compare and quotes.
+func collapseVendorModels(items []catalog.Detail) []catalog.Detail {
+	type vendorModel struct{ vendor, model string }
+	position := make(map[vendorModel]int, len(items))
+	out := items[:0]
+	for _, item := range items {
+		m := item.Model
+		if m.Vendor == "" || m.Vendor == "omnihive" {
+			out = append(out, item)
+			continue
+		}
+		key := vendorModel{m.Vendor, domain.PublicVendorModelKey(m.Model, m.Vendor)}
+		if index, found := position[key]; found {
+			if preferVendorCard(m, out[index].Model) {
+				out[index] = item
+			}
+			continue
+		}
+		position[key] = len(out)
+		out = append(out, item)
+	}
+	return out
+}
+
+func preferVendorCard(a, b catalog.Summary) bool {
+	live := func(m catalog.Summary) bool { return m.Availability != nil && m.Availability.State == "live" }
+	if live(a) != live(b) {
+		return live(a)
+	}
+	native := func(m catalog.Summary) bool { return domain.PublicModelVendor("", m.Provider) == m.Vendor }
+	if native(a) != native(b) {
+		return native(a)
+	}
+	if strings.Contains(a.Model, "/") != strings.Contains(b.Model, "/") {
+		return !strings.Contains(a.Model, "/")
+	}
+	return a.ID < b.ID
+}

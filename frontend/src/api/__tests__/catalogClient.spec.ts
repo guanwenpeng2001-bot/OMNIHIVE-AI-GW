@@ -34,6 +34,7 @@ describe('unified v2 catalog client', () => {
     getMock.mockResolvedValueOnce({ data: { data: { items: [], next_cursor: null } } })
     await listPublicModels({
       q: 'claude',
+      vendor: ['anthropic', 'zhipu'],
       availability_state: 'live',
       billing: 'conflict',
       limit: 50
@@ -43,6 +44,7 @@ describe('unified v2 catalog client', () => {
       expect.objectContaining({
         params: expect.objectContaining({
           q: 'claude',
+          vendor: ['anthropic', 'zhipu'],
           availability_state: 'live',
           billing: 'conflict',
           limit: 50,

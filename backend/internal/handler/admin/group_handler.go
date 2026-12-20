@@ -65,7 +65,55 @@ type GroupHandler struct {
 	adminService         service.AdminService
 	dashboardService     *service.DashboardService
 	groupCapacityService *service.GroupCapacityService
+	vendorCatalogSync    *service.VendorCatalogSyncService
 	cfg                  *config.Config
+}
+
+// SetVendorCatalogSyncService attaches the vendor catalog sync service used by
+// POST /api/v1/admin/vendor-catalog/sync.
+func (h *GroupHandler) SetVendorCatalogSyncService(svc *service.VendorCatalogSyncService) {
+	if h != nil {
+		h.vendorCatalogSync = svc
+	}
+}
+
+// SyncVendorCatalog triggers a manual (or dry-run) first-party vendor catalog sync.
+// POST /api/v1/admin/vendor-catalog/sync?dry_run=true|false&force_refresh=true|false
+func (h *GroupHandler) SyncVendorCatalog(c *gin.Context) {
+	if h.rejectUnsupportedSimpleModeOperation(c, "advanced") {
+		return
+	}
+	if h.vendorCatalogSync == nil {
+		response.Error(c, http.StatusServiceUnavailable, "Vendor catalog sync service is not configured")
+		return
+	}
+	dryRun := true
+	if raw, present := c.GetQuery("dry_run"); present {
+		parsed, err := strconv.ParseBool(raw)
+		if err != nil {
+			response.BadRequest(c, "Invalid dry_run parameter")
+			return
+		}
+		dryRun = parsed
+	}
+	forceRefresh := false
+	if raw := strings.TrimSpace(c.Query("force_refresh")); raw != "" {
+		parsed, err := strconv.ParseBool(raw)
+		if err != nil {
+			response.BadRequest(c, "Invalid force_refresh parameter")
+			return
+		}
+		forceRefresh = parsed
+	}
+	res, err := h.vendorCatalogSync.Sync(c.Request.Context(), service.VendorCatalogSyncOptions{
+		DryRun:       dryRun,
+		ForceRefresh: forceRefresh,
+	})
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, res)
 }
 
 // GetLiveCapability 返回当前服务端是否具备生成 Live attestation 的运行环境。

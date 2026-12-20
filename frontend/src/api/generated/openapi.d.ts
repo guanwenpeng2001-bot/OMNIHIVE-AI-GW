@@ -3562,6 +3562,8 @@ export interface components {
         CatalogModelPage: {
             scope_version?: string;
             items: components["schemas"]["ModelSummary"][];
+            /** @description First-party vendor slugs in the authorized catalog snapshot. */
+            vendors?: string[];
             next_cursor: string | null;
             /** Format: date-time */
             as_of: string;
@@ -4667,6 +4669,8 @@ export interface components {
             model: string;
             display_name: string;
             provider: string;
+            /** @description First-party model vendor slug used for display and browsing. */
+            vendor: string;
             catalog_version: string;
             modalities: string[];
             protocols: string[];
@@ -7291,6 +7295,8 @@ export interface operations {
             query?: {
                 q?: string;
                 provider?: string[];
+                /** @description First-party model vendor slug. Repeat to include several vendors. */
+                vendor?: string[];
                 protocol?: string[];
                 action?: string[];
                 modality?: string[];
@@ -10390,6 +10396,8 @@ export interface operations {
             query?: {
                 q?: string;
                 provider?: string[];
+                /** @description First-party model vendor slug. Repeat to include several vendors. */
+                vendor?: string[];
                 protocol?: string[];
                 action?: string[];
                 modality?: string[];

@@ -3,6 +3,7 @@ package handler
 import (
 	"log/slog"
 
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/domain"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/response"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/server/middleware"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/service"
@@ -55,6 +56,7 @@ type modelPlazaTimePricing struct {
 type modelPlazaModel struct {
 	Name     string                     `json:"name"`
 	Platform string                     `json:"platform"`
+	Vendor   string                     `json:"vendor"`
 	Pricing  *userSupportedModelPricing `json:"pricing"`
 	// Capabilities 该模型在当前分组下的有效观测（账号证据聚合）。
 	// 只在至少有一项可核实事实时返回；缺失/冲突的字段保持 unknown，不当作零值。
@@ -159,6 +161,7 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64) mo
 		models = append(models, modelPlazaModel{
 			Name:             m.Name,
 			Platform:         m.Platform,
+			Vendor:           domain.PublicModelVendor(m.Name, m.Platform),
 			Pricing:          toUserPricing(m.Pricing),
 			Capabilities:     plazaCapabilities(m.Capabilities),
 			LongContextBasis: string(m.LongContextBasis),

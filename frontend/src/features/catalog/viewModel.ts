@@ -11,6 +11,7 @@ import type {
   CatalogReferencePrice
 } from './contract'
 import { getCatalogCopy } from './copy'
+import { formatVendorLabel, resolveCatalogModelVendor } from './vendors'
 import {
   extractDisplayModalities,
   formatCatalogOriginLabel,
@@ -78,6 +79,8 @@ export interface CatalogModelVM {
   model: string
   displayName: string
   provider: string
+  vendor: string
+  vendorLabel: string
   catalogVersion: string | null
   observedAt: string | null
   contextTokens: string | null
@@ -524,12 +527,16 @@ export function toCatalogModelVM(
       ? primaryModelFact.modalities
     : (summary.modalities ?? [])
 
+  const resolvedVendor = resolveCatalogModelVendor(summary)
+
   return {
     id: summary.id,
     canonicalId: summary.canonical_id ?? null,
     model: summary.model,
     displayName: summary.display_name || summary.model || summary.id,
     provider: publicValue(summary.provider, isZh ? '未声明' : 'Undeclared'),
+    vendor: resolvedVendor,
+    vendorLabel: formatVendorLabel(resolvedVendor, isZh, isZh ? '未声明' : 'Undeclared'),
     catalogVersion: summary.catalog_version ?? null,
     observedAt: summary.observed_at ?? null,
     contextTokens,

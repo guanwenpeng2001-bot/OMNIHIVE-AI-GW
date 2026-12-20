@@ -163,6 +163,20 @@ func (s *ModelPlazaService) expandConfiguredCatalog(ctx context.Context, groups 
 			}
 			appendCatalogDiscoveries(account, platform, selection.IncludeHistorical, now, add)
 		}
+		if group.Platform == PlatformComposite && (selection == nil || !selection.SelectedKey) && resolver != nil && resolver.gateway != nil {
+			routeResolver := resolver.gateway.compositeResolver
+			if routeResolver != nil && routeResolver.repo != nil {
+				routes, err := routeResolver.repo.ListByGroup(ctx, group.ID, true)
+				if err != nil {
+					return err
+				}
+				for _, route := range routes {
+					if route.Notes == vendorCatalogManagedRoute && route.MatchType == CompositeRouteMatchExact {
+						add(route.TargetPlatform, route.PublicModel)
+					}
+				}
+			}
+		}
 		for _, entry := range registry {
 			if platforms[entry.Provider] {
 				add(entry.Provider, entry.Model)

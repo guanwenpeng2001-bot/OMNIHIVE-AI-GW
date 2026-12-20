@@ -12,15 +12,16 @@ import Input from '@/components/ui/Input.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
 import ModelPriceCell from '@/components/catalog/ModelPriceCell.vue'
 import ModelStatusBadge from '@/components/catalog/ModelStatusBadge.vue'
+import VendorIcon from '@/components/common/VendorIcon.vue'
 import { getCatalogCopy } from '@/features/catalog/copy'
+import { formatVendorLabel, resolveCatalogModelVendor } from '@/features/catalog/vendors'
 import { toCatalogModelVM, type CatalogModelVM } from '@/features/catalog/viewModel'
 import {
   formatContextTokens,
   formatMetricsSource,
   formatMetricsWindow,
   formatPublicTimestamp,
-  formatShortVersion,
-  publicValue
+  formatShortVersion
 } from '@/features/public/format'
 import {
   calculateExactScenarioBreakdown,
@@ -80,7 +81,7 @@ const COMPARE_MESSAGES = {
     secPricing: 'Scenario Cost & Exact Per-1M Rates',
     secTelemetry: 'Observed Telemetry, Window & Source',
 
-    rowProvider: 'Provider',
+    rowVendor: 'Vendor',
     rowAvailability: 'Availability',
     rowContext: 'Context window',
     rowTools: 'Tool calling',
@@ -154,7 +155,7 @@ const COMPARE_MESSAGES = {
     secPricing: '场景费用估算与百万 Token 单价',
     secTelemetry: '实测运行指标、统计时间窗与来源',
 
-    rowProvider: '供应商',
+    rowVendor: '厂商',
     rowAvailability: '接入状态',
     rowContext: '上下文窗口',
     rowTools: '工具调用 (Tools)',
@@ -270,12 +271,18 @@ const canCompare = computed(() => selected.value.length >= 2 && selected.value.l
 const filteredOptions = computed(() => {
   const q = filterQuery.value.trim().toLowerCase()
   if (!q) return options.value
-  return options.value.filter(
-    (opt) =>
+  return options.value.filter((opt) => {
+    const vendorSlug = resolveCatalogModelVendor(opt)
+    const vendorLabelZh = formatVendorLabel(vendorSlug, true, '').toLowerCase()
+    const vendorLabelEn = formatVendorLabel(vendorSlug, false, '').toLowerCase()
+    return (
       opt.model.toLowerCase().includes(q) ||
       (opt.display_name || '').toLowerCase().includes(q) ||
-      (opt.provider || '').toLowerCase().includes(q)
-  )
+      vendorSlug.includes(q) ||
+      vendorLabelZh.includes(q) ||
+      vendorLabelEn.includes(q)
+    )
+  })
 })
 
 function syncFromQuery(): void {
@@ -509,7 +516,7 @@ interface CompareSection {
   rows: Array<{
     key: string
     label: string
-    cellKind?: 'text' | 'availability' | 'price_input' | 'price_output' | 'quote'
+    cellKind?: 'text' | 'vendor' | 'availability' | 'price_input' | 'price_output' | 'quote'
     values: string[]
   }>
 }
@@ -521,11 +528,10 @@ const comparisonSections = computed<CompareSection[]>(() => {
       title: tr('secCapabilities'),
       rows: [
         {
-          key: 'provider',
-          label: tr('rowProvider'),
-          values: rows.map((row) =>
-            publicValue(findSummary(row.model_id)?.provider, tr('undeclared'))
-          )
+          key: 'vendor',
+          label: tr('rowVendor'),
+          cellKind: 'vendor',
+          values: rows.map((row) => findSummaryVM(row.model_id)?.vendorLabel ?? tr('undeclared'))
         },
         {
           key: 'availability',
@@ -751,7 +757,7 @@ onMounted(() => {
           v-for="option in filteredOptions"
           :key="option.id"
           type="button"
-          class="oh-focus-ring max-w-full break-all rounded-full border px-3 py-1 font-mono text-xs transition-colors disabled:opacity-40"
+          class="oh-focus-ring inline-flex max-w-full items-center gap-1.5 break-all rounded-full border px-3 py-1 font-mono text-xs transition-colors disabled:opacity-40"
           :class="selected.includes(option.id)
             ? 'border-oh-accent bg-oh-accent-subtle font-medium text-oh-accent-text'
             : 'border-oh-default text-oh-secondary hover:border-oh-strong'"
@@ -759,7 +765,12 @@ onMounted(() => {
           :disabled="!selected.includes(option.id) && selected.length >= 3"
           @click="toggle(option.id)"
         >
-          {{ option.display_name || option.model }}
+          <VendorIcon
+            v-if="resolveCatalogModelVendor(option)"
+            :vendor="resolveCatalogModelVendor(option)"
+            size="xs"
+          />
+          <span>{{ option.display_name || option.model }}</span>
         </button>
         <Button
           v-if="optionsNextCursor"
@@ -949,7 +960,17 @@ onMounted(() => {
                 :key="index"
                 class="break-words px-4 py-2.5 text-right font-mono text-xs tabular-nums text-oh-primary"
               >
-                <template v-if="metric.cellKind === 'availability'">
+                <template v-if="metric.cellKind === 'vendor'">
+                  <span class="inline-flex items-center justify-end gap-1.5" data-testid="compare-vendor-cell">
+                    <VendorIcon
+                      v-if="findSummaryVM(result.rows[index].model_id)?.vendor"
+                      :vendor="findSummaryVM(result.rows[index].model_id)!.vendor"
+                      size="xs"
+                    />
+                    <span>{{ value }}</span>
+                  </span>
+                </template>
+                <template v-else-if="metric.cellKind === 'availability'">
                   <ModelStatusBadge
                     v-if="findSummaryVM(result.rows[index].model_id)?.availability.badge"
                     :badge="findSummaryVM(result.rows[index].model_id)!.availability.badge"

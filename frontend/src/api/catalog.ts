@@ -81,6 +81,7 @@ function buildListQueryParams(params: CatalogListParams = {}): Record<string, un
   return {
     q: params.q || undefined,
     provider: params.provider?.length ? params.provider : undefined,
+    vendor: params.vendor?.length ? params.vendor : undefined,
     protocol: params.protocol?.length ? params.protocol : undefined,
     action: params.action?.length ? params.action : undefined,
     modality: params.modality?.length ? params.modality : undefined,

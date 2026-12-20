@@ -93,6 +93,7 @@ export interface CatalogUiCopy {
     protocolLabel: string
     modalityInputLabel: string
     providerLabel: string
+    vendorLabel: string
     resetFilters: string
     favoritesOnly: string
   }
@@ -173,7 +174,7 @@ const ZH_COPY: CatalogUiCopy = {
     }
   },
   filters: {
-    searchPlaceholder: '搜索模型名称、ID 或供应商（按 / 聚焦）',
+    searchPlaceholder: '搜索模型名称、ID 或厂商（按 / 聚焦）',
     availabilityLabel: '可用性',
     availabilityAll: '全部',
     availabilityLive: '可调用',
@@ -200,6 +201,7 @@ const ZH_COPY: CatalogUiCopy = {
     protocolLabel: '兼容协议',
     modalityInputLabel: '输入模态',
     providerLabel: '供应商',
+    vendorLabel: '厂商',
     resetFilters: '重置筛选条件',
     favoritesOnly: '仅看收藏'
   },
@@ -280,7 +282,7 @@ const EN_COPY: CatalogUiCopy = {
     }
   },
   filters: {
-    searchPlaceholder: 'Search model name, ID, or provider (press /)',
+    searchPlaceholder: 'Search model name, ID, or vendor (press /)',
     availabilityLabel: 'Availability',
     availabilityAll: 'All',
     availabilityLive: 'Available',
@@ -307,6 +309,7 @@ const EN_COPY: CatalogUiCopy = {
     protocolLabel: 'Protocol',
     modalityInputLabel: 'Modality',
     providerLabel: 'Provider',
+    vendorLabel: 'Vendor',
     resetFilters: 'Clear filters',
     favoritesOnly: 'Favorites'
   },

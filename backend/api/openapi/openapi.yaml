@@ -1076,6 +1076,13 @@ paths:
             type: array
             items:
               type: string
+        - name: vendor
+          in: query
+          description: First-party model vendor slug. Repeat to include several vendors.
+          schema:
+            type: array
+            items:
+              type: string
         - name: protocol
           in: query
           schema:
@@ -3748,6 +3755,13 @@ paths:
             maxLength: 200
         - name: provider
           in: query
+          schema:
+            type: array
+            items:
+              type: string
+        - name: vendor
+          in: query
+          description: First-party model vendor slug. Repeat to include several vendors.
           schema:
             type: array
             items:
@@ -7382,6 +7396,11 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ModelSummary'
+        vendors:
+          type: array
+          description: First-party vendor slugs in the authorized catalog snapshot.
+          items:
+            type: string
         next_cursor:
           anyOf:
             - type: string
@@ -10127,6 +10146,7 @@ components:
         - model
         - display_name
         - provider
+        - vendor
         - catalog_version
         - modalities
         - protocols
@@ -10159,6 +10179,9 @@ components:
           type: string
         provider:
           type: string
+        vendor:
+          type: string
+          description: First-party model vendor slug used for display and browsing.
         catalog_version:
           type: string
         modalities:

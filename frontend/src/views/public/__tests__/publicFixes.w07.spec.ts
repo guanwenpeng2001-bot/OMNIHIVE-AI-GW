@@ -358,6 +358,75 @@ describe('Public portal and model plaza', () => {
     expect(wrapper.text()).toContain('x-provider: openai')
     expect(wrapper.text()).not.toContain('x-provider: gpt-4o')
     expect(wrapper.text()).not.toContain('BYOK credentials credentials')
+    expect(wrapper.get('[data-testid="home-vendor-count"]').text()).toBe('1')
+  })
+
+  it('counts distinct first-party vendors across multiple relay providers on PublicHomeView while keeping provider header', async () => {
+    apiGetMock.mockImplementation(async (url: string) => {
+      if (url === '/api/v2/public/status') {
+        return { data: { overall: 'operational', components: [] } }
+      }
+      return {
+        data: {
+          items: [
+            {
+              id: 'm_claude_wb',
+              provider: 'workbuddy',
+              vendor: 'anthropic',
+              model: 'claude-sonnet-4-5',
+              modalities: ['text'],
+              actions: ['text.chat'],
+              availability_state: 'live',
+              route_state: 'eligible',
+              price_state: 'priced'
+            },
+            {
+              id: 'm_claude_cur',
+              provider: 'cursor',
+              vendor: 'anthropic',
+              model: 'claude-opus-4-1',
+              modalities: ['text'],
+              actions: ['text.chat'],
+              availability_state: 'live',
+              route_state: 'eligible',
+              price_state: 'priced'
+            },
+            {
+              id: 'm_glm_or',
+              provider: 'openrouter',
+              vendor: 'zhipu',
+              model: 'z-ai/glm-5',
+              modalities: ['text'],
+              actions: ['text.chat'],
+              availability_state: 'live',
+              route_state: 'eligible',
+              price_state: 'priced'
+            }
+          ],
+          next_cursor: null
+        }
+      }
+    })
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', component: PublicHomeView },
+        { path: '/:pathMatch(.*)*', component: { template: '<div />' } }
+      ]
+    })
+    await router.push('/')
+    await router.isReady()
+    const i18n = createI18n({ legacy: false, locale: 'en', messages: { en: {} } })
+    const wrapper = mount(PublicHomeView, {
+      global: { plugins: [router, i18n], stubs: { SiteICPFooter: true, LocaleSwitcher: true } }
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Vendors')
+    expect(wrapper.get('[data-testid="home-vendor-count"]').text()).toBe('2')
+    expect(wrapper.text()).toContain('x-provider: workbuddy')
   })
 
   it('sanitizes documentation_url, avoids duplicate reference_price, fixes training no-substring match, and uses dynamic siteName in PublicModelDetailView', async () => {

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/domain"
 )
 
 const SnapshotTTL = 15 * time.Minute
@@ -158,6 +160,7 @@ func Project(p Perspective, input Input, window Window, asOf time.Time) Snapshot
 func projectModel(p Perspective, m Candidate, entries []RegistryModel, w Window, metrics Metrics) Detail {
 	summary := Summary{
 		ID: StableID(m.Provider, m.Model), Model: m.Model, DisplayName: m.Model, Provider: m.Provider,
+		Vendor:   domain.PublicModelVendor(m.Model, m.Provider),
 		Maturity: "unknown", CatalogState: "listed", AccessState: "requires_scope", RouteState: "requires_scope",
 		Modalities: []string{}, Protocols: []string{}, Actions: []string{}, Regions: []string{}, EvidenceState: "unknown",
 	}

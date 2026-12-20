@@ -201,6 +201,10 @@ security:
 # 网关配置
 # =============================================================================
 gateway:
+  # Periodically reconcile vendor groups and the aggregate group in the default workspace.
+  # Preview the changes with POST /api/v1/admin/vendor-catalog/sync?dry_run=true.
+  vendor_catalog_sync_enabled: false
+  vendor_catalog_sync_aggregate_group: "omni-all"
   # Opt into scoped session hashing and binding; disabled by default.
   session_affinity_enabled: false
   # Configure both together. Both empty permits development SHA fallback;

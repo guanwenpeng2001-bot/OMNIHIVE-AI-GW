@@ -26,6 +26,7 @@ type ScheduledTestRunnerService struct {
 	catalogRefreshMu          sync.Mutex
 	catalogRefreshEnabled     bool
 	catalogRefreshInterval    time.Duration
+	vendorCatalogSyncSvc      *VendorCatalogSyncService
 	boundedModelProbesEnabled bool
 	boundedModelProbesMu      sync.Mutex
 }
@@ -57,6 +58,12 @@ func (s *ScheduledTestRunnerService) SetModelCatalogRefreshEnabled(enabled bool)
 // model catalog refreshes. Non-positive values fall back to the default (6h).
 func (s *ScheduledTestRunnerService) SetModelCatalogRefreshInterval(interval time.Duration) {
 	s.catalogRefreshInterval = interval
+}
+
+// SetVendorCatalogSyncService attaches the optional first-party vendor catalog
+// sync service that runs after periodic account model catalog refreshes.
+func (s *ScheduledTestRunnerService) SetVendorCatalogSyncService(svc *VendorCatalogSyncService) {
+	s.vendorCatalogSyncSvc = svc
 }
 
 // Start begins the cron ticker (every minute).

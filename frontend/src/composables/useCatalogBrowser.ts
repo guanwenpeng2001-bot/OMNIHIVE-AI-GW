@@ -7,6 +7,7 @@ import {
 } from '@/api/catalog'
 import type { CatalogModelSummary } from '@/features/catalog/contract'
 import type { ModalityFilterKey } from '@/features/catalog/statusPresentation'
+import { normalizeVendorSlug, resolveCatalogModelVendor } from '@/features/catalog/vendors'
 import { toCatalogModelVM, type CatalogModelVM } from '@/features/catalog/viewModel'
 
 export type BrowserAvailabilityFilter = 'all' | 'live' | 'unavailable' | 'catalog_only'
@@ -191,6 +192,11 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
   const selectedRetentions = ref<string[]>(parseQueryArray(route.query.retention))
   const providers = ref<string[]>(parseQueryArray(route.query.provider))
   const providerOptions = ref<string[]>([])
+  const initialVendors = [
+    ...new Set(parseQueryArray(route.query.vendor).map(normalizeVendorSlug).filter(Boolean))
+  ]
+  const vendors = ref<string[]>(initialVendors)
+  const vendorOptions = ref<string[]>([...initialVendors].sort())
   const discoveredRegions = ref<string[]>([])
 
   const favoriteIds = ref<string[]>([])
@@ -260,6 +266,7 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
     if (selectedProtocols.value.length) nextQuery.protocol = selectedProtocols.value
     if (selectedRegions.value.length) nextQuery.region = selectedRegions.value
     if (selectedRetentions.value.length) nextQuery.retention = selectedRetentions.value
+    if (vendors.value.length) nextQuery.vendor = vendors.value
     if (providers.value.length) nextQuery.provider = providers.value
     if (sort.value !== defaultSort) nextQuery.sort = sort.value
     if (viewMode.value !== 'table') nextQuery.view = viewMode.value
@@ -357,6 +364,7 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
       billingFilter.value !== 'all' ||
       originFilter.value !== 'all' ||
       activeModalityPill.value !== 'all' ||
+      vendors.value.length > 0 ||
       providers.value.length > 0 ||
       selectedActions.value.length > 0 ||
       selectedModalities.value.length > 0 ||
@@ -396,6 +404,7 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
       const page = await listPublicModels(
         {
           q: appliedQuery || undefined,
+          vendor: vendors.value.length ? vendors.value : undefined,
           provider: providers.value.length ? providers.value : undefined,
           action: selectedActions.value.length ? selectedActions.value : undefined,
           modality: backendModalities,
@@ -422,9 +431,13 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
       if (currentRequest !== requestSeq) return
 
       const incoming = page.items ?? []
+      if (page.vendors) {
+        vendorOptions.value = [...new Set([...page.vendors.map(normalizeVendorSlug).filter(Boolean), ...vendors.value])].sort()
+      }
       if (
         !appliedQuery &&
         activeModalityPill.value === 'all' &&
+        !vendors.value.length &&
         !providers.value.length &&
         !selectedActions.value.length &&
         !selectedModalities.value.length &&
@@ -433,16 +446,20 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
         !selectedRetentions.value.length
       ) {
         const seen = new Set(providerOptions.value)
+        const seenVendors = new Set(vendorOptions.value)
         const seenRegions = new Set(discoveredRegions.value)
         for (const model of incoming) {
           const provider = model.provider?.trim()
           if (provider && provider !== 'unknown') seen.add(provider)
+          const vendor = resolveCatalogModelVendor(model)
+          if (vendor) seenVendors.add(vendor)
           for (const reg of model.regions ?? []) {
             const cleaned = reg?.trim().toLowerCase()
             if (cleaned && cleaned !== 'unknown') seenRegions.add(cleaned)
           }
         }
         providerOptions.value = [...seen].sort()
+        vendorOptions.value = [...seenVendors].sort()
         discoveredRegions.value = [...seenRegions].sort()
       }
 
@@ -490,7 +507,7 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
   }
 
   function toggleFilterByKey(
-    kind: 'action' | 'modality' | 'protocol' | 'provider' | 'region' | 'retention',
+    kind: 'action' | 'modality' | 'protocol' | 'provider' | 'vendor' | 'region' | 'retention',
     item: string
   ): void {
     snapshotResetAttempts.value = 0
@@ -499,13 +516,16 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
       modality: selectedModalities,
       protocol: selectedProtocols,
       provider: providers,
+      vendor: vendors,
       region: selectedRegions,
       retention: selectedRetentions
     }
     const target = map[kind]
-    target.value = target.value.includes(item)
-      ? target.value.filter((entry) => entry !== item)
-      : [...target.value, item]
+    const value = kind === 'vendor' ? normalizeVendorSlug(item) : item
+    if (!value) return
+    target.value = target.value.includes(value)
+      ? target.value.filter((entry) => entry !== value)
+      : [...target.value, value]
     syncUrlQuery()
     void load(true)
   }
@@ -561,6 +581,7 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
     billingFilter.value = 'all'
     originFilter.value = 'all'
     activeModalityPill.value = 'all'
+    vendors.value = []
     providers.value = []
     selectedActions.value = []
     selectedModalities.value = []
@@ -580,6 +601,7 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
     billingFilter.value = 'all'
     originFilter.value = 'all'
     activeModalityPill.value = 'all'
+    vendors.value = []
     providers.value = []
     selectedActions.value = []
     selectedModalities.value = []
@@ -625,6 +647,8 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
     selectedRetentions,
     providers,
     providerOptions,
+    vendors,
+    vendorOptions,
     discoveredRegions,
     favoriteIds,
     favoriteSet,

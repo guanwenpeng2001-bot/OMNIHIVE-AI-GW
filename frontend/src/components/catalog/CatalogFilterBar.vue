@@ -2,7 +2,9 @@
 import { computed, ref } from 'vue'
 import Input from '@/components/ui/Input.vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
+import VendorIcon from '@/components/common/VendorIcon.vue'
 import { getCatalogCopy } from '@/features/catalog/copy'
+import { formatVendorLabel } from '@/features/catalog/vendors'
 import {
   MODALITY_FILTER_PILLS,
   formatPublicTimestamp,
@@ -28,8 +30,10 @@ const props = withDefaults(
     selectedProtocols?: string[]
     selectedRegions?: string[]
     selectedRetentions?: string[]
-    selectedProviders: string[]
-    providerOptions: string[]
+    selectedVendors?: string[]
+    vendorOptions?: string[]
+    selectedProviders?: string[]
+    providerOptions?: string[]
     discoveredRegions?: string[]
     sort: CatalogSortKey
     viewMode: 'table' | 'cards'
@@ -50,6 +54,10 @@ const props = withDefaults(
     selectedProtocols: () => [],
     selectedRegions: () => [],
     selectedRetentions: () => [],
+    selectedVendors: () => [],
+    vendorOptions: () => [],
+    selectedProviders: () => [],
+    providerOptions: () => [],
     discoveredRegions: () => [],
     onlyFavorites: false,
     showFavoritesToggle: false,
@@ -71,13 +79,20 @@ const emit = defineEmits<{
   (e: 'selectBilling', val: BrowserBillingFilter): void
   (e: 'selectOrigin', val: BrowserOriginFilter): void
   (e: 'selectModalityPill', val: ModalityFilterKey): void
-  (e: 'toggleFilter', kind: 'modality' | 'protocol' | 'provider' | 'region' | 'retention', value: string): void
+  (e: 'toggleFilter', kind: 'modality' | 'protocol' | 'provider' | 'vendor' | 'region' | 'retention', value: string): void
   (e: 'search'): void
   (e: 'reset'): void
 }>()
 
 const searchContainerRef = ref<HTMLElement | null>(null)
 const copy = computed(() => getCatalogCopy(props.isZh))
+const displayedVendorOptions = computed(() => {
+  const seen = new Set<string>(props.vendorOptions)
+  for (const selected of props.selectedVendors) {
+    if (selected) seen.add(selected)
+  }
+  return [...seen].sort()
+})
 
 defineExpose({
   focusSearch: () => {
@@ -376,25 +391,51 @@ const retentionChips = computed(() => [
       </div>
     </div>
 
-    <div v-if="providerOptions.length > 0 || activeFilters || asOf" class="flex flex-wrap items-center gap-1.5">
-      <span v-if="providerOptions.length > 0" class="mr-1 font-mono text-[11px] uppercase tracking-wider text-oh-muted">
-        {{ copy.filters.providerLabel }}
-      </span>
-      <button
-        v-for="provider in providerOptions"
-        :key="provider"
-        type="button"
-        class="oh-focus-ring max-w-full break-all rounded-full border px-2.5 py-1 font-mono text-xs transition-colors"
-        :class="
-          selectedProviders.includes(provider)
-            ? 'border-oh-accent bg-oh-accent-subtle font-medium text-oh-accent-text'
-            : 'border-oh-default text-oh-secondary hover:border-oh-strong'
-        "
-        :aria-pressed="selectedProviders.includes(provider)"
-        @click="emit('toggleFilter', 'provider', provider)"
-      >
-        {{ provider }}
-      </button>
+    <div v-if="displayedVendorOptions.length > 0 || providerOptions.length > 0 || activeFilters || asOf" class="flex flex-wrap items-center gap-1.5">
+      <template v-if="displayedVendorOptions.length > 0">
+        <span class="mr-1 font-mono text-[11px] uppercase tracking-wider text-oh-muted">
+          {{ copy.filters.vendorLabel }}
+        </span>
+        <div class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5" data-testid="filter-vendor-group">
+          <button
+            v-for="vendor in displayedVendorOptions"
+            :key="vendor"
+            type="button"
+            :data-testid="`filter-vendor-${vendor}`"
+            class="oh-focus-ring inline-flex max-w-full items-center gap-1.5 break-all rounded-full border px-2.5 py-1 text-xs transition-colors"
+            :class="
+              selectedVendors.includes(vendor)
+                ? 'border-oh-accent bg-oh-accent-subtle font-medium text-oh-accent-text'
+                : 'border-oh-default text-oh-secondary hover:border-oh-strong hover:text-oh-primary'
+            "
+            :aria-pressed="selectedVendors.includes(vendor)"
+            @click="emit('toggleFilter', 'vendor', vendor)"
+          >
+            <VendorIcon :vendor="vendor" size="xs" />
+            <span>{{ formatVendorLabel(vendor, isZh) }}</span>
+          </button>
+        </div>
+      </template>
+      <template v-else-if="providerOptions.length > 0">
+        <span class="mr-1 font-mono text-[11px] uppercase tracking-wider text-oh-muted">
+          {{ copy.filters.providerLabel }}
+        </span>
+        <button
+          v-for="provider in providerOptions"
+          :key="provider"
+          type="button"
+          class="oh-focus-ring max-w-full break-all rounded-full border px-2.5 py-1 font-mono text-xs transition-colors"
+          :class="
+            selectedProviders.includes(provider)
+              ? 'border-oh-accent bg-oh-accent-subtle font-medium text-oh-accent-text'
+              : 'border-oh-default text-oh-secondary hover:border-oh-strong'
+          "
+          :aria-pressed="selectedProviders.includes(provider)"
+          @click="emit('toggleFilter', 'provider', provider)"
+        >
+          {{ provider }}
+        </button>
+      </template>
       <button
         v-if="activeFilters"
         type="button"

@@ -7,6 +7,7 @@ import CatalogFilterBar from '@/components/catalog/CatalogFilterBar.vue'
 import ModelOriginBadge from '@/components/catalog/ModelOriginBadge.vue'
 import ModelPriceCell from '@/components/catalog/ModelPriceCell.vue'
 import ModelStatusBadge from '@/components/catalog/ModelStatusBadge.vue'
+import VendorIcon from '@/components/common/VendorIcon.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
@@ -55,7 +56,8 @@ const {
   selectedModalities,
   selectedProtocols,
   providers,
-  providerOptions,
+  vendors,
+  vendorOptions,
   compareIds,
   compareSet,
   activeFilters,
@@ -304,7 +306,7 @@ function applyEstimatorPreset(preset: { inputM: number; outputM: number; runs: n
 }
 
 function handleToggleFilter(
-  kind: 'modality' | 'protocol' | 'provider' | 'region' | 'retention',
+  kind: 'modality' | 'protocol' | 'provider' | 'vendor' | 'region' | 'retention',
   value: string
 ): void {
   toggleFilterByKey(kind, value)
@@ -316,6 +318,7 @@ function handleEmptyClearFilters(): void {
     billingFilter.value !== 'all' ||
     originFilter.value !== 'all' ||
     activeModalityPill.value !== 'all' ||
+    vendors.value.length > 0 ||
     providers.value.length > 0 ||
     selectedModalities.value.length > 0 ||
     selectedProtocols.value.length > 0
@@ -468,7 +471,7 @@ onBeforeUnmount(() => {
               class="oh-focus-ring h-9 w-full min-w-0 max-w-full truncate rounded-oh-md border border-oh-default bg-oh-canvas px-3 text-sm text-oh-primary hover:border-oh-strong"
             >
               <option v-for="item in estimatableModels" :key="item.id" :value="item.id">
-                {{ item.displayName }} ({{ item.provider }})
+                {{ item.displayName }} ({{ item.vendorLabel }})
               </option>
             </select>
           </label>
@@ -596,8 +599,8 @@ onBeforeUnmount(() => {
       :active-modality-pill="activeModalityPill"
       :selected-modalities="selectedModalities"
       :selected-protocols="selectedProtocols"
-      :selected-providers="providers"
-      :provider-options="providerOptions"
+      :selected-vendors="vendors"
+      :vendor-options="vendorOptions"
       :sort="sort"
       :view-mode="viewMode"
       :show-favorites-toggle="false"
@@ -691,7 +694,7 @@ onBeforeUnmount(() => {
             <tr class="border-b border-oh-default bg-oh-subtle text-left font-mono text-[11px] uppercase tracking-wider text-oh-muted">
               <th class="px-4 py-2.5">{{ isZh ? '模型' : 'Model' }}</th>
               <th class="px-4 py-2.5">{{ isZh ? '计费状态' : 'Pricing Mode' }}</th>
-              <th class="px-4 py-2.5">{{ isZh ? '供应商 · 上下文' : 'Provider · Context' }}</th>
+              <th class="px-4 py-2.5">{{ isZh ? '厂商 · 上下文' : 'Vendor · Context' }}</th>
               <th class="px-4 py-2.5 text-right">{{ isZh ? '输入 / 1M' : 'Input / 1M' }}</th>
               <th class="px-4 py-2.5 text-right">{{ isZh ? '输出 / 1M' : 'Output / 1M' }}</th>
               <th class="px-4 py-2.5 text-right">{{ isZh ? '对比' : 'Compare' }}</th>
@@ -725,7 +728,10 @@ onBeforeUnmount(() => {
                 </Badge>
               </td>
               <td class="px-4 py-3 font-mono text-xs text-oh-secondary">
-                {{ vm.provider }} · {{ vm.contextDisplay }}
+                <span class="inline-flex items-center gap-1.5" data-testid="pricing-vendor-label">
+                  <VendorIcon v-if="vm.vendor" :vendor="vm.vendor" size="xs" />
+                  <span>{{ vm.vendorLabel }} · {{ vm.contextDisplay }}</span>
+                </span>
               </td>
               <td class="px-4 py-3 text-right">
                 <ModelPriceCell
@@ -784,8 +790,9 @@ onBeforeUnmount(() => {
               >
                 {{ vm.displayName }}
               </RouterLink>
-              <p class="mt-0.5 truncate font-mono text-[11px] text-oh-muted">
-                {{ vm.provider }} · {{ vm.contextDisplay }}
+              <p class="mt-0.5 flex items-center gap-1.5 truncate font-mono text-[11px] text-oh-muted" data-testid="pricing-card-vendor-label">
+                <VendorIcon v-if="vm.vendor" :vendor="vm.vendor" size="xs" />
+                <span class="truncate">{{ vm.vendorLabel }} · {{ vm.contextDisplay }}</span>
               </p>
             </div>
             <div class="flex flex-wrap items-center gap-1.5">
