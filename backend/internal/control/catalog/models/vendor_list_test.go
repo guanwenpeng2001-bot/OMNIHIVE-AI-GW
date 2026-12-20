@@ -39,3 +39,17 @@ func TestVendorListFiltersAndPreservesLiveRepresentative(t *testing.T) {
 	require.False(t, other.matches(relay))
 	require.Equal(t, []catalog.Detail{relay, distinct}, collapseVendorModels([]catalog.Detail{primary, relay, distinct}))
 }
+
+func TestVendorListReasoningLevelsAndMediaFilters(t *testing.T) {
+	item := func(name string) catalog.Detail {
+		return catalog.Detail{Model: catalog.Summary{Model: name, Vendor: "anthropic", AvailabilityState: "live", CapabilityTags: []string{"image_input"}}}
+	}
+	base := item("claude-opus-5-5")
+	other := item("claude-opus-5-5-preview")
+	require.Equal(t, []catalog.Detail{base, other}, collapseVendorModels([]catalog.Detail{item("claude-opus-5-5-high"), base, item("claude-opus-5-5-low"), other}))
+	for _, key := range []string{"image_input", "image_generation"} {
+		f, _, err := filters(url.Values{"modality": {key}}, catalog.Perspective{})
+		require.NoError(t, err)
+		require.Equal(t, key == "image_input", f.matches(base))
+	}
+}

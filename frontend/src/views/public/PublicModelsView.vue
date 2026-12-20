@@ -20,7 +20,7 @@ import {
   formatCompareBarCta,
   getCatalogCopy
 } from '@/features/catalog/copy'
-import type { CatalogModelVM } from '@/features/catalog/viewModel'
+import type { AvailabilityBadgeVM, CatalogModelVM } from '@/features/catalog/viewModel'
 import {
   formatProtocolLabel,
   modalityLabel,
@@ -80,7 +80,7 @@ const {
 } = useCatalogBrowser({
   isZh,
   defaultSort: 'availability',
-  defaultAvailability: 'live',
+  defaultAvailability: 'all',
   pageLimit: 100
 })
 
@@ -127,6 +127,21 @@ const hasNonAvailabilityFilter = computed(
 const isUnfilteredEmpty = computed(
   () => availabilityState.value === 'all' && !hasNonAvailabilityFilter.value
 )
+
+function plazaAvailabilityBadge(vm: CatalogModelVM): AvailabilityBadgeVM | null {
+  const badge = vm.availability.badge
+  if (vm.raw.availability_state === 'catalog_only' || badge?.state === 'catalog_only') {
+    return { state: 'catalog_only', tone: 'neutral', label: isZh.value ? '未接入' : 'Not connected' }
+  }
+  if (!badge) return null
+  if (badge.state === 'live') {
+    return {
+      ...badge,
+      label: isZh.value ? '已接入' : 'Connected'
+    }
+  }
+  return badge
+}
 
 function visibleModalities(vm: CatalogModelVM, max: number): Array<{ key: string; label: string }> {
   const result: Array<{ key: string; label: string }> = []
@@ -465,10 +480,7 @@ onBeforeUnmount(() => {
                   >
                     {{ vm.displayName }}
                   </RouterLink>
-                  <ModelStatusBadge
-                    :badge="vm.availability.badge"
-                    :hide-live="availabilityState === 'live'"
-                  />
+                  <ModelStatusBadge :badge="plazaAvailabilityBadge(vm)" />
                 </div>
                 <div class="mt-0.5 flex min-w-0 items-center gap-1.5 font-mono text-[11px] text-oh-muted">
                   <span class="min-w-0 truncate">{{ vm.model }}</span>
@@ -572,12 +584,18 @@ onBeforeUnmount(() => {
               <div class="min-w-0">
                 <div class="flex items-start justify-between gap-2">
                   <div class="min-w-0">
-                    <RouterLink
-                      :to="`/model-plaza/${encodeURIComponent(vm.id)}`"
-                      class="oh-focus-ring block truncate font-medium text-oh-primary hover:text-oh-accent-text"
-                    >
-                      {{ vm.displayName }}
-                    </RouterLink>
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <RouterLink
+                        :to="`/model-plaza/${encodeURIComponent(vm.id)}`"
+                        class="oh-focus-ring min-w-0 truncate font-medium text-oh-primary hover:text-oh-accent-text"
+                      >
+                        {{ vm.displayName }}
+                      </RouterLink>
+                      <ModelStatusBadge
+                        :badge="plazaAvailabilityBadge(vm)"
+                        test-id-prefix="card-availability-badge"
+                      />
+                    </div>
                     <div class="mt-0.5 flex min-w-0 items-center gap-1.5 font-mono text-[11px] text-oh-muted">
                       <span class="min-w-0 truncate">{{ vm.model }}</span>
                       <CopyButton
@@ -609,12 +627,7 @@ onBeforeUnmount(() => {
                     {{ favoriteSet.has(vm.id) ? '★' : '☆' }}
                   </button>
                 </div>
-                <div class="mt-2 flex flex-wrap gap-1.5">
-                  <ModelStatusBadge
-                    :badge="vm.availability.badge"
-                    :hide-live="availabilityState === 'live'"
-                    test-id-prefix="card-availability-badge"
-                  />
+                <div v-if="visibleModalities(vm, 3).length" class="mt-2 flex flex-wrap gap-1.5">
                   <Badge
                     v-for="mod in visibleModalities(vm, 3)"
                     :key="mod.key"

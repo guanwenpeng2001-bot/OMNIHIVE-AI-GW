@@ -36,6 +36,8 @@ type VendorCatalogSyncOptions struct {
 }
 
 type VendorCatalogSyncResult struct {
+	FreeSelectionsUpdated int `json:"free_selections_updated"`
+	committedGeneration   *int64
 	DryRun                bool                         `json:"dry_run"`
 	Skipped               bool                         `json:"skipped"`
 	SkipReason            string                       `json:"skip_reason,omitempty"`
@@ -339,6 +341,9 @@ func (s *VendorCatalogSyncService) sync(ctx context.Context, opts VendorCatalogS
 	accounts = slices.DeleteFunc(accounts, func(account Account) bool {
 		return len(account.GroupIDs) > 0 && !slices.ContainsFunc(account.GroupIDs, func(id int64) bool { return eligibleGroups[id] })
 	})
+	if err := s.syncFreeSelections(ctx, accounts, res); err != nil {
+		return nil, fmt.Errorf("reconcile verified free selections: %w", err)
+	}
 	plan := BuildVendorCatalogSyncPlan(vendorCatalogPlanInput{
 		Spec: spec, Registry: registry, Labs: labs, V2Registry: v2Registry, AggregateGroupName: aggName, Accounts: accounts,
 		ExistingGroups: existingGroups, ExistingRoutes: existingRoutes, AggregateChannel: aggChannel,
@@ -397,6 +402,11 @@ func (s *VendorCatalogSyncService) sync(ctx context.Context, opts VendorCatalogS
 		if _, err := s.adminSvc.UpdateAccount(ctx, change.AccountID, &UpdateAccountInput{GroupIDs: &change.DesiredIDs, SkipMixedChannelCheck: true}); err != nil {
 			return nil, fmt.Errorf("bind vendor groups for account %d: %w", change.AccountID, err)
 		}
+	}
+	// Include this transaction's own generation increments without absorbing
+	// an account refresh committed concurrently after the planning snapshot.
+	if generation, tracked, readErr := modelCatalogGeneration(ctx, s.accountRepo, "catalog"); tracked && readErr == nil {
+		res.committedGeneration = &generation
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit vendor catalog: %w", err)
@@ -612,6 +622,9 @@ func (s *VendorCatalogSyncService) MaybeRunScheduled(ctx context.Context, now ti
 	s.mu.Lock()
 	if due {
 		s.nextRunAt = now.Add(interval)
+	}
+	if res.committedGeneration != nil {
+		generation = *res.committedGeneration
 	}
 	s.lastGeneration = generation
 	s.retryingAt = time.Time{}

@@ -630,6 +630,7 @@ export function accountModelAllowlist(
   const value = account?.extra?.upstream_model_allowlist
   if (!value || typeof value !== 'object') return undefined
   const filter = value as {
+    follow_free_catalog?: boolean
     enabled?: boolean
     models?: unknown
     reason?: unknown
@@ -639,6 +640,7 @@ export function accountModelAllowlist(
   }
   return {
     enabled: filter.enabled === true,
+    ...(filter.follow_free_catalog === true ? { follow_free_catalog: true } : {}),
     models: Array.isArray(filter.models) ? filter.models.filter((id): id is string => typeof id === 'string') : [],
     ...(typeof filter.reason === 'string' ? { reason: filter.reason } : {}),
     ...(typeof filter.confirmed_by === 'number' ? { confirmed_by: filter.confirmed_by } : {}),

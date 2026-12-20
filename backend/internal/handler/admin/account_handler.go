@@ -3862,6 +3862,7 @@ func (h *AccountHandler) UpdateModelAllowlist(c *gin.Context) {
 	}
 	var request struct {
 		Mode                  *service.ModelSelectionMode `json:"mode"`
+		FollowFreeCatalog     bool                        `json:"follow_free_catalog"`
 		Enabled               *bool                       `json:"enabled"`
 		Models                []string                    `json:"models"`
 		ConfirmDenyAll        bool                        `json:"confirm_deny_all"`
@@ -3900,7 +3901,7 @@ func (h *AccountHandler) UpdateModelAllowlist(c *gin.Context) {
 		return
 	}
 	result, err := h.accountTestService.SaveModelSelection(c.Request.Context(), id, service.ModelSelectionCommand{
-		Mode: mode, Models: request.Models, ModelMapping: request.ModelMapping, Reason: request.Reason,
+		Mode: mode, Models: request.Models, ModelMapping: request.ModelMapping, Reason: request.Reason, FollowFreeCatalog: request.FollowFreeCatalog,
 		ExpectedRulesRevision: &expectedRevision, ActorID: subject.UserID, Source: service.ModelSelectionAdmin,
 	})
 	if err != nil {

@@ -1371,6 +1371,7 @@ export default {
         }
 },
       modelSync: {
+        followFreeCatalog: "Only use verified free models and update the selection automatically",
         configuredSelection: '{direct} direct IDs, {mappings} mapping rules ({wildcards} wildcard rules)',
         scopeModeLabel: 'Model Scope Mode',
         modeInherit: 'Allow All (Default)',

@@ -337,6 +337,11 @@ func (f filter) modality(m catalog.Summary) bool {
 	if len(wanted) == 0 {
 		return true
 	}
+	for _, tag := range m.CapabilityTags {
+		if slices.Contains(wanted, tag) {
+			return true
+		}
+	}
 	for _, raw := range m.Modalities {
 		token := strings.ToLower(strings.TrimSpace(raw))
 		if slices.Contains(wanted, token) || (token == "speech" && slices.Contains(wanted, "audio")) ||

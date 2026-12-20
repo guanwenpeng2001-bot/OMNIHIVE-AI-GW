@@ -4,6 +4,17 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.19 - 2026-12-20
+
+### Added
+
+- Show all listed models by default, connection badges, first-party publishers and separate generation, understanding, speech synthesis and recognition filters.
+- Allow selected free accounts to follow verified free models as their catalogs refresh. Reconcile selections and vendor routes together, retaining fixed selections on other accounts.
+
+### Fixed
+
+- Include additional first-party publishers from public model listings without granting access to unselected models. Keep reasoning levels accessible while grouping them in the public browser.
+
 ## 0.3.18 - 2026-12-20
 
 ### Fixed

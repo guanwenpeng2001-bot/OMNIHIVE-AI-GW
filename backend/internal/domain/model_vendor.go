@@ -171,6 +171,8 @@ func publicVendorFromPublisher(publisher string) (string, bool) {
 		return "reka", true
 	case "thinkingmachines":
 		return "thinking-machines", true
+	case "baseten", "canopylabs", "celeris", "cloudflare", "cognitivecomputations", "gryphe", "hexgrad", "intfloat", "jaredpalmer", "krea", "langchain", "levanto", "mongodb", "moondream", "nace-ai", "ornith", "parallel", "recursive", "respan", "sao10k", "sentence-transformers", "sesame", "sourceful", "speechify", "subquadratic", "tbc", "thedrummer", "thenlper", "tngtech", "togethercomputer", "typesafe":
+		return strings.ToLower(strings.TrimSpace(publisher)), true
 	case "aion-labs", "assemblyai", "baai", "black-forest-labs", "deepgram", "elevenlabs", "elorian", "fireworks", "fish-audio", "heygen", "inference-net", "juice", "klingai", "kt", "microsoft", "morph", "motif-technologies", "nex-agi", "particle-ai", "perceptron", "prime-intellect", "prism-ml", "radixark", "recraft", "reflection", "relace", "ricursiveai", "runway", "scaledown", "writer":
 		return strings.ToLower(strings.TrimSpace(publisher)), true
 	default:
@@ -204,6 +206,12 @@ func publicVendorFromModelID(id string) (string, bool) {
 
 func publicVendorFromPrefix(name string) (string, bool) {
 	switch {
+	case hasVendorPrefix(name, "flint-v", "flint-40b"):
+		return "recursive", true
+	case hasVendorPrefix(name, "subq-savant-"):
+		return "subquadratic", true
+	case hasVendorPrefix(name, "ornith-"):
+		return "ornith", true
 	case hasVendorPrefix(name, "deepseek-"):
 		return "deepseek", true
 	case hasVendorPrefix(name, "nemotron-", "nvidia-nemotron-", "magpie-tts-") || strings.Contains(name, "-nemotron-"):

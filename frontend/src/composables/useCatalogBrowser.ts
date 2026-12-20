@@ -6,7 +6,7 @@ import {
   listPublicModels
 } from '@/api/catalog'
 import type { CatalogModelSummary } from '@/features/catalog/contract'
-import type { ModalityFilterKey } from '@/features/catalog/statusPresentation'
+import { MODALITY_FILTER_PILLS, type ModalityFilterKey } from '@/features/catalog/statusPresentation'
 import { normalizeVendorSlug, resolveCatalogModelVendor } from '@/features/catalog/vendors'
 import { toCatalogModelVM, type CatalogModelVM } from '@/features/catalog/viewModel'
 
@@ -27,16 +27,7 @@ const FAVORITES_STORAGE_KEY = 'omnihive:public:favorite-models'
 const COMPARE_STORAGE_KEY = 'omnihive:public:compare-models'
 const MAX_SNAPSHOT_RESET_ATTEMPTS = 3
 
-const VALID_MODALITY_PILLS = new Set<ModalityFilterKey>([
-  'all',
-  'text',
-  'image',
-  'video',
-  'audio',
-  'embedding',
-  'realtime',
-  'pdf'
-])
+const VALID_MODALITY_PILLS = new Set(MODALITY_FILTER_PILLS.map((pill) => pill.key))
 
 function parseQueryString(val: unknown): string {
   if (Array.isArray(val)) return String(val[0] ?? '').trim()
@@ -90,7 +81,7 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
   const route = useRoute()
   const router = useRouter()
   const defaultSort = options.defaultSort ?? 'availability'
-  const defaultAvailability = options.defaultAvailability ?? 'live'
+  const defaultAvailability = options.defaultAvailability ?? 'all'
   const pageLimit = options.pageLimit ?? 100
   const syncQuery = options.syncQuery ?? true
 
@@ -234,7 +225,7 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
   const favoriteSet = computed(() => new Set(favoriteIds.value))
   const compareSet = computed(() => new Set(compareIds.value))
 
-  const includeComingSoon = computed(() => availabilityState.value !== 'live')
+  const onlyConnected = computed(() => availabilityState.value === 'live')
   const freeOnly = computed(() => billingFilter.value === 'free')
   const zeroRetentionOnly = computed(() => selectedRetentions.value.includes('zero'))
 
@@ -485,8 +476,8 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
     void load(true)
   }
 
-  function setIncludeComingSoon(enabled: boolean): void {
-    selectAvailabilityState(enabled ? 'all' : 'live')
+  function setOnlyConnected(enabled: boolean): void {
+    selectAvailabilityState(enabled ? 'live' : 'all')
   }
 
   function selectBillingFilter(next: BrowserBillingFilter): void {
@@ -596,7 +587,7 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
     originFilter,
     activeModalityPill,
     viewMode,
-    includeComingSoon,
+    onlyConnected,
     freeOnly,
     zeroRetentionOnly,
     selectedActions,
@@ -620,7 +611,7 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
     retryPagination,
     toggleFilterByKey,
     selectAvailabilityState,
-    setIncludeComingSoon,
+    setOnlyConnected,
     selectBillingFilter,
     setFreeOnly,
     setZeroRetentionOnly,

@@ -282,6 +282,7 @@ func projectModel(p Perspective, m Candidate, entries []RegistryModel, w Window,
 	d.Model.Protocols = stringsSorted(d.Model.Protocols)
 	d.Model.Actions = stringsSorted(d.Model.Actions)
 	d.Model.Modalities = stringsSorted(d.Model.Modalities)
+	d.Model.CapabilityTags = catalogCapabilityTags(common, m.DescriptiveTask, d.Model.Actions)
 	d.Model.Regions = stringsSorted(d.Model.Regions)
 	slices.Sort(d.EligibleGroups)
 	for _, fact := range d.Facts {

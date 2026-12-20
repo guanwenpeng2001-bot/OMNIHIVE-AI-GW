@@ -125,7 +125,7 @@ func managedVendorRoute(notes string) bool {
 
 func vendorCatalogTask(kind string) string {
 	switch kind {
-	case "image", "video", "speech", "transcription", "embedding":
+	case "image", "video", "speech", "transcription", "embedding", "rerank", "decision":
 		return kind
 	default:
 		return ""
@@ -324,9 +324,11 @@ func mediaTargets(accounts []Account, equivalences map[string]string) map[string
 					tasks = []string{"transcription"}
 				case "embeddings":
 					tasks = []string{"embedding"}
+				case "rerank":
+					tasks = []string{"rerank"}
 				}
 				for _, task := range tasks {
-					action := map[string]string{"image": "image.generate", "video": "video.generate", "speech": "audio.tts", "transcription": "audio.stt", "embedding": "embeddings"}[task]
+					action := map[string]string{"image": "image.generate", "video": "video.generate", "speech": "audio.tts", "transcription": "audio.stt", "embedding": "embeddings", "rerank": "rerank"}[task]
 					if !platformActionAdapterBound(account, action) {
 						continue
 					}
@@ -369,8 +371,8 @@ func verifiedLaneBase(account *Account, model string, eligible bool) string {
 	switch {
 	case account.IsOpenRouterFreeModel(model) && verifiedOpenRouterFreeTariff(account, model):
 		return strings.TrimSuffix(model, ":free")
-	case account.IsKiloFree() && strings.HasSuffix(model, ":free") && verifiedKiloFreeTariff(account, model):
-		return strings.TrimSuffix(model, ":free")
+	case account.IsKiloFree() && verifiedKiloFreeTariff(account, model):
+		return strings.TrimSuffix(strings.TrimSuffix(model, ":free"), "-free")
 	case account.IsOpenCodeZenFree() && strings.HasSuffix(model, "-free") && zenFreeModelAllowed(account, model):
 		return strings.TrimSuffix(model, "-free")
 	}
@@ -794,6 +796,7 @@ func BuildVendorCatalogSyncPlan(in vendorCatalogPlanInput) VendorCatalogSyncPlan
 
 	relayIdx := buildServedRelayIndex(in.Accounts, in.Spec.RelayEquivalences)
 	mediaIdx := mediaTargets(in.Accounts, in.Spec.RelayEquivalences)
+	publishers := publisherInventory(in.Accounts, in.Spec)
 
 	// Build each vendor group plan.
 	vendorPlans := make([]VendorGroupPlan, 0, len(in.Spec.Vendors))
@@ -809,6 +812,7 @@ func BuildVendorCatalogSyncPlan(in vendorCatalogPlanInput) VendorCatalogSyncPlan
 		}
 
 		officialModels := collectVendorOfficialModels(vendor, in.Registry, in.Labs, in.V2Registry, in.Spec.RelayEquivalences)
+		officialModels = appendPublisherInventory(officialModels, publishers[slug])
 		officialModels = supplementAccountModels(slug, officialModels, relayIdx)
 		if len(officialModels) == 0 {
 			continue

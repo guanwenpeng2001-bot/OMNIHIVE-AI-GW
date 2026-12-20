@@ -4671,6 +4671,8 @@ export interface components {
             provider: string;
             /** @description First-party model vendor slug used for display and browsing. */
             vendor: string;
+            /** @description Descriptive model tasks for browsing. These do not grant API access. */
+            capability_tags?: string[];
             catalog_version: string;
             modalities: string[];
             protocols: string[];

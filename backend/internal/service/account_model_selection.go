@@ -42,6 +42,7 @@ var (
 // ModelSelectionCommand is populated by a trusted adapter. An empty Mode is a
 // mapping-only edit. A nil ModelMapping preserves the map; an empty map clears it.
 type ModelSelectionCommand struct {
+	FollowFreeCatalog        bool
 	Mode                     ModelSelectionMode
 	Models                   []string
 	ModelMapping             map[string]string
@@ -164,6 +165,17 @@ func ResolveLockedModelSelection(account *Account, cmd ModelSelectionCommand) (M
 		return ModelSelectionResult{}, ErrModelSelectionConflict
 	}
 	view := AccountModelSelectionView(account)
+	if cmd.FollowFreeCatalog {
+		if cmd.Mode != ModelSelectionRestricted || len(cmd.ModelMapping) != 0 || account.IsShadow() {
+			return ModelSelectionResult{}, ErrModelSelectionInvalid
+		}
+		models := verifiedFreeCatalogModels(account)
+		if len(models) == 0 {
+			return ModelSelectionResult{}, ErrModelSelectionInvalid
+		}
+		cmd.Models = models
+		cmd.ModelMapping = map[string]string{}
+	}
 	result, err := NormalizeModelSelection(view.Scope, view.ModelMapping, cmd)
 	if err != nil {
 		return ModelSelectionResult{}, err
@@ -264,7 +276,8 @@ func NormalizeModelSelection(currentScope AccountModelAllowlist, currentMapping 
 	result.MappingChanged = !maps.Equal(currentMapping, result.ModelMapping)
 	enabled := mode != ModelSelectionInherit
 	result.Mode, result.Models = mode, models
-	result.Changed = result.MappingChanged || currentScope.Enabled != enabled || !slices.Equal(currentScope.Models, models) || (reason != "" && currentScope.Reason != reason)
+	result.Scope.FollowFreeCatalog = cmd.FollowFreeCatalog
+	result.Changed = currentScope.FollowFreeCatalog != cmd.FollowFreeCatalog || result.MappingChanged || currentScope.Enabled != enabled || !slices.Equal(currentScope.Models, models) || (reason != "" && currentScope.Reason != reason)
 	if result.Changed {
 		result.Scope.Enabled, result.Scope.Models = enabled, models
 		if reason != "" {

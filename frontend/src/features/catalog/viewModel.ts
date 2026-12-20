@@ -571,6 +571,7 @@ export function toCatalogModelVM(
     modalities: resolvedModalities,
     displayModalities: extractDisplayModalities({
       modalities: resolvedModalities,
+      capability_tags: summary.capability_tags,
       actions: summary.actions
     }),
     protocols: summary.protocols ?? [],

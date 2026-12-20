@@ -10182,6 +10182,11 @@ components:
         vendor:
           type: string
           description: First-party model vendor slug used for display and browsing.
+        capability_tags:
+          type: array
+          description: Descriptive model tasks for browsing. These do not grant API access.
+          items:
+            type: string
         catalog_version:
           type: string
         modalities:

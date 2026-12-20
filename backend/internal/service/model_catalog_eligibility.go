@@ -100,12 +100,13 @@ type AccountModelCatalogSnapshot struct {
 }
 
 type AccountModelAllowlist struct {
-	Enabled          bool     `json:"enabled"`
-	Models           []string `json:"models"`
-	IdentityRevision int64    `json:"identity_revision"`
-	ConfirmedAt      string   `json:"confirmed_at"`
-	ConfirmedBy      int64    `json:"confirmed_by"`
-	Reason           string   `json:"reason"`
+	FollowFreeCatalog bool     `json:"follow_free_catalog,omitempty"`
+	Enabled           bool     `json:"enabled"`
+	Models            []string `json:"models"`
+	IdentityRevision  int64    `json:"identity_revision"`
+	ConfirmedAt       string   `json:"confirmed_at"`
+	ConfirmedBy       int64    `json:"confirmed_by"`
+	Reason            string   `json:"reason"`
 }
 
 type AccountModelCatalogDiff struct {
@@ -497,6 +498,9 @@ func ResolveAccountModelBinding(ctx context.Context, account *Account, publicMod
 		return binding
 	}
 	binding.UpstreamModel = strings.TrimSpace(model)
+	if scope := account.restrictedPublicModels(); scope != nil && scope.followFreeCatalog && !verifiedFreeCatalogModel(account, binding.UpstreamModel) {
+		return binding
+	}
 	snapshot := account.EffectiveUpstreamModelCatalogForCredentialAccount(options.CredentialAccount)
 	if snapshot == nil {
 		return binding

@@ -123,3 +123,14 @@ func TestCatalogOpenAPIContractAlignment(t *testing.T) {
 		require.Contains(t, spec.Components.Schemas["CatalogReferencePrice"].Properties, key, "CatalogReferencePrice missing runtime key %q", key)
 	}
 }
+
+func TestDirectionalCatalogTasksDoNotGrantActions(t *testing.T) {
+	facts := Facts{InputModalities: []string{"image", "video", "audio"}, OutputModalities: []string{"text"}}
+	require.ElementsMatch(t, []string{"image_input", "video_input"}, catalogCapabilityTags(facts, "chat", nil))
+	for task, tag := range map[string]string{"image": "image_generation", "video": "video_generation", "speech": "speech_synthesis", "transcription": "speech_recognition"} {
+		d := projectModel(Perspective{}, Candidate{Provider: "openrouter", Model: "example-" + task, DescriptiveTask: task, Offers: []Offer{{CatalogOnly: true}}}, nil, Window{}, Metrics{})
+		require.Equal(t, []string{tag}, d.Model.CapabilityTags)
+		require.Empty(t, d.Model.Actions)
+		require.Equal(t, "catalog_only", d.Model.AvailabilityState)
+	}
+}

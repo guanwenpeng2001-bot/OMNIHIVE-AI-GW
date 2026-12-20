@@ -128,6 +128,7 @@ const detailModalities = computed(() => {
   const factMods = primaryFact.value?.modalities?.length ? primaryFact.value.modalities : null
   return extractDisplayModalities({
     modalities: consensusMods ?? factMods ?? model.value?.modalities ?? [],
+    capability_tags: model.value?.capability_tags,
     actions: model.value?.actions ?? []
   })
 })

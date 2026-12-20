@@ -498,38 +498,33 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     wrappers.push(wrapper)
     await flushPromises()
 
-    expect(apiGetMock).toHaveBeenCalledWith(
-      '/api/v2/public/models',
-      expect.objectContaining({
-        params: expect.objectContaining({ availability_state: 'live', sort: 'availability', limit: 100 })
-      })
-    )
-    // Default filter is availability_state=live (no catalog_only flood on first load; redundant Available badge omitted on live-only table)
+    const initialParams = apiGetMock.mock.calls[0]?.[1]?.params
+    expect(initialParams?.availability_state).toBeUndefined()
+    expect(initialParams).toEqual(expect.objectContaining({ sort: 'availability', limit: 100 }))
+    // Default lists all models (Connected + Not connected) with only-connected toggle off by default
+    const onlyConnectedToggle = wrapper.get('[data-testid="filter-only-connected"]')
+    expect(onlyConnectedToggle.text()).toContain('Connected only')
+    expect(onlyConnectedToggle.attributes('aria-pressed')).toBe('false')
     expect(wrapper.text()).toContain('GPT-4o')
-    expect(wrapper.text()).not.toContain('GPT Image 1')
-    expect(wrapper.text()).not.toContain('On demand')
-    // When next_cursor is present, pill numeric counts must NOT show misleading unloaded counts
-    expect(wrapper.get('[data-testid="modality-pill-audio"]').text()).toBe('Audio')
-
-    // Toggling Include unavailable models in More filters reveals Not available models while suppressing third-party reference prices
-    await wrapper.get('[data-testid="filter-more-toggle"]').trigger('click')
-    await flushPromises()
-    await wrapper.get('[data-testid="filter-include-coming-soon"]').trigger('click')
-    await flushPromises()
-    expect(wrapper.text()).toContain('Available')
-    expect(wrapper.text()).toContain('Not available')
+    expect(wrapper.text()).toContain('GPT Image 1')
+    expect(wrapper.get('[data-testid="availability-badge-live"]').text()).toContain('Connected')
+    expect(wrapper.get('[data-testid="availability-badge-catalog_only"]').text()).toContain('Not connected')
     expect(wrapper.text()).not.toContain('Catalog Only')
     for (const forbidden of ['Ref $5.00', 'Community Catalog', 'Non-settlement', 'pi-ai', 'On demand', 'Undeclared', 'Unobserved']) {
       expect(wrapper.text()).not.toContain(forbidden)
     }
+    // When next_cursor is present, pill numeric counts must NOT show misleading unloaded counts
+    expect(wrapper.get('[data-testid="modality-pill-audio"]').text()).toBe('Audio')
     expect(wrapper.find('[data-testid="modality-badge-image"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="modality-badge-video"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="modality-badge-embedding"]').exists()).toBe(true)
     expect(modalityLabel('3d')).toBe('3D')
 
-    // Toggle back to live-only
-    await wrapper.get('[data-testid="filter-include-coming-soon"]').trigger('click')
+    // Toggling Connected only filters to live models while keeping Connected badge visible in table & cards
+    await onlyConnectedToggle.trigger('click')
     await flushPromises()
+    expect(onlyConnectedToggle.attributes('aria-pressed')).toBe('true')
+    expect(router.currentRoute.value.query.availability_state).toBe('live')
     expect(apiGetMock).toHaveBeenLastCalledWith(
       '/api/v2/public/models',
       expect.objectContaining({
@@ -538,9 +533,26 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     )
     expect(wrapper.text()).toContain('GPT-4o')
     expect(wrapper.text()).not.toContain('GPT Image 1')
+    expect(wrapper.get('[data-testid="availability-badge-live"]').text()).toContain('Connected')
 
-    // Toggle Include unavailable models back on to test capability filters across all models
-    await wrapper.get('[data-testid="filter-include-coming-soon"]').trigger('click')
+    // Switch to Cards view: Connected badge stays visible next to model name even when filtered
+    const cardsRadio = wrapper.findAll('button[role="radio"]').find((btn) => btn.text().trim() === 'Cards')
+    expect(cardsRadio).toBeTruthy()
+    await cardsRadio!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="card-availability-badge-live"]').text()).toContain('Connected')
+
+    // Toggle Connected only back off to show all models in cards (both Connected & Not connected)
+    await onlyConnectedToggle.trigger('click')
+    await flushPromises()
+    expect(onlyConnectedToggle.attributes('aria-pressed')).toBe('false')
+    expect(router.currentRoute.value.query.availability_state).toBeUndefined()
+    expect(wrapper.get('[data-testid="card-availability-badge-live"]').text()).toContain('Connected')
+    expect(wrapper.get('[data-testid="card-availability-badge-catalog_only"]').text()).toContain('Not connected')
+
+    const tableRadio = wrapper.findAll('button[role="radio"]').find((btn) => btn.text().trim() === 'Table')
+    expect(tableRadio).toBeTruthy()
+    await tableRadio!.trigger('click')
     await flushPromises()
 
     await wrapper.get('[data-testid="modality-pill-image"]').trigger('click')
@@ -552,6 +564,7 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
       })
     )
     expect(wrapper.text()).toContain('GPT Image 1')
+    expect(wrapper.get('[data-testid="availability-badge-catalog_only"]').text()).toContain('Not connected')
     expect(wrapper.text()).not.toContain('Veo 2.0')
     expect(wrapper.text()).not.toContain('GPT-4o')
 
@@ -615,7 +628,7 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     expect(detailWrapper.get('[data-testid="detail-quickstart-toggle"]').attributes('aria-expanded')).toBe('false')
   })
 
-  it('renders availability badges and include-coming-soon toggle in PublicPricingView without reference_price leaks', async () => {
+  it('renders availability badges and only-connected toggle in PublicPricingView without reference_price leaks', async () => {
     const pricingItems = [
       {
         ...sampleCatalogItems[0],
@@ -667,13 +680,15 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     wrappers.push(wrapper)
     await flushPromises()
 
+    const onlyConnectedToggle = wrapper.get('[data-testid="filter-only-connected"]')
+    expect(onlyConnectedToggle.attributes('aria-pressed')).toBe('true')
     expect(wrapper.get('[data-testid="pricing-availability-badge-live"]').text()).toContain('Available')
     expect(wrapper.text()).not.toContain('GPT Image 1')
 
-    await wrapper.get('[data-testid="filter-more-toggle"]').trigger('click')
+    await onlyConnectedToggle.trigger('click')
     await flushPromises()
-    await wrapper.get('[data-testid="filter-include-coming-soon"]').trigger('click')
-    await flushPromises()
+    expect(onlyConnectedToggle.attributes('aria-pressed')).toBe('false')
+    expect(router.currentRoute.value.query.availability_state).toBe('all')
     expect(wrapper.get('[data-testid="pricing-availability-badge-catalog_only"]').text()).toContain(
       'Not available'
     )
@@ -683,8 +698,10 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
       expect(wrapper.text()).not.toContain(forbidden)
     }
 
-    await wrapper.get('[data-testid="filter-include-coming-soon"]').trigger('click')
+    await onlyConnectedToggle.trigger('click')
     await flushPromises()
+    expect(onlyConnectedToggle.attributes('aria-pressed')).toBe('true')
+    expect(router.currentRoute.value.query.availability_state).toBeUndefined()
     expect(apiGetMock).toHaveBeenLastCalledWith(
       '/api/v2/public/models',
       expect.objectContaining({
@@ -747,23 +764,25 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     wrappers.push(wrapper)
     await flushPromises()
 
-    // 3-action empty state when live returns 0 models
+    // Public plaza defaults to all models and MUST NOT show "需项目授权" or "需开通权限" badge
+    expect(wrapper.text()).not.toContain('需项目授权')
+    expect(wrapper.text()).not.toContain('需开通权限')
+    expect(wrapper.find('[data-testid="availability-badge-requires_scope"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="availability-badge-live"]').text()).toContain('已接入')
+    expect(wrapper.text()).toContain('按方案计价')
+    expect(wrapper.text()).not.toContain('按分组定价')
+    expect(wrapper.text()).toContain('价格加载失败')
+
+    // Toggling Connected only when live returns 0 models renders the 3-action empty state
+    await wrapper.get('[data-testid="filter-only-connected"]').trigger('click')
+    await flushPromises()
     expect(wrapper.text()).toContain('没有符合条件的可用模型')
     expect(wrapper.find('[data-testid="empty-state-view-catalog-only"]').exists()).toBe(true)
     expect(wrapper.find('a[href="/docs#support"]').exists()).toBe(true)
 
-    await wrapper.get('[data-testid="filter-more-toggle"]').trigger('click')
+    await wrapper.get('[data-testid="empty-state-view-catalog-only"]').trigger('click')
     await flushPromises()
-    await wrapper.get('[data-testid="filter-include-coming-soon"]').trigger('click')
-    await flushPromises()
-
-    // Public plaza MUST NOT show "需项目授权" or "需开通权限" badge
-    expect(wrapper.text()).not.toContain('需项目授权')
-    expect(wrapper.text()).not.toContain('需开通权限')
-    expect(wrapper.find('[data-testid="availability-badge-requires_scope"]').exists()).toBe(false)
-    expect(wrapper.text()).toContain('按方案计价')
-    expect(wrapper.text()).not.toContain('按分组定价')
-    expect(wrapper.text()).toContain('价格加载失败')
+    expect(wrapper.text()).toContain('Claude 4 Opus')
 
     // PublicCompareView also distinguishes error vs varies vs unpriced without collapsing error to unpriced
     apiGetMock.mockReset()
@@ -823,7 +842,7 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     expect(quoteRow.find('[data-testid="compare-quote-retry"]').exists()).toBe(true)
   })
 
-  it('renders anonymous published requires_scope offers as normal 可用 on public plaza without any 需项目授权/需开通权限 badge', async () => {
+  it('renders anonymous published requires_scope offers as 已接入 alongside 未接入 on public plaza without any 需项目授权/需开通权限 badge', async () => {
     const items = [
       {
         id: 'm_be3_pub_1',
@@ -883,24 +902,38 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     wrappers.push(wrapper)
     await flushPromises()
 
+    // Default lists all models with 已接入 & 未接入 badges visible in table
     expect(wrapper.text()).toContain('Claude Sonnet 4.5')
-    expect(wrapper.text()).not.toContain('Llama 4 Scout')
-    // Repetitive live badge is hidden when filtering live-only
-    expect(wrapper.find('[data-testid="availability-badge-live"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Llama 4 Scout')
+    expect(wrapper.get('[data-testid="availability-badge-live"]').text()).toContain('已接入')
+    expect(wrapper.get('[data-testid="availability-badge-catalog_only"]').text()).toContain('未接入')
     expect(wrapper.find('[data-testid="availability-badge-requires_scope"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('需项目授权')
     expect(wrapper.text()).not.toContain('需开通权限')
 
-    // Including not available models displays the canonical 可用 & 未开放 badges
-    await wrapper.get('[data-testid="filter-more-toggle"]').trigger('click')
+    // Filtering to 仅看已接入 keeps 已接入 badge visible in both table and cards
+    const onlyConnectedToggle = wrapper.get('[data-testid="filter-only-connected"]')
+    expect(onlyConnectedToggle.text()).toContain('仅看已接入')
+    expect(onlyConnectedToggle.attributes('aria-pressed')).toBe('false')
+    await onlyConnectedToggle.trigger('click')
     await flushPromises()
-    await wrapper.get('[data-testid="filter-include-coming-soon"]').trigger('click')
-    await flushPromises()
-    expect(wrapper.get('[data-testid="availability-badge-live"]').text()).toContain('可用')
-    expect(wrapper.get('[data-testid="availability-badge-catalog_only"]').text()).toContain('未开放')
+    expect(onlyConnectedToggle.attributes('aria-pressed')).toBe('true')
+    expect(wrapper.text()).toContain('Claude Sonnet 4.5')
+    expect(wrapper.text()).not.toContain('Llama 4 Scout')
+    expect(wrapper.get('[data-testid="availability-badge-live"]').text()).toContain('已接入')
     expect(wrapper.find('[data-testid="availability-badge-requires_scope"]').exists()).toBe(false)
-    expect(wrapper.text()).not.toContain('需项目授权')
-    expect(wrapper.text()).not.toContain('需开通权限')
+
+    const cardsRadio = wrapper.findAll('button[role="radio"]').find((btn) => btn.text().trim() === '卡片')
+    expect(cardsRadio).toBeTruthy()
+    await cardsRadio!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="card-availability-badge-live"]').text()).toContain('已接入')
+
+    // Turning off 仅看已接入 shows both 已接入 & 未接入 badges in card view
+    await onlyConnectedToggle.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="card-availability-badge-live"]').text()).toContain('已接入')
+    expect(wrapper.get('[data-testid="card-availability-badge-catalog_only"]').text()).toContain('未接入')
   })
 
   it('prefers live chat-capable model for hero snippet in PublicHomeView', async () => {

@@ -50,7 +50,7 @@ const props = withDefaults(
     availabilityTestIdPrefix?: string
   }>(),
   {
-    availabilityState: 'live',
+    availabilityState: 'all',
     billingFilter: 'all',
     selectedProtocols: () => [],
     selectedRegions: () => [],
@@ -101,7 +101,7 @@ const displayedVendorOptions = computed(() => {
 })
 
 const isFreeOnly = computed(() => props.billingFilter === 'free')
-const isIncludeComingSoon = computed(() => props.availabilityState !== 'live')
+const isOnlyConnected = computed(() => props.availabilityState === 'live')
 const isZeroRetention = computed(() => props.selectedRetentions.includes('zero'))
 
 const protocolChips = [
@@ -146,7 +146,6 @@ const moreFiltersCount = computed(() => {
     count += props.selectedRegions.length
     if (isZeroRetention.value) count += 1
   }
-  if (isIncludeComingSoon.value) count += 1
   return count
 })
 
@@ -210,6 +209,21 @@ defineExpose({
           @keydown.enter="emit('search')"
         />
       </div>
+
+      <button
+        type="button"
+        data-testid="filter-only-connected"
+        class="oh-focus-ring inline-flex h-9 items-center gap-1.5 rounded-oh-md border px-3 text-xs font-medium transition-colors"
+        :class="
+          isOnlyConnected
+            ? 'border-oh-accent bg-oh-accent-subtle text-oh-accent-text'
+            : 'border-oh-default bg-oh-surface text-oh-secondary hover:border-oh-strong hover:text-oh-primary'
+        "
+        :aria-pressed="isOnlyConnected"
+        @click="emit('selectAvailability', isOnlyConnected ? 'all' : 'live')"
+      >
+        <span>{{ copy.filters.onlyConnected }}</span>
+      </button>
 
       <button
         type="button"
@@ -348,8 +362,8 @@ defineExpose({
         </div>
       </div>
 
-      <div class="flex flex-wrap items-center gap-3 pt-1">
-        <div v-if="showGovernanceFilters" class="inline-flex items-center gap-1">
+      <div v-if="showGovernanceFilters" class="flex flex-wrap items-center gap-3 pt-1">
+        <div class="inline-flex items-center gap-1">
           <button
             type="button"
             data-testid="filter-retention-zero"
@@ -366,21 +380,6 @@ defineExpose({
           </button>
           <HelpTooltip :content="zeroRetentionTooltip" />
         </div>
-
-        <button
-          type="button"
-          data-testid="filter-include-coming-soon"
-          class="oh-focus-ring inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors"
-          :class="
-            isIncludeComingSoon
-              ? 'border-oh-accent bg-oh-accent-subtle text-oh-accent-text'
-              : 'border-oh-default text-oh-secondary hover:border-oh-strong hover:text-oh-primary'
-          "
-          :aria-pressed="isIncludeComingSoon"
-          @click="emit('selectAvailability', isIncludeComingSoon ? 'live' : 'all')"
-        >
-          <span>{{ copy.filters.includeComingSoon }}</span>
-        </button>
       </div>
     </div>
 

@@ -247,6 +247,7 @@ type Summary struct {
 	DisplayName       string          `json:"display_name"`
 	Provider          string          `json:"provider"`
 	Vendor            string          `json:"vendor"`
+	CapabilityTags    []string        `json:"capability_tags,omitempty"`
 	Modalities        []string        `json:"modalities"`
 	Protocols         []string        `json:"protocols"`
 	Actions           []string        `json:"actions"`
