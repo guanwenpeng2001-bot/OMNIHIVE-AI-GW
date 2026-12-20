@@ -384,7 +384,6 @@ func (s *WorkBuddyCheckinService) CheckinAccount(ctx context.Context, account *A
 				if res, refErr := s.refreshAPI.RefreshIfNeeded(ctx, account, refresher, 365*24*time.Hour); refErr == nil && res != nil && res.Account != nil {
 					account = res.Account
 					state.RuntimeIdentity = AccountRuntimeIdentityKey(account)
-					refreshedOnce = true
 					statusData, err = s.oauth.call(ctx, account, proxy, http.MethodPost, workBuddyCheckinStatusPath, map[string]any{}, headers)
 				}
 			}

@@ -244,7 +244,6 @@ func initializeApplication(buildInfo handler.BuildInfo, cfg *config.Config, supe
 	cursorSessionCache := repository.NewCursorSessionCache(redisClient)
 	usageCache := service.NewUsageCache()
 	workBuddyOAuthService := service.NewWorkBuddyOAuthService(cfg, proxyRepository)
-	workBuddyCheckinService := provideWorkBuddyCheckinService(supervisor, accountRepository, workBuddyOAuthService, oAuthRefreshAPI, leaderLockCache, db)
 	cursorSessionProvider := service.ProvideCursorSessionProvider(cursorSessionCache, oAuthRefreshAPI)
 	claudeUsageFetcher := repository.NewClaudeUsageFetcher(httpUpstream)
 	antigravityQuotaFetcher := service.NewAntigravityQuotaFetcher(proxyRepository, cfg)
@@ -346,6 +345,7 @@ func initializeApplication(buildInfo handler.BuildInfo, cfg *config.Config, supe
 	credentialSecretService := service.NewCredentialSecretService(credentialSecretRepository)
 	credentialSecretHandler := admin.NewCredentialSecretHandler(credentialSecretService)
 	upstreamBillingProbeService := provideUpstreamBillingProbeService(supervisor, accountRepository, accountTestService, settingService, leaderLockCache, db)
+	workBuddyCheckinService := provideWorkBuddyCheckinService(supervisor, accountRepository, workBuddyOAuthService, oAuthRefreshAPI, leaderLockCache, db)
 	stagedImportReceiptRepository := repository.NewStagedImportReceiptRepository()
 	stagedAccountImportService := service.NewStagedAccountImportService(stagedImportReceiptRepository, aesEncryptor)
 	vendorCatalogSyncService := service.NewVendorCatalogSyncService(cfg, adminService, accountRepository, groupRepository, compositeModelRouteRepository, channelService, channelRepository, client)
@@ -1050,7 +1050,8 @@ func provideCleanup(
 // The binary selects passive constructors and worker-owned schedules explicitly.
 var runtimeServiceProviders = wire.NewSet(service.NewStagedAccountImportService, service.NewProxyGroupAdminService, service.NewProxyGroupRuntime, service.NewModelAccessService, service.NewWorkspaceService, provideUpstreamJobService, service.ProvideCursorSessionProvider, service.ProvideCursorGatewayService, service.ProvideAuthService, service.NewPasskeyService, service.NewUserService, service.ProvideAPIKeyService, service.ProvideAPIKeyAuthCacheInvalidator, provideAuthCacheInvalidationWorker, service.NewGroupService, service.NewCompositeRouteResolver, service.NewAccountService, service.NewCredentialSecretService, service.NewProxyService, service.NewRedeemService, service.NewPromoService, service.NewUsageService, service.NewDashboardService, service.NewModelRegistry, service.ProvidePricingService, service.NewBillingService, service.ProvideBillingCacheService, service.NewAnnouncementService, service.ProvideAdminServiceWithEgress, service.ProvideAccountRuntimeInvalidator, service.ProvideGatewayService, service.ProvideOpenAIGatewayService, service.ProvideImageStorageSettingService, service.ProvideImageTaskService, service.ProvideBatchImageModelPricingResolver, service.NewBatchImagePublicService, service.NewBatchImageDownloadService, provideBatchImageCleanupService,
 	provideBatchImageWorkerRuntime, wire.Bind(new(service.AccountRuntimeBlocker), new(*service.OpenAIGatewayService)), service.ProvideOAuthServiceWithEgress, service.ProvideOpenAIOAuthService, service.NewWorkBuddyOAuthService, service.ProvideGrokOAuthService, wire.Bind(new(service.GrokOAuthTokenService), new(*service.GrokOAuthService)), service.ProvideGeminiOAuthServiceWithEgress, service.NewGeminiQuotaService, service.NewCompositeTokenCacheInvalidator, wire.Bind(new(service.TokenCacheInvalidator), new(*service.CompositeTokenCacheInvalidator)), service.ProvideAntigravityOAuthServiceWithEgress, service.ProvideOAuthRefreshAPI, service.ProvideGeminiTokenProvider, service.NewGeminiMessagesCompatService, service.ProvideAntigravityTokenProvider, service.ProvideGrokTokenProvider, service.ProvideOpenAITokenProvider, service.ProvideOpenAIQuotaService, provideOpenAIQuotaAutoResetService, service.ProvideGrokQuotaService, service.ProvideCNProviderQuotaService, service.ProvideCNProviderBalanceService, provideCNProviderBalanceCheckService, service.ProvideClaudeTokenProvider, service.NewAntigravityGatewayService, service.ProvideRateLimitService, service.ProvideAccountUsageService, service.ProvideAccountTestService, provideUpstreamBillingProbeService,
-	provideOllamaCloudUsageService, provideWorkBuddyCheckinService, service.ProvideSettingService, provideBackupService, service.ProvideOpsSystemLogSink, service.ProvideOpsService, service.ProvideOpsIngressRejectAggregator, service.ProvideAuditLogService, provideOpsMetricsCollector,
+	provideOllamaCloudUsageService,
+	provideWorkBuddyCheckinService, service.ProvideSettingService, provideBackupService, service.ProvideOpsSystemLogSink, service.ProvideOpsService, service.ProvideOpsIngressRejectAggregator, service.ProvideAuditLogService, provideOpsMetricsCollector,
 	provideOpsAggregationService,
 	provideOpsAlertEvaluatorService,
 	provideOpsCleanupService,
