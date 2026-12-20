@@ -337,6 +337,31 @@ func TestDeferredStickyBindingKeepsRequestAffinityTTL(t *testing.T) {
 	require.Equal(t, 90*time.Second, recording.ttlFor(sessionHash))
 }
 
+func TestReserveLastCompositeTargetHandlesAliasesMultiTailAndExcludedPlatforms(t *testing.T) {
+	targets := []CompositeRouteTarget{
+		{Position: 0, TargetPlatform: PlatformWorkBuddy, UpstreamModel: "kimi-k3", Enabled: true},
+		{Position: 1, TargetPlatform: PlatformCommandCode, UpstreamModel: "moonshot/kimi-k3", Enabled: true},
+		{Position: 2, TargetPlatform: PlatformKimi, UpstreamModel: "kimi-k3", Enabled: true},
+		{Position: 3, TargetPlatform: PlatformKimi, UpstreamModel: "k3", Enabled: true},
+	}
+	ctx, cancel := WithAttemptBudget(context.Background(), 2, time.Minute)
+	defer cancel()
+	ctx = WithCompositeExcludedAccounts(ctx, map[int64]struct{}{19: {}})
+	budget := AttemptBudgetFromContext(ctx)
+	budget.attempts = append(budget.attempts, &AttemptRecord{Number: 1, AccountID: 19, Outcome: "rejected", Status: 400})
+
+	reordered := reserveLastCompositeTarget(ctx, targets)
+	require.Len(t, reordered, 4)
+	require.Equal(t, PlatformKimi, reordered[0].TargetPlatform)
+	require.Equal(t, "kimi-k3", reordered[0].UpstreamModel)
+	require.Equal(t, PlatformKimi, reordered[1].TargetPlatform)
+	require.Equal(t, "k3", reordered[1].UpstreamModel)
+
+	exclCtx := WithCompositeExcludedPlatforms(ctx, map[string]struct{}{PlatformKimi: {}})
+	reorderedExcl := reserveLastCompositeTarget(exclCtx, targets)
+	require.Equal(t, PlatformCommandCode, reorderedExcl[0].TargetPlatform)
+}
+
 // compositeTargetRecordingStickyCache 记录每次粘性绑定实际使用的 TTL。
 type compositeTargetRecordingStickyCache struct {
 	GatewayCache

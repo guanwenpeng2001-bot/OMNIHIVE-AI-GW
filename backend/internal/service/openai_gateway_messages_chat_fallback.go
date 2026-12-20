@@ -163,7 +163,8 @@ func (s *OpenAIGatewayService) forwardAnthropicViaRawChatCompletions(
 			return nil, err
 		}
 	}
-	resp, err := s.sendCCUpstreamRequest(ctx, c, account, targetURL, chatBody, clientStream, apiKey, account.GetOpenAIUserAgent(), "")
+	sendCtx := context.WithValue(ctx, translatedChatKey{}, account.ID)
+	resp, err := s.sendCCUpstreamRequest(sendCtx, c, account, targetURL, chatBody, clientStream, apiKey, account.GetOpenAIUserAgent(), "")
 	if err != nil {
 		return nil, err
 	}

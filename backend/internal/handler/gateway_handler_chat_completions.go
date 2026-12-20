@@ -179,9 +179,9 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		if failoverClientGone(c) {
 			return
 		}
-		selectContext := c.Request.Context()
+		selectContext := fs.compositeSelectionContext(c.Request.Context())
 		attemptTarget, hasAttemptTarget, targetErr := h.gatewayService.CompositeTargetForAttempt(
-			service.WithCompositeTargetAdvancement(service.WithCompositeExcludedAccounts(selectContext, fs.FailedAccountIDs)), apiKey.GroupID)
+			service.WithCompositeTargetAdvancement(selectContext), apiKey.GroupID)
 		if targetErr != nil {
 			h.chatCompletionsErrorResponse(c, http.StatusBadRequest, "invalid_request_error", targetErr.Error())
 			return

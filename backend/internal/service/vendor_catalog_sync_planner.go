@@ -216,6 +216,7 @@ type vendorSyncRouteOp struct {
 }
 
 type vendorCatalogPlanInput struct {
+	RelayFirst         bool
 	Spec               VendorCatalogSpec
 	Registry           map[string]vendorModelsDevProvider
 	Labs               map[string]vendorModelsDevModel
@@ -1052,6 +1053,9 @@ func BuildVendorCatalogSyncPlan(in vendorCatalogPlanInput) VendorCatalogSyncPlan
 					continue
 				}
 			}
+			if in.RelayFirst && normalized.Enabled && nativePlatform != "" {
+				normalized = relayFirstRoute(normalized, nativePlatform)
+			}
 			gp.Routes = append(gp.Routes, normalized)
 			allowSet[normalized.PublicModel] = struct{}{}
 			for _, a := range normalized.Aliases {
@@ -1461,10 +1465,17 @@ func relayPriceCandidates(g VendorGroupPlan) []VendorPricingCandidate {
 	}
 	var result []VendorPricingCandidate
 	for _, r := range g.Routes {
-		if !r.Enabled || r.Notes != vendorCatalogManagedRoute || r.TargetPlatform != g.NativePlatform {
+		if !r.Enabled || r.Notes != vendorCatalogManagedRoute {
 			continue
 		}
-		price, ok := byName[normalizeChannelPricingModelName(r.UpstreamModel)]
+		nativeIndex := slices.IndexFunc(r.Targets, func(t CompositeRouteTarget) bool { return t.TargetPlatform == g.NativePlatform && t.Enabled })
+		nativeName := r.UpstreamModel
+		if nativeIndex >= 0 {
+			nativeName = r.Targets[nativeIndex].UpstreamModel
+		} else if r.TargetPlatform != g.NativePlatform {
+			continue
+		}
+		price, ok := byName[normalizeChannelPricingModelName(nativeName)]
 		if !ok {
 			continue
 		}

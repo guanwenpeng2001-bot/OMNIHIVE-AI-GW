@@ -494,3 +494,97 @@ func TestWorkBuddyTurnIDsAndToolAggregation(t *testing.T) {
 	require.Equal(t, "call-1", gjson.GetBytes(body, "choices.0.message.tool_calls.0.id").String())
 	require.Equal(t, `{"a":1}`, gjson.GetBytes(body, "choices.0.message.tool_calls.0.function.arguments").String())
 }
+
+func TestWorkBuddyAssistantHistoryAndSafeRejections(t *testing.T) {
+	wire, err := prepareWorkBuddyChat([]byte(`{"messages":[{"role":"system","content":"hello"},{"role":"assistant","content":"ok","reasoning_content":"prior"},{"role":"assistant","reasoning":"keep","reasoning_content":"discard"}]}`))
+	require.NoError(t, err)
+	require.Equal(t, "prior", gjson.GetBytes(wire, "messages.1.reasoning").String())
+	require.Equal(t, "keep", gjson.GetBytes(wire, "messages.2.reasoning").String())
+	require.False(t, gjson.GetBytes(wire, "messages.1.reasoning_content").Exists())
+	rejection := workBuddyPublicRejection([]byte(`{"code":11133,"msg":"bad input","extError":{"param":"tools[4].function.parameters","message":"private content","Request":"private request","Response":"private response"}}`))
+	require.Contains(t, string(rejection), "tool definition")
+	require.Contains(t, string(rejection), "11133")
+	require.NotContains(t, string(rejection), "private")
+	for _, raw := range []string{`{"code":14018}`, `{"error":{"code":"cyber_policy"}}`, `{"code":123,"response":{"error":{"code":"cyber_policy"}}}`} {
+		require.Equal(t, raw, string(workBuddyPublicRejection([]byte(raw))))
+	}
+}
+
+func TestWorkBuddyToolSchemaAndReasoningNormalization(t *testing.T) {
+	input := `{
+		"messages": [
+			{"role": "user", "content": "hi"},
+			{"role": "assistant", "content": "ok", "reasoning_details": [{"text": "step1 "}, {"summary": "step2"}]}
+		],
+		"tools": [{
+			"type": "function",
+			"function": {
+				"name": "demo_tool",
+				"parameters": {
+					"anyOf": [
+						{"type": "object", "properties": {"a": {"type": "String", "pattern": "foo\\0bar"}, "b": {"type": "any", "enum": ["x", 1, null]}}},
+						{"type": "object", "properties": {"c": true, "d": false, "e": {"type": "array", "items": [{"type": "string"}, {"type": "integer"}], "additionalItems": false}}}
+					],
+					"additionalProperties": false
+				}
+			}
+		}]
+	}`
+	wire, err := prepareWorkBuddyChat([]byte(input))
+	require.NoError(t, err)
+	require.Equal(t, "step1 step2", gjson.GetBytes(wire, "messages.2.reasoning").String())
+	require.False(t, gjson.GetBytes(wire, "messages.2.reasoning_details").Exists())
+	params := gjson.GetBytes(wire, "tools.0.function.parameters")
+	require.Equal(t, "object", params.Get("type").String())
+	require.False(t, params.Get("anyOf").Exists())
+	require.Equal(t, "string", params.Get("properties.a.type").String())
+	require.Equal(t, `foo\u0000bar`, params.Get("properties.a.pattern").String())
+	require.True(t, params.Get("properties.b.anyOf").IsArray())
+	require.False(t, params.Get("properties.b.enum").Exists())
+	require.True(t, params.Get("properties.c").IsObject())
+	require.True(t, params.Get("properties.d.not").IsObject())
+	require.True(t, params.Get("properties.e.items.anyOf").IsArray())
+	require.False(t, params.Get("properties.e.additionalItems").Exists())
+	require.False(t, params.Get("additionalProperties").Bool())
+}
+
+func TestCompositeCompatibility400FailoverPolicy(t *testing.T) {
+	svc := &OpenAIGatewayService{cfg: &config.Config{}}
+	wb := &Account{ID: 19, Name: "wb", Platform: PlatformWorkBuddy, Type: AccountTypeOAuth}
+	cc := &Account{ID: 46, Name: "cc", Platform: PlatformCommandCode, Type: AccountTypeOAuth}
+	targets := []CompositeRouteTarget{
+		{Position: 0, TargetPlatform: PlatformWorkBuddy, UpstreamModel: "deepseek-v4.1-flash", Enabled: true},
+		{Position: 1, TargetPlatform: PlatformCommandCode, UpstreamModel: "deepseek/deepseek-v4.1-flash", Enabled: true},
+		{Position: 2, TargetPlatform: PlatformDeepseek, UpstreamModel: "deepseek-flash", Enabled: true},
+	}
+	multiCtx := WithCompositeRouteTargets(context.Background(), targets)
+	resp := &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{}}
+
+	wbBody := workBuddyPublicRejection([]byte(`{"code":11133,"msg":"Invalid request parameters"}`))
+	fo := svc.failoverOpenAIUpstreamHTTPError(multiCtx, nil, wb, resp, wbBody, extractUpstreamErrorMessage(wbBody), "deepseek-v4.1-flash")
+	require.NotNil(t, fo)
+	require.Equal(t, RequestCompatibilityRejectedReason, fo.Reason)
+	require.True(t, fo.ExcludePlatformOnFailover)
+	require.True(t, fo.ShouldRetryNextAccount())
+	require.False(t, fo.ShouldReportAccountScheduleFailure())
+
+	// No alternate platform left: must stay terminal 400.
+	noAltCtx := WithCompositeExcludedPlatforms(multiCtx, map[string]struct{}{PlatformCommandCode: {}, PlatformDeepseek: {}})
+	require.Nil(t, svc.failoverOpenAIUpstreamHTTPError(noAltCtx, nil, wb, resp, wbBody, extractUpstreamErrorMessage(wbBody), "deepseek-v4.1-flash"))
+
+	// Single-platform (non-composite): must stay terminal 400.
+	require.Nil(t, svc.failoverOpenAIUpstreamHTTPError(context.Background(), nil, wb, resp, wbBody, extractUpstreamErrorMessage(wbBody), "deepseek-v4.1-flash"))
+
+	// cyber_policy and context window must never failover.
+	cyberBody := []byte(`{"error":{"code":"cyber_policy","message":"policy violation"}}`)
+	require.Nil(t, svc.failoverOpenAIUpstreamHTTPError(multiCtx, nil, wb, resp, cyberBody, "policy violation", "deepseek-v4.1-flash"))
+	ctxWinBody := workBuddyPublicRejection([]byte(`{"code":11133,"extError":{"message":"maximum context length exceeded"}}`))
+	require.Nil(t, svc.failoverOpenAIUpstreamHTTPError(multiCtx, nil, wb, resp, ctxWinBody, extractUpstreamErrorMessage(ctxWinBody), "deepseek-v4.1-flash"))
+
+	// Third-party relay tool schema rejection on multi-platform route advances platform.
+	ccBody := []byte(`{"error":{"type":"invalid_request_error","code":"invalid_function_parameters","message":"Invalid tool schema"}}`)
+	ccFO := svc.failoverOpenAIUpstreamHTTPError(multiCtx, nil, cc, resp, ccBody, "Invalid tool schema", "deepseek/deepseek-v4.1-flash")
+	require.NotNil(t, ccFO)
+	require.Equal(t, RequestCompatibilityRejectedReason, ccFO.Reason)
+	require.True(t, ccFO.ExcludePlatformOnFailover)
+}

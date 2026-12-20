@@ -45,3 +45,17 @@ func TestVendorSyncRetainsSavedOrderAcrossReconciliation(t *testing.T) {
 		require.Equal(t, PlatformDeepseek, got.Targets[1].TargetPlatform)
 	}
 }
+
+func TestRelayFirstDefaultsAndExplicitOverrides(t *testing.T) {
+	for _, native := range []string{PlatformDeepseek, PlatformKimi, PlatformOpenAI, PlatformAnthropic, PlatformGrok} {
+		official := CompositeRouteTarget{TargetPlatform: native, UpstreamModel: "public", Enabled: true}
+		relay := CompositeRouteTarget{TargetPlatform: PlatformCommandCode, UpstreamModel: "vendor/public", Enabled: true}
+		desired := relayFirstRoute(CompositeRouteInput{PublicModel: "public", Enabled: true, TargetPlatform: native, Targets: []CompositeRouteTarget{official, relay}}, native)
+		require.Equal(t, PlatformCommandCode, desired.TargetPlatform)
+		require.Equal(t, native, desired.Targets[1].TargetPlatform)
+		saved := CompositeModelRoute{Targets: []CompositeRouteTarget{official}, Notes: vendorCatalogManagedRoute}
+		require.Equal(t, PlatformCommandCode, preserveVendorTargetOrder(saved, desired).TargetPlatform)
+		saved.Targets = append(saved.Targets, relay)
+		require.Equal(t, native, preserveVendorTargetOrder(saved, desired).TargetPlatform)
+	}
+}

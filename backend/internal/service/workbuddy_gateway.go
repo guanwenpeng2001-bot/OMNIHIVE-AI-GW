@@ -29,11 +29,13 @@ func prepareWorkBuddyChat(body []byte) ([]byte, error) {
 	}
 	for _, raw := range messages {
 		if m, ok := raw.(map[string]any); ok {
+			normalizeWorkBuddyAssistantReasoning(m)
 			if m["role"] == "developer" {
 				m["role"] = "system"
 			}
 		}
 	}
+	fitWorkBuddyToolSchemas(b)
 	first, _ := messages[0].(map[string]any)
 	if first["role"] != "system" {
 		messages = append([]any{map[string]any{"role": "system", "content": "You are a helpful assistant."}}, messages...)
@@ -274,6 +276,9 @@ func (s *OpenAIGatewayService) normalizeWorkBuddyResponse(ctx context.Context, a
 		if err != nil || len(body) > 8<<20 {
 			return nil, errors.New("WorkBuddy response could not be read")
 		}
+		if resp.StatusCode == http.StatusBadRequest {
+			body = workBuddyPublicRejection(body)
+		}
 		resp.Body = io.NopCloser(bytes.NewReader(body))
 		if failure := s.workBuddyFailover(ctx, a, resp, body); failure != nil {
 			return nil, failure
@@ -302,6 +307,21 @@ func (s *OpenAIGatewayService) normalizeWorkBuddyResponse(ctx context.Context, a
 			}
 			if gjson.GetBytes(data, "error").Exists() || gjson.GetBytes(data, "code").Int() != 0 {
 				_ = original.Close()
+				sanitized := workBuddyPublicRejection(data)
+				msg := strings.TrimSpace(extractUpstreamErrorMessage(sanitized))
+				if isCompositeCompatibility400(ctx, a, msg, sanitized) {
+					return nil, &UpstreamFailoverError{
+						StatusCode:                http.StatusBadRequest,
+						ResponseBody:              sanitized,
+						ResponseHeaders:           resp.Header.Clone(),
+						Reason:                    RequestCompatibilityRejectedReason,
+						Scope:                     GatewayFailureScopeRequest,
+						NextAccountAction:         NextAccountRetry,
+						ExcludePlatformOnFailover: true,
+						ClientStatusCode:          http.StatusBadRequest,
+						ClientMessage:             firstNonEmpty(msg, "The upstream service rejected this request"),
+					}
+				}
 				return nil, errors.New("WorkBuddy stream returned an error")
 			}
 			break

@@ -210,11 +210,11 @@ func (h *OpenAIGatewayHandler) chatCompletions(c *gin.Context, native service.Qi
 		reqLog.Debug("openai_chat_completions.account_selecting", zap.Int("excluded_account_count", len(attempts.FailedAccountIDs)))
 		attemptPlatform := requestPlatform
 		attemptForwardModel := forwardModel
-		selectContext := c.Request.Context()
+		selectContext := attempts.compositeSelectionContext(c.Request.Context())
 		// Native DashScope keeps its platform-specific operation contract.
 		if native == "" {
 			attemptTarget, hasAttemptTarget, targetErr := h.gatewayService.CompositeTargetForAttempt(
-				service.WithCompositeTargetAdvancement(service.WithCompositeExcludedAccounts(selectContext, attempts.FailedAccountIDs)), apiKey.GroupID)
+				service.WithCompositeTargetAdvancement(selectContext), apiKey.GroupID)
 			if targetErr != nil {
 				if errors.Is(targetErr, service.ErrCompositeTargetLookup) {
 					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "Composite target availability could not be verified", streamStarted)

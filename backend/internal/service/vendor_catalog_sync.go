@@ -345,7 +345,7 @@ func (s *VendorCatalogSyncService) sync(ctx context.Context, opts VendorCatalogS
 		return nil, fmt.Errorf("reconcile verified free selections: %w", err)
 	}
 	plan := BuildVendorCatalogSyncPlan(vendorCatalogPlanInput{
-		Spec: spec, Registry: registry, Labs: labs, V2Registry: v2Registry, AggregateGroupName: aggName, Accounts: accounts,
+		Spec: spec, Registry: registry, Labs: labs, V2Registry: v2Registry, AggregateGroupName: aggName, Accounts: accounts, RelayFirst: true,
 		ExistingGroups: existingGroups, ExistingRoutes: existingRoutes, AggregateChannel: aggChannel,
 	})
 	res.Groups = plan.GroupDiffs

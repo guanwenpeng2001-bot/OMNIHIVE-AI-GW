@@ -455,6 +455,9 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 				return nil, fmt.Errorf("build grok retry request: %w", err)
 			}
 		}
+		if !mappedCacheBoundaries {
+			upstreamReq = upstreamReq.WithContext(context.WithValue(upstreamReq.Context(), translatedChatKey{}, account.ID))
+		}
 		resp, err = s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 		if err != nil {
 			return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false)

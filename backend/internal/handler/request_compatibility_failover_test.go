@@ -12,11 +12,12 @@ import (
 )
 
 func TestRequestCompatibilityFailoverConsumers(t *testing.T) {
-	failure := &service.UpstreamFailoverError{StatusCode: 400, ClientStatusCode: 400, ClientMessage: "cursor: unsupported variant", Reason: service.RequestCompatibilityRejectedReason, NextAccountAction: service.NextAccountRetry}
+	failure := &service.UpstreamFailoverError{StatusCode: 400, ClientStatusCode: 400, ClientMessage: "cursor: unsupported variant", Reason: service.RequestCompatibilityRejectedReason, NextAccountAction: service.NextAccountRetry, ExcludePlatformOnFailover: true}
 	fs := NewFailoverState(2, false)
 	scheduler := &mockTempUnscheduler{}
 	require.Equal(t, FailoverContinue, fs.HandleFailoverError(context.Background(), scheduler, 17, service.PlatformCursor, 2, failure))
 	require.Contains(t, fs.FailedAccountIDs, int64(17))
+	require.Contains(t, fs.FailedPlatforms, service.PlatformCursor)
 	require.Empty(t, scheduler.calls)
 	for name, write := range map[string]func(*gin.Context, *service.UpstreamFailoverError, bool){
 		"messages": func(c *gin.Context, e *service.UpstreamFailoverError, stream bool) {

@@ -92,6 +92,7 @@ type FailoverState struct {
 	LastFailoverErr   *service.UpstreamFailoverError
 	ForceCacheBilling bool
 	hasBoundSession   bool
+	FailedPlatforms   map[string]struct{}
 
 	// profitVetoedAccountIDs 记录被分组利润门终检否决的账号，是 FailedAccountIDs
 	// 的子集。之所以单独维护：HandleSelectionExhausted 的 503 退避分支会清空
@@ -108,8 +109,17 @@ func NewFailoverState(maxSwitches int, hasBoundSession bool) *FailoverState {
 	return &FailoverState{
 		Controller:             attempt.New(maxSwitches),
 		hasBoundSession:        hasBoundSession,
+		FailedPlatforms:        make(map[string]struct{}),
 		profitVetoedAccountIDs: make(map[int64]struct{}),
 	}
+}
+
+func (s *FailoverState) compositeSelectionContext(ctx context.Context) context.Context {
+	ctx = service.WithCompositeExcludedAccounts(ctx, s.FailedAccountIDs)
+	if len(s.FailedPlatforms) > 0 {
+		ctx = service.WithCompositeExcludedPlatforms(ctx, s.FailedPlatforms)
+	}
+	return ctx
 }
 
 // RecordProfitVeto 记录一次分组利润门终检否决：把账号加入排除列表（同时登记到
@@ -206,6 +216,12 @@ func (s *FailoverState) handleFailure(ctx context.Context, unscheduler TempUnsch
 			zap.Int("same_account_retry_count", s.SameAccountRetryCount[id]), zap.Int("same_account_retry_max", limit), zap.Duration("retry_delay", delay))
 		waitAttempt(ctx, &d, delay)
 	case attempt.Switch:
+		if failure != nil && failure.ExcludePlatformOnFailover && platform != "" {
+			if s.FailedPlatforms == nil {
+				s.FailedPlatforms = make(map[string]struct{})
+			}
+			s.FailedPlatforms[platform] = struct{}{}
+		}
 		logger.FromContext(ctx).Warn("gateway.failover_switch_account", zap.Int64("account_id", id), zap.Int("upstream_status", failure.StatusCode),
 			zap.Int("switch_count", s.SwitchCount), zap.Int("max_switches", s.MaxSwitches))
 		if platform == service.PlatformAntigravity {
