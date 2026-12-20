@@ -58,20 +58,20 @@ const PUBLIC_SEO_MAP: Record<
   '/home': {
     enTitle: 'Home',
     zhTitle: '首页',
-    enDesc: 'Unified AI API gateway for OpenAI, Anthropic, and Google Gemini protocols with transparent pricing and live telemetry.',
-    zhDesc: '统一的多协议 AI API 网关，支持 OpenAI、Anthropic 与 Gemini 协议，提供透明定价与实时遥测。'
+    enDesc: 'Unified AI API gateway for OpenAI, Anthropic, and Google Gemini protocols with transparent pricing and live performance metrics.',
+    zhDesc: '统一的多协议 AI API 网关，支持 OpenAI、Anthropic 与 Gemini 协议，提供透明定价与实时性能监控。'
   },
   '/model-plaza': {
-    enTitle: 'Model Plaza',
+    enTitle: 'Models',
     zhTitle: '模型广场',
-    enDesc: 'Browse published models, context limits, capabilities, and per-token pricing across providers.',
-    zhDesc: '浏览已发布模型目录、上下文窗口、能力声明与精确按 Token 费率。'
+    enDesc: 'Browse models, context limits, capabilities, and per-token pricing across leading AI providers.',
+    zhDesc: '浏览主流厂商模型目录、上下文窗口、支持能力与按 Token 透明费率。'
   },
   '/model-plaza/compare': {
     enTitle: 'Model Comparison',
     zhTitle: '模型对比',
-    enDesc: 'Compare model capabilities, latency telemetry, and exact-decimal scenario quotes side by side.',
-    zhDesc: '横向对比模型能力声明、延迟遥测与精确十进制场景报价。'
+    enDesc: 'Compare model capabilities, response speed, and estimated costs side by side.',
+    zhDesc: '横向对比模型支持能力、响应速度与费用估算。'
   },
   '/pricing': {
     enTitle: 'Pricing',
@@ -82,8 +82,8 @@ const PUBLIC_SEO_MAP: Record<
   '/status': {
     enTitle: 'Service Status',
     zhTitle: '服务状态',
-    enDesc: 'Live gateway health, latency percentiles, and incident timeline.',
-    zhDesc: '网关实时可用性、延迟分位数与历史事件时间线。'
+    enDesc: 'Live gateway health, response latency, and incident timeline.',
+    zhDesc: '网关实时可用性、响应延迟与历史事件记录。'
   },
   '/docs': {
     enTitle: 'Documentation',
@@ -100,8 +100,8 @@ const PUBLIC_SEO_MAP: Record<
   '/compatibility': {
     enTitle: 'Updates & Compatibility',
     zhTitle: '更新与兼容性',
-    enDesc: 'Protocol compatibility matrix, plugin migration window, and versioned changelog.',
-    zhDesc: '协议兼容矩阵、插件迁移窗口与版本变更日志。'
+    enDesc: 'Protocol compatibility matrix and versioned changelog.',
+    zhDesc: '协议兼容矩阵与版本更新日志。'
   },
   '/key-usage': {
     enTitle: 'Key Quota Lookup',

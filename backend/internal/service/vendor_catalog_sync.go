@@ -69,11 +69,29 @@ type VendorCatalogSyncService struct {
 	entClient          *dbent.Client
 	httpClient         *http.Client
 	registryURL        string
+	labsURL            string
+	v2URL              string
 
 	mu            sync.Mutex
 	lastSnapshot  map[string]vendorModelsDevProvider
+	lastLabs      map[string]vendorModelsDevModel
+	lastV2        map[string]vendorModelsDevV2Provider
 	lastFetchedAt time.Time
 	nextRunAt     time.Time
+}
+
+func vendorCatalogLabsURL(registryURL string) string {
+	if base, ok := strings.CutSuffix(strings.TrimSpace(registryURL), "/api.json"); ok {
+		return base + "/models.json"
+	}
+	return ""
+}
+
+func vendorCatalogV2URL(registryURL string) string {
+	if base, ok := strings.CutSuffix(strings.TrimSpace(registryURL), "/api.json"); ok {
+		return base + "/experimental/v2.0/api.json?type=embedding,image,video,transcription,speech"
+	}
+	return ""
 }
 
 func NewVendorCatalogSyncService(cfg *config.Config, adminSvc AdminService, accountRepo AccountRepository, groupRepo GroupRepository, compositeRouteRepo CompositeModelRouteRepository, channelSvc *ChannelService, channelRepo ChannelRepository, entClient *dbent.Client) *VendorCatalogSyncService {
@@ -81,6 +99,7 @@ func NewVendorCatalogSyncService(cfg *config.Config, adminSvc AdminService, acco
 		cfg: cfg, adminSvc: adminSvc, accountRepo: accountRepo, groupRepo: groupRepo,
 		compositeRouteRepo: compositeRouteRepo, channelSvc: channelSvc, channelRepo: channelRepo, entClient: entClient,
 		httpClient: &http.Client{Timeout: 30 * time.Second}, registryURL: modelsDevRegistryURL,
+		labsURL: vendorCatalogLabsURL(modelsDevRegistryURL), v2URL: vendorCatalogV2URL(modelsDevRegistryURL),
 	}
 }
 
@@ -93,47 +112,112 @@ func (s *VendorCatalogSyncService) aggregateGroupName() string {
 	return "omni-all"
 }
 
-func (s *VendorCatalogSyncService) fetchRegistrySnapshot(ctx context.Context, forceRefresh bool) (map[string]vendorModelsDevProvider, error) {
-	s.mu.Lock()
-	cached, cachedAt := s.lastSnapshot, s.lastFetchedAt
-	s.mu.Unlock()
-	if !forceRefresh && len(cached) > 0 && time.Since(cachedAt) < vendorCatalogRegistryTTL {
-		return cached, nil
+func (s *VendorCatalogSyncService) fetchLabsSnapshot(ctx context.Context) map[string]vendorModelsDevModel {
+	if strings.TrimSpace(s.labsURL) == "" {
+		return nil
 	}
-	if val := os.Getenv("MODEL_CAPABILITY_OFFLINE"); val == "1" || strings.EqualFold(val, "true") {
-		return cached, errors.New("model registry is offline")
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.registryURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.labsURL, nil)
 	if err != nil {
-		return cached, errors.New("invalid registry request")
+		return nil
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "ModelCatalogSync/1.0")
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		return cached, errors.New("registry request failed")
+		return nil
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return cached, fmt.Errorf("registry returned HTTP %d", resp.StatusCode)
+		return nil
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, vendorCatalogMaxBodyBytes+1))
 	if err != nil || len(body) > vendorCatalogMaxBodyBytes {
-		return cached, errors.New("registry response could not be read within the size limit")
+		return nil
+	}
+	var labs map[string]vendorModelsDevModel
+	if err := json.Unmarshal(body, &labs); err != nil {
+		return nil
+	}
+	return labs
+}
+
+func (s *VendorCatalogSyncService) fetchV2Snapshot(ctx context.Context) map[string]vendorModelsDevV2Provider {
+	if strings.TrimSpace(s.v2URL) == "" {
+		return nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.v2URL, nil)
+	if err != nil {
+		return nil
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "ModelCatalogSync/1.0")
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, vendorCatalogMaxBodyBytes+1))
+	if err != nil || len(body) > vendorCatalogMaxBodyBytes {
+		return nil
+	}
+	var v2 map[string]vendorModelsDevV2Provider
+	if err := json.Unmarshal(body, &v2); err != nil {
+		return nil
+	}
+	return v2
+}
+
+func (s *VendorCatalogSyncService) fetchRegistrySnapshot(ctx context.Context, forceRefresh bool) (map[string]vendorModelsDevProvider, map[string]vendorModelsDevModel, map[string]vendorModelsDevV2Provider, error) {
+	s.mu.Lock()
+	cached, cachedLabs, cachedV2, cachedAt := s.lastSnapshot, s.lastLabs, s.lastV2, s.lastFetchedAt
+	s.mu.Unlock()
+	if !forceRefresh && len(cached) > 0 && time.Since(cachedAt) < vendorCatalogRegistryTTL {
+		return cached, cachedLabs, cachedV2, nil
+	}
+	if val := os.Getenv("MODEL_CAPABILITY_OFFLINE"); val == "1" || strings.EqualFold(val, "true") {
+		return cached, cachedLabs, cachedV2, errors.New("model registry is offline")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.registryURL, nil)
+	if err != nil {
+		return cached, cachedLabs, cachedV2, errors.New("invalid registry request")
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "ModelCatalogSync/1.0")
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return cached, cachedLabs, cachedV2, errors.New("registry request failed")
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return cached, cachedLabs, cachedV2, fmt.Errorf("registry returned HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, vendorCatalogMaxBodyBytes+1))
+	if err != nil || len(body) > vendorCatalogMaxBodyBytes {
+		return cached, cachedLabs, cachedV2, errors.New("registry response could not be read within the size limit")
 	}
 	var registry map[string]vendorModelsDevProvider
 	if err := json.Unmarshal(body, &registry); err != nil {
-		return cached, errors.New("invalid registry JSON")
+		return cached, cachedLabs, cachedV2, errors.New("invalid registry JSON")
 	}
 	for _, source := range []string{"openai", "anthropic", "google", "deepseek", "openrouter"} {
 		if len(registry[source].Models) == 0 {
-			return cached, fmt.Errorf("registry is missing models from %s", source)
+			return cached, cachedLabs, cachedV2, fmt.Errorf("registry is missing models from %s", source)
 		}
 	}
+	labs := s.fetchLabsSnapshot(ctx)
+	v2 := s.fetchV2Snapshot(ctx)
+	if len(labs) == 0 || len(v2["openai"].Models) == 0 || len(v2["openrouter"].Models) == 0 {
+		// Reconciliation removes obsolete routes. A partial catalog is not
+		// evidence that a previously discovered model was retired.
+		return cached, cachedLabs, cachedV2, errors.New("vendor or multimodal catalog unavailable; existing routes were kept")
+	}
 	s.mu.Lock()
-	s.lastSnapshot, s.lastFetchedAt = registry, time.Now()
+	s.lastSnapshot, s.lastLabs, s.lastV2, s.lastFetchedAt = registry, labs, v2, time.Now()
 	s.mu.Unlock()
-	return registry, nil
+	return registry, labs, v2, nil
 }
 
 // Sync reconciles the default workspace, the scope shared by the legacy admin
@@ -176,7 +260,7 @@ func (s *VendorCatalogSyncService) sync(ctx context.Context, opts VendorCatalogS
 		}
 	}
 	res := &VendorCatalogSyncResult{DryRun: opts.DryRun, AggregateGroup: aggName}
-	registry, fetchErr := s.fetchRegistrySnapshot(ctx, opts.ForceRefresh)
+	registry, labs, v2Registry, fetchErr := s.fetchRegistrySnapshot(ctx, opts.ForceRefresh)
 	if fetchErr != nil {
 		if len(registry) == 0 || !opts.DryRun {
 			res.Skipped, res.SkipReason = true, fetchErr.Error()
@@ -253,7 +337,7 @@ func (s *VendorCatalogSyncService) sync(ctx context.Context, opts VendorCatalogS
 		return len(account.GroupIDs) > 0 && !slices.ContainsFunc(account.GroupIDs, func(id int64) bool { return eligibleGroups[id] })
 	})
 	plan := BuildVendorCatalogSyncPlan(vendorCatalogPlanInput{
-		Spec: spec, Registry: registry, AggregateGroupName: aggName, Accounts: accounts,
+		Spec: spec, Registry: registry, Labs: labs, V2Registry: v2Registry, AggregateGroupName: aggName, Accounts: accounts,
 		ExistingGroups: existingGroups, ExistingRoutes: existingRoutes, AggregateChannel: aggChannel,
 	})
 	res.Groups = plan.GroupDiffs
@@ -403,7 +487,7 @@ func (s *VendorCatalogSyncService) applyVendorGroup(ctx context.Context, group V
 		}
 		id = created.ID
 	case diff.UpdateGroup:
-		input := UpdateGroupInput{Platform: PlatformComposite, ModelAllowlist: &group.Allowlist}
+		input := UpdateGroupInput{Platform: PlatformComposite, ModelAllowlist: &group.Allowlist, Description: &group.Description}
 		if group.AllowMessagesDispatch {
 			input.AllowMessagesDispatch = &group.AllowMessagesDispatch
 		}

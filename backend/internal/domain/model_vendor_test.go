@@ -72,6 +72,19 @@ func TestPublicModelVendorFirstPartySlugs(t *testing.T) {
 		{"fugu-ultra-v2", "", "sakana"},
 		{"tc-code-latest", PlatformHunyuan, "tencent"},
 		{"deep-research-preview-04-2026", PlatformGemini, "google"},
+		{"sora-2", PlatformOpenAI, "openai"},
+		{"gpt-image-2.6-sunburst", PlatformOpenAI, "openai"},
+		{"text-embedding-v4", PlatformQianwen, "alibaba"},
+		{"wan3.0-video", PlatformQianwen, "alibaba"},
+		{"cogvideox-3", PlatformZhipu, "zhipu"},
+		{"embedding-3", PlatformZhipu, "zhipu"},
+		{"image-01", PlatformMiniMax, "minimax"},
+		{"speech-2.8-hd", PlatformMiniMax, "minimax"},
+		{"seedance-2.5-flash", PlatformVolcengine, "bytedance"},
+		{"black-forest-labs/flux-2-pro", PlatformOpenRouter, "black-forest-labs"},
+		{"kling-4.0", "", "klingai"},
+		{"eleven_v4", "", "elevenlabs"},
+		{"pplx-embed-v1-4b", "", "perplexity"},
 	}
 	for _, tc := range cases {
 		if got := PublicModelVendor(tc.id, tc.platform); got != tc.want {

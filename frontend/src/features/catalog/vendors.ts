@@ -37,11 +37,20 @@ export const VENDOR_LABELS: Record<string, VendorDisplayLabel> = {
   'thinking-machines': { zh: 'Thinking Machines', en: 'Thinking Machines' },
   writer: { zh: 'WRITER', en: 'WRITER' },
   'aion-labs': { zh: 'Aion Labs', en: 'Aion Labs' },
+  assemblyai: { zh: 'AssemblyAI', en: 'AssemblyAI' },
+  baai: { zh: '智源 BAAI', en: 'BAAI' },
+  'black-forest-labs': { zh: 'Black Forest Labs', en: 'Black Forest Labs' },
+  deepgram: { zh: 'Deepgram', en: 'Deepgram' },
+  elevenlabs: { zh: 'ElevenLabs', en: 'ElevenLabs' },
   elorian: { zh: 'Elorian', en: 'Elorian' },
   fireworks: { zh: 'Fireworks AI', en: 'Fireworks AI' },
+  'fish-audio': { zh: 'Fish Audio', en: 'Fish Audio' },
+  heygen: { zh: 'HeyGen', en: 'HeyGen' },
   'inference-net': { zh: 'Inference.net', en: 'Inference.net' },
   juice: { zh: 'Juice', en: 'Juice' },
+  klingai: { zh: '可灵 Kling AI', en: 'Kling AI' },
   kt: { zh: 'KT', en: 'KT' },
+  microsoft: { zh: 'Microsoft', en: 'Microsoft' },
   morph: { zh: 'Morph', en: 'Morph' },
   'motif-technologies': { zh: 'Motif Technologies', en: 'Motif Technologies' },
   'nex-agi': { zh: 'Nex AGI', en: 'Nex AGI' },
@@ -50,9 +59,11 @@ export const VENDOR_LABELS: Record<string, VendorDisplayLabel> = {
   'prime-intellect': { zh: 'Prime Intellect', en: 'Prime Intellect' },
   'prism-ml': { zh: 'Prism ML', en: 'Prism ML' },
   radixark: { zh: 'RadixArk', en: 'RadixArk' },
+  recraft: { zh: 'Recraft', en: 'Recraft' },
   reflection: { zh: 'Reflection AI', en: 'Reflection AI' },
   relace: { zh: 'Relace', en: 'Relace' },
   ricursiveai: { zh: 'Ricursive Intelligence', en: 'Ricursive Intelligence' },
+  runway: { zh: 'Runway', en: 'Runway' },
   scaledown: { zh: 'ScaleDown', en: 'ScaleDown' },
   omnihive: { zh: 'OmniHive', en: 'OmniHive' }
 }
@@ -305,7 +316,7 @@ export function resolveCatalogModelVendor(summary: {
   const fromProvider = knownVendorFromPublisher(rawProvider)
   if (fromProvider) return fromProvider
 
-  return rawProvider
+  return 'omnihive'
 }
 
 export function formatVendorLabel(
@@ -315,7 +326,7 @@ export function formatVendorLabel(
 ): string {
   const slug = normalizeVendorSlug(vendor)
   if (!slug) {
-    return fallback ?? (isZh ? '未声明' : 'Undeclared')
+    return fallback ?? (isZh ? '其他' : 'Other')
   }
   const entry = VENDOR_LABELS[slug]
   if (entry) {

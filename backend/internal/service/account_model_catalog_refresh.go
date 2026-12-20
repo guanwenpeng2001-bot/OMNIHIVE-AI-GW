@@ -121,13 +121,14 @@ func (s *ScheduledTestRunnerService) runCatalogRefresh() {
 	}
 	defer s.catalogRefreshMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
 	s.refreshDueCatalogs(ctx, time.Now())
-	cancel()
-	if s.vendorCatalogSyncSvc != nil {
-		syncCtx, cancelSync := context.WithTimeout(context.Background(), 5*time.Minute)
-		defer cancelSync()
-		s.vendorCatalogSyncSvc.MaybeRunScheduled(syncCtx, time.Now(), s.catalogRefreshInterval)
-	}
+}
+
+func (s *ScheduledTestRunnerService) runVendorCatalogRefresh() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	s.vendorCatalogSyncSvc.MaybeRunScheduled(ctx, time.Now(), s.catalogRefreshInterval)
 }
 
 func (s *ScheduledTestRunnerService) refreshDueCatalogs(ctx context.Context, now time.Time) {

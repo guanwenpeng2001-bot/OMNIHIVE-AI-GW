@@ -10,7 +10,15 @@
   ],
   "relay_equivalences": {
     "glm-5p3": "glm-5.3",
-    "glm-5p3-flash": "glm-5.3-flash"
+    "glm-5p3-flash": "glm-5.3-flash",
+    "k3": "kimi-k3",
+    "k3.1-pro": "kimi-k3.1-pro",
+    "kimi-k3-1": "kimi-k3.1-pro",
+    "k3.1-pro-highspeed": "kimi-k3.1-pro-highspeed",
+    "hy4std": "hy4",
+    "hy4flash": "hy4-flash",
+    "qwen-2.5-72b-instruct": "qwen2.5-72b-instruct",
+    "qwen-2.5-coder-32b-instruct": "qwen2.5-coder-32b-instruct"
   },
   "vendors": [
     {
@@ -28,6 +36,7 @@
       "slug": "anthropic",
       "display_name": "Anthropic",
       "models_dev_providers": ["anthropic"],
+      "models_dev_labs": ["anthropic"],
       "openrouter_publishers": ["anthropic"],
       "native_platform": "anthropic",
       "openrouter_prefix": "anthropic",
@@ -62,28 +71,21 @@
       "display_name": "Moonshot AI (Kimi)",
       "models_dev_providers": [
         "moonshotai",
-        "moonshotai-cn",
-        "kimi-code-plan-cn",
-        "kimi-code-plan-global"
+        "moonshotai-cn"
       ],
+      "models_dev_labs": ["moonshotai"],
       "openrouter_publishers": ["moonshotai"],
       "native_platform": "kimi",
-      "openrouter_prefix": "moonshotai",
-      "supplement": [
-        "kimi-for-coding",
-        "kimi-for-coding-highspeed",
-        "k3"
-      ]
+      "openrouter_prefix": "moonshotai"
     },
     {
       "slug": "zhipu",
       "display_name": "Zhipu GLM",
       "models_dev_providers": [
         "zhipuai",
-        "zai",
-        "zhipuai-coding-plan",
-        "zai-coding-plan"
+        "zai"
       ],
+      "models_dev_labs": ["zhipuai"],
       "openrouter_publishers": ["z-ai"],
       "native_platform": "zhipu",
       "openrouter_prefix": "z-ai"
@@ -92,7 +94,7 @@
       "slug": "alibaba",
       "display_name": "Alibaba Qwen",
       "models_dev_providers": ["alibaba", "alibaba-cn"],
-      "openrouter_publishers": ["qwen"],
+      "openrouter_publishers": ["qwen", "alibaba"],
       "native_platform": "qianwen",
       "openrouter_prefix": "qwen"
     },
@@ -100,6 +102,7 @@
       "slug": "minimax",
       "display_name": "MiniMax",
       "models_dev_providers": ["minimax", "minimax-cn"],
+      "models_dev_labs": ["minimax"],
       "openrouter_publishers": ["minimax"],
       "native_platform": "minimax",
       "openrouter_prefix": "minimax"
@@ -115,7 +118,8 @@
     {
       "slug": "tencent",
       "display_name": "Tencent Hunyuan",
-      "models_dev_providers": ["tencent-tokenhub", "tencent-coding-plan"],
+      "models_dev_providers": ["tencent-tokenhub"],
+      "models_dev_labs": ["tencent"],
       "openrouter_publishers": ["tencent"],
       "native_platform": "hunyuan",
       "openrouter_prefix": "tencent"
@@ -125,9 +129,9 @@
       "display_name": "ByteDance",
       "models_dev_providers": [
         "volcengine",
-        "volcengine-coding-plan",
         "byteplus"
       ],
+      "models_dev_labs": ["bytedance-seed"],
       "openrouter_publishers": ["bytedance-seed", "bytedance"],
       "native_platform": "volcengine",
       "openrouter_prefix": "bytedance-seed"
@@ -136,6 +140,7 @@
       "slug": "baidu",
       "display_name": "Baidu ERNIE",
       "models_dev_providers": [],
+      "models_dev_labs": ["baidu"],
       "openrouter_publishers": ["baidu"],
       "native_platform": "qianfan",
       "openrouter_prefix": "baidu",
@@ -149,6 +154,7 @@
       "slug": "xiaomi",
       "display_name": "Xiaomi MiMo",
       "models_dev_providers": ["xiaomi"],
+      "models_dev_labs": ["xiaomi"],
       "openrouter_publishers": ["xiaomi"],
       "native_platform": "mimo",
       "openrouter_prefix": "xiaomi"
@@ -157,6 +163,7 @@
       "slug": "stepfun",
       "display_name": "StepFun",
       "models_dev_providers": ["stepfun"],
+      "models_dev_labs": ["stepfun"],
       "openrouter_publishers": ["stepfun"],
       "native_platform": "stepfun_api",
       "openrouter_prefix": "stepfun"
@@ -173,6 +180,7 @@
       "slug": "ant",
       "display_name": "Ant Ling",
       "models_dev_providers": ["bailing"],
+      "models_dev_labs": ["inclusionai"],
       "openrouter_publishers": ["inclusionai"],
       "native_platform": "bailing",
       "openrouter_prefix": "inclusionai"
@@ -181,6 +189,7 @@
       "slug": "meituan",
       "display_name": "Meituan LongCat",
       "models_dev_providers": ["longcat"],
+      "models_dev_labs": ["meituan"],
       "openrouter_publishers": ["meituan"],
       "native_platform": "longcat",
       "openrouter_prefix": "meituan"
@@ -212,7 +221,8 @@
     {
       "slug": "perplexity",
       "display_name": "Perplexity",
-      "models_dev_providers": ["perplexity-agent"],
+      "models_dev_providers": ["perplexity"],
+      "models_dev_labs": ["perplexity"],
       "openrouter_publishers": ["perplexity"],
       "native_platform": "",
       "openrouter_prefix": "perplexity"
@@ -258,13 +268,22 @@
       "openrouter_prefix": "sakana"
     },
     {"slug": "aion-labs", "display_name": "Aion Labs", "openrouter_publishers": ["aion-labs"]},
+    {"slug": "assemblyai", "display_name": "AssemblyAI", "openrouter_publishers": ["assemblyai"]},
+    {"slug": "baai", "display_name": "BAAI", "openrouter_publishers": ["baai"]},
+    {"slug": "black-forest-labs", "display_name": "Black Forest Labs", "openrouter_publishers": ["black-forest-labs"]},
+    {"slug": "deepgram", "display_name": "Deepgram", "openrouter_publishers": ["deepgram"]},
+    {"slug": "elevenlabs", "display_name": "ElevenLabs", "models_dev_providers": ["elevenlabs"], "openrouter_publishers": ["elevenlabs"]},
     {"slug": "elorian", "display_name": "Elorian", "openrouter_publishers": ["elorian"]},
     {"slug": "fireworks", "display_name": "Fireworks AI", "openrouter_publishers": ["fireworks"]},
+    {"slug": "fish-audio", "display_name": "Fish Audio", "openrouter_publishers": ["fish-audio"]},
+    {"slug": "heygen", "display_name": "HeyGen", "openrouter_publishers": ["heygen"]},
     {"slug": "ibm", "display_name": "IBM Granite", "openrouter_publishers": ["ibm-granite"]},
     {"slug": "inference-net", "display_name": "Inference.net", "openrouter_publishers": ["inference-net"]},
     {"slug": "juice", "display_name": "Juice", "openrouter_publishers": ["juice"]},
+    {"slug": "klingai", "display_name": "Kling AI", "models_dev_providers": ["klingai"]},
     {"slug": "kt", "display_name": "KT", "openrouter_publishers": ["kt"]},
-    {"slug": "morph", "display_name": "Morph", "openrouter_publishers": ["morph"]},
+    {"slug": "microsoft", "display_name": "Microsoft", "openrouter_publishers": ["microsoft"]},
+    {"slug": "morph", "display_name": "Morph", "models_dev_providers": ["morph"], "openrouter_publishers": ["morph"]},
     {"slug": "motif-technologies", "display_name": "Motif Technologies", "openrouter_publishers": ["motif-technologies"]},
     {"slug": "nex-agi", "display_name": "Nex AGI", "openrouter_publishers": ["nex-agi"]},
     {"slug": "nous-research", "display_name": "Nous Research", "openrouter_publishers": ["nousresearch"]},
@@ -273,10 +292,12 @@
     {"slug": "prime-intellect", "display_name": "Prime Intellect", "openrouter_publishers": ["prime-intellect"]},
     {"slug": "prism-ml", "display_name": "Prism ML", "openrouter_publishers": ["prism-ml"]},
     {"slug": "radixark", "display_name": "RadixArk", "openrouter_publishers": ["radixark"]},
+    {"slug": "recraft", "display_name": "Recraft", "openrouter_publishers": ["recraft"]},
     {"slug": "reflection", "display_name": "Reflection AI", "openrouter_publishers": ["reflection"]},
     {"slug": "reka", "display_name": "Reka", "openrouter_publishers": ["rekaai"]},
     {"slug": "relace", "display_name": "Relace", "openrouter_publishers": ["relace"]},
     {"slug": "ricursiveai", "display_name": "Ricursive Intelligence", "openrouter_publishers": ["ricursiveai"]},
+    {"slug": "runway", "display_name": "Runway", "openrouter_publishers": ["runway"]},
     {"slug": "scaledown", "display_name": "ScaleDown", "openrouter_publishers": ["scaledown"]},
     {"slug": "thinking-machines", "display_name": "Thinking Machines Lab", "models_dev_providers": ["thinkingmachines"], "openrouter_publishers": ["thinkingmachines"]},
     {"slug": "writer", "display_name": "WRITER", "openrouter_publishers": ["writer"]}

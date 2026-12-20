@@ -265,6 +265,8 @@ func projectModel(p Perspective, m Candidate, entries []RegistryModel, w Window,
 	d.CommonFacts = &common
 	d.Model.Context = common.Context
 	d.Model.Modalities = append(d.Model.Modalities, common.Modalities...)
+	modalities, _ := TaskPresentation(m.DescriptiveTask)
+	d.Model.Modalities = append(d.Model.Modalities, modalities...)
 	d.Model.Source = sourceAxis(p, len(entries) > 0, m.Offers, d.Provenance)
 	availability, legacy := projectAvailability(p, m.Offers, d.Model.Source)
 	d.Model.Availability, d.Model.AvailabilityState = &availability, legacy

@@ -48,4 +48,32 @@ describe('CatalogFilterBar vendor filters', () => {
     expect(chip.text()).toContain('DeepSeek')
     expect(chip.attributes('aria-pressed')).toBe('true')
   })
+
+  it('renders 2-tier toolbar with More filters popover and ignores deprecated snapshot/origin props', async () => {
+    const wrapper = mountBar({
+      isZh: true,
+      discoveredRegions: ['us', 'eu'],
+      asOf: '2026-11-22T00:00:00Z',
+      originFilter: 'pi_supplement'
+    })
+
+    expect(wrapper.get('[data-testid="filter-free-only"]').text()).toContain('仅看免费')
+    expect(wrapper.get('[data-testid="modality-pill-pdf"]').text()).toBe('PDF')
+    expect(wrapper.find('[data-testid="filter-more-popover"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="filter-more-toggle"]').trigger('click')
+    const popover = wrapper.get('[data-testid="filter-more-popover"]')
+    expect(popover.text()).toContain('API 格式')
+    expect(popover.text()).toContain('零数据留存')
+    expect(popover.text()).toContain('显示即将上线')
+
+    await popover.get('[data-testid="filter-include-coming-soon"]').trigger('click')
+    expect(wrapper.emitted('selectAvailability')).toEqual([['all']])
+
+    const text = wrapper.text()
+    for (const forbidden of ['快照', 'snapshot', '社区', '内置', 'registry', 'pi-ai', 'pi_supplement']) {
+      expect(text.toLowerCase()).not.toContain(forbidden)
+    }
+    expect(text).not.toMatch(/\bpi\b/i)
+  })
 })

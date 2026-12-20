@@ -4,7 +4,11 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import ModelPriceCell from '../ModelPriceCell.vue'
 import { toCatalogModelVM } from '@/features/catalog/viewModel'
 
-async function mountCell(summary: Record<string, unknown>, isZh = true) {
+async function mountCell(
+  summary: Record<string, unknown>,
+  options: { isZh?: boolean; compact?: boolean; seeDetailTestId?: string } = {}
+) {
+  const { isZh = true, compact = false, seeDetailTestId = '' } = options
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }]
@@ -16,14 +20,16 @@ async function mountCell(summary: Record<string, unknown>, isZh = true) {
       billing: vm.billing,
       kind: 'input',
       isZh,
-      detailTo: '/model-plaza/m_1'
+      compact,
+      detailTo: '/model-plaza/m_1',
+      seeDetailTestId
     },
     global: { plugins: [router] }
   })
 }
 
 describe('ModelPriceCell', () => {
-  it('renders sale price primary and isolates pi reference price in secondary muted line', async () => {
+  it('renders sale price primary and completely suppresses third-party reference price in customer view', async () => {
     const wrapper = await mountCell({
       id: 'm_1',
       model: 'claude-sonnet-4-5',
@@ -40,15 +46,17 @@ describe('ModelPriceCell', () => {
     })
 
     expect(wrapper.get('[data-testid="price-cell-primary"]').text()).toBe('$3.00')
-    const secondary = wrapper.get('[data-testid="reference-price-secondary-input"]').text()
-    expect(secondary).toContain('参考价 $5.00')
-    expect(secondary).toContain('社区目录（pi）')
-    expect(secondary).toContain('非网关结算价')
-    expect(secondary).not.toContain('pi-ai')
+    expect(wrapper.find('[data-testid="reference-price-secondary-input"]').exists()).toBe(false)
+    const text = wrapper.text()
+    expect(text).not.toContain('参考价')
+    expect(text).not.toContain('5.00')
+    expect(text).not.toContain('社区')
+    expect(text).not.toContain('非结算')
+    expect(text).not.toContain('pi')
   })
 
-  it('never places reference_price into primary slot when unpriced', async () => {
-    const wrapper = await mountCell({
+  it('never places reference_price into primary slot when unpriced and shows Pricing TBD or compact dash', async () => {
+    const unpricedSummary = {
       id: 'm_unpriced',
       model: 'gpt-image-1',
       billing: {
@@ -58,13 +66,24 @@ describe('ModelPriceCell', () => {
           input_rate: { currency: 'USD', amount: '5', per: '1000000', unit: 'input_token' }
         }
       }
-    })
+    }
 
-    expect(wrapper.get('[data-testid="price-cell-primary"]').text()).toBe('未定价')
-    expect(wrapper.get('[data-testid="reference-price-secondary-input"]').text()).toContain('参考价 $5.00')
+    const wrapperZh = await mountCell(unpricedSummary, { isZh: true })
+    expect(wrapperZh.get('[data-testid="price-cell-primary"]').text()).toBe('价格待公布')
+    expect(wrapperZh.find('[data-testid="reference-price-secondary-input"]').exists()).toBe(false)
+    expect(wrapperZh.text()).not.toContain('$5.00')
+    expect(wrapperZh.text()).not.toContain('查看价格')
+    expect(wrapperZh.text()).not.toContain('pi')
+    expect(wrapperZh.text()).not.toContain('社区')
+
+    const wrapperCompact = await mountCell(unpricedSummary, { isZh: false, compact: true })
+    expect(wrapperCompact.get('[data-testid="price-cell-primary"]').text()).toBe('—')
+
+    const wrapperEn = await mountCell(unpricedSummary, { isZh: false })
+    expect(wrapperEn.get('[data-testid="price-cell-primary"]').text()).toBe('Pricing TBD')
   })
 
-  it('renders group-varying badge and retryable error badge distinctly', async () => {
+  it('renders plan-varying, tiered/partial detail links, and retryable error badges distinctly', async () => {
     const variesWrapper = await mountCell({
       id: 'm_varies',
       model: 'deepseek-v4',
@@ -72,8 +91,21 @@ describe('ModelPriceCell', () => {
         state: 'conflict'
       }
     })
-    expect(variesWrapper.get('[data-testid="price-cell-varies"]').text()).toContain('按分组定价')
+    expect(variesWrapper.get('[data-testid="price-cell-varies"]').text()).toContain('按方案计价')
+    expect(variesWrapper.get('[data-testid="price-cell-varies"]').text()).not.toContain('按分组')
     expect(variesWrapper.get('[data-testid="price-cell-varies"]').text()).not.toContain('$')
+
+    const tieredWrapper = await mountCell(
+      {
+        id: 'm_tiered',
+        model: 'gpt-5-tiered',
+        billing: { state: 'conditional' }
+      },
+      { isZh: false, seeDetailTestId: 'price-see-detail-input' }
+    )
+    const detailLink = tieredWrapper.get('[data-testid="price-see-detail-input"]')
+    expect(detailLink.text()).toBe('Tiered')
+    expect(detailLink.attributes('href')).toBe('/model-plaza/m_1')
 
     const errorWrapper = await mountCell({
       id: 'm_err',

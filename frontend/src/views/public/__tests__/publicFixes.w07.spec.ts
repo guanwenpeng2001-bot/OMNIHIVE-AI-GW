@@ -72,7 +72,7 @@ afterEach(() => {
 })
 
 describe('Public portal and model plaza', () => {
-  it('decouples modality pills from input modality chips, keeps load-more on client-filtered empty state, and recovers from SNAPSHOT_EXPIRED (P2-1, P3-1, P3-2)', async () => {
+  it('unifies capability pills including PDF, keeps load-more on client-filtered empty state, and recovers from SNAPSHOT_EXPIRED without snapshot jargon (P2-1, P3-1, P3-2)', async () => {
     const page1 = [
       {
         id: 'm_img_only',
@@ -97,8 +97,14 @@ describe('Public portal and model plaza', () => {
         price_state: 'priced'
       }
     ]
-    apiGetMock.mockResolvedValue({
-      data: { items: page1, next_cursor: 'cursor_2', as_of: '2026-11-22T00:00:00Z' }
+    apiGetMock.mockImplementation(async (_url: string, config?: { params?: Record<string, unknown> }) => {
+      const mods = Array.isArray(config?.params?.modality) ? (config.params.modality as string[]) : []
+      const items = mods.length
+        ? page1.filter((item) => mods.some((m) => item.modalities.includes(m)))
+        : page1
+      return {
+        data: { items, next_cursor: 'cursor_2', as_of: '2026-11-22T00:00:00Z' }
+      }
     })
 
     const router = createRouter({
@@ -121,48 +127,53 @@ describe('Public portal and model plaza', () => {
     wrappers.push(wrapper)
     await flushPromises()
 
-    // Duplicate data-testid fixed
+    // Single unified capabilities pill row without duplicate availability/modality rows
     expect(wrapper.findAll('[data-testid="modality-filter-pills-row"]')).toHaveLength(1)
-    expect(wrapper.findAll('[data-testid="availability-filter-pills-row"]')).toHaveLength(1)
 
-    // Select modality pill = image and input modality chip = PDF: backend gets ONLY ['image'], client filters by PDF
-    await wrapper.get('[data-testid="modality-pill-image"]').trigger('click')
-    await flushPromises()
-    const pdfButton = wrapper.findAll('button').find((btn) => btn.text().trim() === 'PDF')
-    expect(pdfButton).toBeTruthy()
-    await pdfButton!.trigger('click')
+    // Unified PDF capability pill queries backend directly with modality=['pdf']
+    await wrapper.get('[data-testid="modality-pill-pdf"]').trigger('click')
     await flushPromises()
 
     expect(apiGetMock).toHaveBeenLastCalledWith(
       '/api/v2/public/models',
       expect.objectContaining({
-        params: expect.objectContaining({ modality: ['image'] })
+        params: expect.objectContaining({ modality: ['pdf'] })
       })
     )
     expect(wrapper.text()).toContain('Gemini Vision PDF')
     expect(wrapper.text()).not.toContain('GPT Image 1')
-    expect(wrapper.text()).toContain('Showing 1 matching of 2 loaded')
+    expect(wrapper.text()).toContain('Showing 1 models')
 
-    // Only favorites with empty page 1 still exposes Load next page button
-    const favToggle = wrapper.findAll('button').find((btn) => btn.text().includes('Favorites'))
-    await favToggle!.trigger('click')
+    // Only favorites with empty page 1 still exposes Load more models button
+    await wrapper.get('[data-testid="filter-favorites-only"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="empty-state-load-more"]').exists()).toBe(true)
 
-    // Snapshot expired on pagination clears cursor and retry triggers fresh reset load(true)
+    // First SNAPSHOT_EXPIRED on pagination auto-recovers silently by reloading from cursor=undefined
     apiGetMock.mockRejectedValueOnce({
       response: { status: 410, data: { reason: 'SNAPSHOT_EXPIRED', message: 'Expired' } }
     })
     await wrapper.get('[data-testid="empty-state-load-more"]').trigger('click')
     await flushPromises()
-    expect(wrapper.text()).toContain('Catalog snapshot expired')
+    const autoRecoverParams = apiGetMock.mock.calls[apiGetMock.mock.calls.length - 1][1]?.params
+    expect(autoRecoverParams?.cursor).toBeUndefined()
+
+    // Second SNAPSHOT_EXPIRED shows customer-safe fallback (no snapshot jargon) and Refresh resets cursor
+    apiGetMock.mockRejectedValueOnce({
+      response: { status: 410, data: { reason: 'SNAPSHOT_EXPIRED', message: 'Expired' } }
+    })
+    await wrapper.get('[data-testid="empty-state-load-more"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Model list updated')
+    expect(wrapper.text().toLowerCase()).not.toContain('snapshot')
+    expect(wrapper.text()).not.toContain('快照')
 
     apiGetMock.mockResolvedValueOnce({
       data: { items: page1, next_cursor: null }
     })
     const reloadBtn = wrapper
       .findAll('button')
-      .find((btn) => btn.text().includes('Reload latest catalog'))
+      .find((btn) => btn.text().trim() === 'Refresh')
     expect(reloadBtn).toBeTruthy()
     await reloadBtn!.trigger('click')
     await flushPromises()
@@ -170,19 +181,31 @@ describe('Public portal and model plaza', () => {
     expect(lastCallParams?.cursor).toBeUndefined()
   })
 
-  it('preserves pricing table rows on pagination failure and makes See detail badge clickable (P2-2, P3-3)', async () => {
-    const pricingRow = {
-      id: 'm_unpriced_1',
-      provider: 'openai',
-      model: 'custom-vision',
-      display_name: 'Custom Vision',
-      modalities: ['image'],
-      availability_state: 'live',
-      route_state: 'eligible',
-      price_state: 'unpriced'
-    }
+  it('preserves pricing table rows on pagination failure, keeps unpriced clean, and makes tiered detail badge clickable (P2-2, P3-3)', async () => {
+    const pricingRows = [
+      {
+        id: 'm_unpriced_1',
+        provider: 'openai',
+        model: 'custom-vision',
+        display_name: 'Custom Vision',
+        modalities: ['image'],
+        availability_state: 'live',
+        route_state: 'eligible',
+        price_state: 'unpriced'
+      },
+      {
+        id: 'm_tiered_1',
+        provider: 'anthropic',
+        model: 'claude-tiered',
+        display_name: 'Claude Tiered',
+        modalities: ['text'],
+        availability_state: 'live',
+        route_state: 'eligible',
+        billing: { state: 'conditional' }
+      }
+    ]
     apiGetMock.mockResolvedValueOnce({
-      data: { items: [pricingRow], next_cursor: 'cursor_2' }
+      data: { items: pricingRows, next_cursor: 'cursor_2' }
     })
 
     const router = createRouter({
@@ -203,21 +226,29 @@ describe('Public portal and model plaza', () => {
     wrappers.push(wrapper)
     await flushPromises()
 
-    // Modality chips include embedding and realtime
+    // Modality chips include Embeddings, Realtime, and PDF
     expect(wrapper.text()).toContain('Embeddings')
     expect(wrapper.text()).toContain('Realtime')
+    expect(wrapper.text()).toContain('PDF')
 
-    // Clickable RouterLink wrapping See detail badge
-    const inputDetailLink = wrapper.get('[data-testid="pricing-see-detail-input"]')
-    expect(inputDetailLink.attributes('href')).toBe('/model-plaza/m_unpriced_1')
+    // Unpriced row shows Pricing TBD without a View pricing badge; tiered row renders clickable RouterLink
+    expect(wrapper.text()).toContain('Pricing TBD')
+    const inputDetailLinks = wrapper.findAll('[data-testid="pricing-see-detail-input"]')
+    expect(inputDetailLinks).toHaveLength(1)
+    expect(inputDetailLinks[0].attributes('href')).toBe('/model-plaza/m_tiered_1')
+    expect(inputDetailLinks[0].text()).toBe('Tiered')
 
     // Pagination failure keeps loaded table visible
     apiGetMock.mockRejectedValueOnce(new Error('network blip'))
-    const loadMoreBtn = wrapper.findAll('button').find((b) => b.text().includes('Load more rates'))
+    const loadMoreBtn = wrapper.findAll('button').find((b) => b.text().includes('Load more models'))
+    expect(loadMoreBtn).toBeTruthy()
     await loadMoreBtn!.trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('Custom Vision')
-    expect(wrapper.text()).toContain('Could not load more rates')
+    expect(wrapper.text()).toContain('Could not load more models')
+    for (const forbidden of ['pi-ai', '社区', '内置', 'registry', 'snapshot', '快照', '非结算', 'Undeclared', '未声明']) {
+      expect(wrapper.text()).not.toContain(forbidden)
+    }
   })
 
   it('prevents stale window overwrite and retries failed incident drawer without closing it (P2-3)', async () => {
@@ -313,9 +344,12 @@ describe('Public portal and model plaza', () => {
     await retryBtn!.trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('Root cause found')
+    for (const forbidden of ['inc_1', 'Undeclared', 'Unobserved', 'snapshot', '快照', 'registry']) {
+      expect(wrapper.text()).not.toContain(forbidden)
+    }
   })
 
-  it('uses true provider header for slashless live model in PublicHomeView (P2-4)', async () => {
+  it('uses slashless live model in PublicHomeView hero snippet without internal headers (P2-4)', async () => {
     apiGetMock.mockImplementation(async (url: string) => {
       if (url === '/api/v2/public/status') {
         return { data: { overall: 'operational', components: [] } }
@@ -355,13 +389,14 @@ describe('Public portal and model plaza', () => {
     wrappers.push(wrapper)
     await flushPromises()
 
-    expect(wrapper.text()).toContain('x-provider: openai')
-    expect(wrapper.text()).not.toContain('x-provider: gpt-4o')
+    expect(wrapper.text()).toContain('"model":"gpt-4o"')
+    expect(wrapper.text()).not.toContain('x-provider:')
+    expect(wrapper.text()).not.toContain('x-execution-id:')
     expect(wrapper.text()).not.toContain('BYOK credentials credentials')
     expect(wrapper.get('[data-testid="home-vendor-count"]').text()).toBe('1')
   })
 
-  it('counts distinct first-party vendors across multiple relay providers on PublicHomeView while keeping provider header', async () => {
+  it('counts distinct first-party vendors across multiple relay providers on PublicHomeView without leaking relay names', async () => {
     apiGetMock.mockImplementation(async (url: string) => {
       if (url === '/api/v2/public/status') {
         return { data: { overall: 'operational', components: [] } }
@@ -426,10 +461,13 @@ describe('Public portal and model plaza', () => {
 
     expect(wrapper.text()).toContain('Vendors')
     expect(wrapper.get('[data-testid="home-vendor-count"]').text()).toBe('2')
-    expect(wrapper.text()).toContain('x-provider: workbuddy')
+    expect(wrapper.text()).toContain('claude-sonnet-4-5')
+    expect(wrapper.text()).not.toContain('x-provider')
+    expect(wrapper.text()).not.toContain('workbuddy')
+    expect(wrapper.text()).not.toContain('openrouter')
   })
 
-  it('sanitizes documentation_url, avoids duplicate reference_price, fixes training no-substring match, and uses dynamic siteName in PublicModelDetailView', async () => {
+  it('sanitizes documentation_url, suppresses reference_price, guards training no-substring match, and uses dynamic siteName in PublicModelDetailView', async () => {
     apiGetMock.mockResolvedValueOnce({
       data: {
         model: {
@@ -475,23 +513,28 @@ describe('Public portal and model plaza', () => {
 
     // Malicious documentation_url is stripped
     expect(wrapper.find('a[href^="javascript:"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Model Docs')
     expect(wrapper.text()).not.toContain('Provider Docs')
 
-    // Reference price shown once + source shown instead of duplicating price
-    expect(wrapper.text().match(/\$5\.00/g)?.length ?? 0).toBe(1)
-    expect(wrapper.text()).toContain('Community Catalog (pi)')
-    expect(wrapper.text()).toContain('Non-settlement')
-    expect(wrapper.text()).not.toContain('pi-ai')
-    expect(wrapper.text()).not.toContain('On demand')
+    // Third-party reference price & internal provenance/jargon are completely suppressed
+    const text = wrapper.text()
+    expect(text).not.toContain('$5.00')
+    expect(text).not.toContain('Community Catalog')
+    expect(text).not.toContain('Non-settlement')
+    expect(text).not.toContain('pi-ai')
+    expect(text).not.toContain('On demand')
+    expect(text).not.toContain('Undeclared')
+    expect(text).not.toContain('Unobserved')
+    expect(text).not.toContain('snapshot')
 
-    // cannot_opt_out is NOT mislabeled as "Not trained"
-    expect(wrapper.text()).toContain('cannot_opt_out')
-    expect(wrapper.text()).not.toContain('Not trained (cannot_opt_out)')
+    // cannot_opt_out is NOT mislabeled as "Not used for training" and raw enum is not leaked
+    expect(text).not.toContain('Not used for training')
+    expect(text).not.toContain('cannot_opt_out')
 
-    // Image model snippet uses /v1/images/generations, starts collapsed, and notes catalog-only
+    // Image model snippet uses /v1/images/generations, starts collapsed, and uses coming-soon banner
     expect(wrapper.get('[data-testid="detail-quickstart-toggle"]').attributes('aria-expanded')).toBe('false')
-    expect(wrapper.text()).toContain('/v1/images/generations')
-    expect(wrapper.text()).toContain('catalog-only')
+    expect(text).toContain('/v1/images/generations')
+    expect(text).toContain('coming soon')
 
     // Dynamic brand siteName reflected in document.title
     expect(document.title).toBe('GPT Image 1 - Acme AI')
@@ -506,6 +549,7 @@ describe('Public portal and model plaza', () => {
       modalities: ['text'],
       actions: ['text.chat'],
       protocols: ['openai_chat'],
+      regions: ['us', 'eu'],
       availability_state: 'live',
       route_state: 'eligible',
       price_state: 'priced',
@@ -584,22 +628,14 @@ describe('Public portal and model plaza', () => {
       expect(input.classes()).toEqual(expect.arrayContaining(['w-full', 'min-w-0', 'max-w-full']))
     }
     expect(
-      pricingWrapper.get('[data-testid="pricing-availability-filter"]').classes()
-    ).toContain('flex-wrap')
-    expect(
-      pricingWrapper.get('[data-testid="billing-filter-pills-row"]').classes()
-    ).toEqual(expect.arrayContaining(['flex-wrap', 'min-w-0', 'max-w-full']))
-    expect(
       pricingWrapper.get('[data-testid="modality-filter-pills-row"]').classes()
     ).toContain('flex-wrap')
 
-    const pricingTableRegion = pricingWrapper.get('[role="region"][aria-label="Public pricing rate table"]')
+    const pricingTableRegion = pricingWrapper.get('[role="region"][aria-label="Model pricing table"]')
     expect(pricingTableRegion.classes()).toEqual(
       expect.arrayContaining(['overflow-x-auto', 'min-w-0', 'max-w-full'])
     )
-    expect(
-      pricingWrapper.get('[data-testid="pricing-reference-rate-input"]').classes()
-    ).toEqual(expect.arrayContaining(['max-w-full', 'break-words']))
+    expect(pricingWrapper.find('[data-testid="pricing-reference-rate-input"]').exists()).toBe(false)
 
     // 2. PublicModelsView
     await router.push('/model-plaza')
@@ -609,10 +645,12 @@ describe('Public portal and model plaza', () => {
     wrappers.push(plazaWrapper)
     await flushPromises()
 
-    const plazaTableRegion = plazaWrapper.get('[role="region"][aria-label="Model plaza table"]')
+    const plazaTableRegion = plazaWrapper.get('[role="region"][aria-label="Models table"]')
     expect(plazaTableRegion.classes()).toEqual(
       expect.arrayContaining(['overflow-x-auto', 'min-w-0', 'max-w-full'])
     )
+    await plazaWrapper.get('[data-testid="filter-more-toggle"]').trigger('click')
+    await flushPromises()
     expect(plazaWrapper.get('[data-testid="filter-region-group"]').classes()).toEqual(
       expect.arrayContaining(['flex-wrap', 'min-w-0', 'max-w-full'])
     )

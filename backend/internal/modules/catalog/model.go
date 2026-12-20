@@ -150,6 +150,7 @@ type Offer struct {
 
 type Candidate struct {
 	Provider, Model string
+	DescriptiveTask string
 	Offers          []Offer
 	Canonicals      []string
 }

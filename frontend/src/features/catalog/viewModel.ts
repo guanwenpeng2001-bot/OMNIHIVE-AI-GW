@@ -2,7 +2,6 @@ import type { UiTone } from '@/components/ui/types'
 import type {
   CatalogAccessAxisState,
   CatalogBillingState,
-  CatalogFieldProvenance,
   CatalogMetrics,
   CatalogModelDetail,
   CatalogModelSummary,
@@ -14,7 +13,7 @@ import { getCatalogCopy } from './copy'
 import { formatVendorLabel, resolveCatalogModelVendor } from './vendors'
 import {
   extractDisplayModalities,
-  formatCatalogOriginLabel,
+  formatAdminOriginLabel,
   formatContextTokens,
   normalizeCatalogOriginKind,
   originTone,
@@ -165,17 +164,30 @@ function normalizeBillingReasonLabel(
   if (!reason) return null
   const copy = getCatalogCopy(isZh)
   const key = String(reason).trim().toLowerCase() as keyof typeof copy.billing.reasons
-  if (key in copy.billing.reasons) {
+  if (Object.prototype.hasOwnProperty.call(copy.billing.reasons, key)) {
     return copy.billing.reasons[key]
   }
-  return String(reason)
+  return null
 }
 
 function resolveOriginAxis(
   summary: CatalogModelSummary,
   detail: CatalogModelDetail | null | undefined,
-  isZh: boolean
+  isZh: boolean,
+  perspective: CatalogViewPerspective
 ): CatalogModelVM['origin'] {
+  if (perspective !== 'admin') {
+    return {
+      state: 'unknown',
+      kinds: [],
+      badges: [],
+      primaryKind: null,
+      primaryBadge: null,
+      candidate: summary.source?.candidate ?? null,
+      discovered: summary.source?.discovered ?? null
+    }
+  }
+
   const rawKinds = summary.source?.kinds ?? []
   const extraOrigin = (summary as { catalog_origin?: string | null }).catalog_origin
   const candidateKinds = extraOrigin ? [...rawKinds, extraOrigin] : rawKinds
@@ -202,7 +214,7 @@ function resolveOriginAxis(
   const orderedKinds = ORIGIN_PRIORITY.filter((k) => normalized.has(k))
   const badges: OriginBadgeVM[] = orderedKinds.map((kind) => ({
     kind,
-    label: formatCatalogOriginLabel(kind, isZh),
+    label: formatAdminOriginLabel(kind, isZh),
     tone: originTone(kind)
   }))
   const primaryKind = orderedKinds[0] ?? null
@@ -239,41 +251,34 @@ function resolveAvailabilityAxis(
   let state: ViewModelAvailabilityState = 'unknown'
   let publication: CatalogPublicationState = 'unknown'
   let access: CatalogAccessAxisState = 'unknown'
-  let reason: string | null = null
+  let rawReason: string | null = null
 
   if (summary.availability) {
     const rawState = String(summary.availability.state ?? '').trim().toLowerCase()
     publication = normalizePublication(summary.availability.publication)
     access = normalizeAccess(summary.availability.access)
-    reason = summary.availability.reason ?? null
+    rawReason = summary.availability.reason ?? null
 
     if (rawState === 'live') {
       state = 'live'
     } else if (rawState === 'requires_scope') {
-      if (
-        publication === 'unpublished' ||
-        isCatalogOnlyReason(reason)
-      ) {
+      if (publication === 'unpublished' || isCatalogOnlyReason(rawReason)) {
         state = 'catalog_only'
-      } else if (perspective === 'public') {
-        // Anonymous advertised routable offers carry
-        // availability.state=requires_scope on wire; public plaza/pricing renders them as normal 可调用/Available.
-        state = 'live'
       } else {
         state = 'requires_scope'
       }
     } else if (rawState === 'unavailable') {
       if (
-        reason === 'published_without_eligible_binding' ||
-        (publication === 'published' && reason !== 'access_denied' && reason !== 'no_eligible_binding')
+        rawReason === 'published_without_eligible_binding' ||
+        (publication === 'published' && rawReason !== 'access_denied' && rawReason !== 'no_eligible_binding')
       ) {
-        state = 'listed_unrouted'
+        state = perspective === 'admin' ? 'listed_unrouted' : 'unavailable'
       } else if (
-        isCatalogOnlyReason(reason) ||
+        isCatalogOnlyReason(rawReason) ||
         (publication === 'unpublished' && origin.candidate === true && origin.discovered !== true)
       ) {
         state = 'catalog_only'
-      } else if (reason === 'eligibility_incomplete') {
+      } else if (rawReason === 'eligibility_incomplete') {
         state = 'unknown'
       } else {
         state = 'unavailable'
@@ -282,7 +287,6 @@ function resolveAvailabilityAxis(
       state = 'unknown'
     }
   } else if (summary.availability_state) {
-    // Legacy v0.3.3 fallback: honor ONLY explicit availability_state; NEVER guess from price_state/route_state.
     const explicit = String(summary.availability_state).trim().toLowerCase()
     if (explicit === 'live') {
       state = 'live'
@@ -290,10 +294,10 @@ function resolveAvailabilityAxis(
     } else if (explicit === 'catalog_only') {
       state = 'catalog_only'
     } else if (explicit === 'listed_unrouted') {
-      state = 'listed_unrouted'
+      state = perspective === 'admin' ? 'listed_unrouted' : 'unavailable'
       publication = 'published'
     } else if (explicit === 'requires_scope') {
-      state = perspective === 'public' ? 'live' : 'requires_scope'
+      state = 'requires_scope'
     } else if (explicit === 'unavailable') {
       state = 'unavailable'
     } else {
@@ -302,13 +306,13 @@ function resolveAvailabilityAxis(
   }
 
   const badge = buildAvailabilityBadge(state, copy, perspective)
-  const summarySentence = buildAvailabilitySentence(state, reason, copy)
+  const summarySentence = buildAvailabilitySentence(state, rawReason, copy)
 
   return {
     state,
     publication,
     access,
-    reason,
+    reason: perspective === 'admin' ? rawReason : null,
     badge,
     summarySentence,
     isCallable: state === 'live'
@@ -356,7 +360,7 @@ function buildAvailabilitySentence(
       if (reason === 'candidate_only' || reason === 'platform_catalog') {
         return copy.availability.sentences.catalogOnlyPlatform
       }
-      return copy.availability.sentences.catalogOnlyDefault
+      return copy.availability.sentences.catalogOnly
     case 'unavailable':
       return copy.availability.sentences.unavailable
     default:
@@ -366,19 +370,19 @@ function buildAvailabilitySentence(
 
 function resolveReferencePriceVM(
   rawRef: CatalogReferencePrice | null | undefined,
-  isZh: boolean
+  isZh: boolean,
+  perspective: CatalogViewPerspective
 ): ReferencePriceVM | null {
-  if (!rawRef) return null
+  if (perspective !== 'admin' || !rawRef) return null
   const inputRate = rawRef.input_rate ?? null
   const outputRate = rawRef.output_rate ?? null
   if (!inputRate && !outputRate && !rawRef.source) {
     return null
   }
-  const copy = getCatalogCopy(isZh)
   const inputFormatted = inputRate ? publicTokenPrice(inputRate, 'adaptive', isZh) : null
   const outputFormatted = outputRate ? publicTokenPrice(outputRate, 'adaptive', isZh) : null
   const sourceRaw = rawRef.source?.trim() || null
-  const sourceLabel = formatCatalogOriginLabel(sourceRaw, isZh)
+  const sourceLabel = formatAdminOriginLabel(sourceRaw, isZh)
   return {
     inputRate,
     outputRate,
@@ -386,15 +390,25 @@ function resolveReferencePriceVM(
     outputDisplay: outputFormatted && outputFormatted !== '—' ? outputFormatted : null,
     sourceRaw,
     sourceLabel,
-    disclaimer: copy.billing.nonSettlementShort,
-    disclaimerFull: copy.billing.nonSettlementFull
+    disclaimer: isZh ? '非网关结算价' : 'Non-settlement',
+    disclaimerFull: isZh ? '仅供参考，非网关结算价' : 'Indicative reference only · Non-settlement rate'
   }
+}
+
+function formatFromMinRate(rate: CatalogRate | null, isZh: boolean): string | null {
+  if (!rate) return null
+  const formatted = publicTokenPrice(rate, 'adaptive', isZh)
+  if (!formatted || formatted === '—' || formatted === '免费' || formatted === 'Free') {
+    return null
+  }
+  return isZh ? `${formatted} 起` : `From ${formatted}`
 }
 
 function resolveBillingAxis(
   summary: CatalogModelSummary,
   detail: CatalogModelDetail | null | undefined,
-  isZh: boolean
+  isZh: boolean,
+  perspective: CatalogViewPerspective
 ): CatalogModelVM['billing'] {
   const copy = getCatalogCopy(isZh)
   const salePrice = summary.billing?.sale_price ?? null
@@ -403,9 +417,9 @@ function resolveBillingAxis(
   const additionalRates = salePrice?.additional_rates ?? detail?.additional_rates ?? []
   const timeBands = salePrice?.time_bands ?? detail?.time_bands ?? []
   const rawRef = summary.billing?.reference_price ?? detail?.reference_price ?? null
-  const reference = resolveReferencePriceVM(rawRef, isZh)
-  const priceSource = salePrice?.source ?? detail?.price_source ?? null
-  const priceVersion = salePrice?.price_version ?? detail?.price_version ?? null
+  const reference = resolveReferencePriceVM(rawRef, isZh, perspective)
+  const priceSource = perspective === 'admin' ? (salePrice?.source ?? detail?.price_source ?? null) : null
+  const priceVersion = perspective === 'admin' ? (salePrice?.price_version ?? detail?.price_version ?? null) : null
   const reason = summary.billing?.reason ?? null
   const reasonLabel = normalizeBillingReasonLabel(reason, isZh)
 
@@ -426,21 +440,27 @@ function resolveBillingAxis(
       inputDisplay = copy.billing.free
       outputDisplay = copy.billing.free
       break
-    case 'conflict':
+    case 'conflict': {
       pricingMode = 'varies'
-      modeBadge = { label: copy.billing.varies, tone: 'info' }
-      inputDisplay = copy.billing.varies
-      outputDisplay = copy.billing.varies
+      const fromInput = formatFromMinRate(inputRate, isZh)
+      const fromOutput = formatFromMinRate(outputRate, isZh)
+      modeBadge = { label: fromInput ?? copy.billing.varies, tone: 'warning' }
+      inputDisplay = fromInput ?? copy.billing.varies
+      outputDisplay = fromOutput ?? copy.billing.varies
       break
+    }
     case 'conditional':
-      pricingMode = 'conditional'
-      modeBadge = { label: copy.billing.conditional, tone: 'info' }
-      inputDisplay = inputRate ? publicTokenPrice(inputRate, 'adaptive', isZh) : copy.billing.conditional
-      outputDisplay = outputRate ? publicTokenPrice(outputRate, 'adaptive', isZh) : copy.billing.conditional
+      pricingMode = perspective === 'admin' ? 'conditional' : 'tiered'
+      modeBadge = { label: copy.billing.tiered, tone: 'info' }
+      inputDisplay = inputRate ? publicTokenPrice(inputRate, 'adaptive', isZh) : copy.billing.tiered
+      outputDisplay = outputRate ? publicTokenPrice(outputRate, 'adaptive', isZh) : copy.billing.tiered
       break
     case 'partial':
       pricingMode = 'partial'
-      modeBadge = { label: copy.billing.partial, tone: 'warning' }
+      modeBadge =
+        perspective === 'admin'
+          ? { label: isZh ? '部分已定价' : 'Partially priced', tone: 'warning' }
+          : null
       inputDisplay = inputRate ? publicTokenPrice(inputRate, 'adaptive', isZh) : '—'
       outputDisplay = outputRate ? publicTokenPrice(outputRate, 'adaptive', isZh) : '—'
       break
@@ -459,7 +479,7 @@ function resolveBillingAxis(
       outputDisplay = outputRate ? publicTokenPrice(outputRate, 'adaptive', isZh) : '—'
       break
     case 'unpriced':
-      pricingMode = reference ? 'reference_only' : 'unpriced'
+      pricingMode = perspective === 'admin' && reference ? 'reference_only' : 'unpriced'
       modeBadge = { label: copy.billing.unpriced, tone: 'neutral' }
       inputDisplay = '—'
       outputDisplay = '—'
@@ -513,19 +533,20 @@ export function toCatalogModelVM(
 ): CatalogModelVM {
   const isZh = Boolean(options.isZh)
   const perspective: CatalogViewPerspective = options.perspective ?? 'public'
-  const origin = resolveOriginAxis(summary, detail, isZh)
+  const origin = resolveOriginAxis(summary, detail, isZh, perspective)
   const availability = resolveAvailabilityAxis(summary, origin, isZh, perspective)
-  const billing = resolveBillingAxis(summary, detail, isZh)
+  const billing = resolveBillingAxis(summary, detail, isZh, perspective)
   const commonFact =
     detail?.common_facts && !Array.isArray(detail.common_facts) ? detail.common_facts : null
   const primaryModelFact =
     detail?.model_facts?.find((entry) => entry.state === 'fresh') ?? detail?.model_facts?.[0] ?? null
-  const contextTokens = commonFact?.context_tokens ?? primaryModelFact?.context_tokens ?? summary.context_tokens ?? null
+  const contextTokens =
+    commonFact?.context_tokens ?? primaryModelFact?.context_tokens ?? summary.context_tokens ?? null
   const resolvedModalities = commonFact?.modalities?.length
     ? commonFact.modalities
     : primaryModelFact?.modalities?.length
       ? primaryModelFact.modalities
-    : (summary.modalities ?? [])
+      : (summary.modalities ?? [])
 
   const resolvedVendor = resolveCatalogModelVendor(summary)
 
@@ -534,11 +555,11 @@ export function toCatalogModelVM(
     canonicalId: summary.canonical_id ?? null,
     model: summary.model,
     displayName: summary.display_name || summary.model || summary.id,
-    provider: publicValue(summary.provider, isZh ? '未声明' : 'Undeclared'),
+    provider: publicValue(summary.provider, ''),
     vendor: resolvedVendor,
-    vendorLabel: formatVendorLabel(resolvedVendor, isZh, isZh ? '未声明' : 'Undeclared'),
-    catalogVersion: summary.catalog_version ?? null,
-    observedAt: summary.observed_at ?? null,
+    vendorLabel: formatVendorLabel(resolvedVendor, isZh, isZh ? '其他' : 'Other'),
+    catalogVersion: perspective === 'admin' ? (summary.catalog_version ?? null) : null,
+    observedAt: perspective === 'admin' ? (summary.observed_at ?? null) : null,
     contextTokens,
     contextDisplay: formatContextTokens(contextTokens),
     modalities: resolvedModalities,
@@ -550,7 +571,7 @@ export function toCatalogModelVM(
     actions: summary.actions ?? [],
     regions: summary.regions ?? [],
     maturity: summary.maturity ?? 'unknown',
-    evidenceState: summary.evidence_state ?? 'unknown',
+    evidenceState: perspective === 'admin' ? (summary.evidence_state ?? 'unknown') : 'unknown',
     metrics: detail?.metrics ?? null,
     origin,
     availability,
@@ -566,20 +587,10 @@ export interface CatalogProvenanceItemVM {
   observedAt: string | null
 }
 
+/** @deprecated Internal field provenance is not shown on customer views. */
 export function resolveDetailProvenanceMap(
-  detail: CatalogModelDetail | null | undefined,
-  isZh = false
+  _detail: CatalogModelDetail | null | undefined,
+  _isZh = false
 ): Record<string, CatalogProvenanceItemVM> {
-  const map: Record<string, CatalogProvenanceItemVM> = {}
-  for (const item of (detail?.provenance ?? []) as CatalogFieldProvenance[]) {
-    if (!item?.field) continue
-    const rawSource = item.source_kind ?? null
-    map[item.field] = {
-      field: item.field,
-      state: item.state || 'unknown',
-      sourceLabel: formatCatalogOriginLabel(rawSource, isZh),
-      observedAt: item.observed_at ?? null
-    }
-  }
-  return map
+  return {}
 }

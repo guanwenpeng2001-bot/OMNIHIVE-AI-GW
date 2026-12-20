@@ -149,7 +149,7 @@ func publicVendorFromPublisher(publisher string) (string, bool) {
 		return "reka", true
 	case "thinkingmachines":
 		return "thinking-machines", true
-	case "aion-labs", "elorian", "fireworks", "inference-net", "juice", "kt", "morph", "motif-technologies", "nex-agi", "particle-ai", "perceptron", "prime-intellect", "prism-ml", "radixark", "reflection", "relace", "ricursiveai", "scaledown", "writer":
+	case "aion-labs", "assemblyai", "baai", "black-forest-labs", "deepgram", "elevenlabs", "elorian", "fireworks", "fish-audio", "heygen", "inference-net", "juice", "klingai", "kt", "microsoft", "morph", "motif-technologies", "nex-agi", "particle-ai", "perceptron", "prime-intellect", "prism-ml", "radixark", "recraft", "reflection", "relace", "ricursiveai", "runway", "scaledown", "writer":
 		return strings.ToLower(strings.TrimSpace(publisher)), true
 	default:
 		return "", false
@@ -184,11 +184,13 @@ func publicVendorFromPrefix(name string) (string, bool) {
 	switch {
 	case hasVendorPrefix(name, "deepseek-"):
 		return "deepseek", true
-	case hasVendorPrefix(name, "nemotron-", "nvidia-nemotron-") || strings.Contains(name, "-nemotron-"):
+	case hasVendorPrefix(name, "nemotron-", "nvidia-nemotron-", "magpie-tts-") || strings.Contains(name, "-nemotron-"):
 		return "nvidia", true
 	case hasVendorPrefix(name, "anthropic.claude-", "claude-"):
 		return "anthropic", true
-	case hasVendorPrefix(name, "gpt-", "chatgpt-", "codex-", "text-embedding-", "text-moderation-", "omni-moderation-", "dall-e-", "gpt-image-", "tts-", "whisper-") || hasOpenAISeriesName(name):
+	case hasVendorPrefix(name, "text-embedding-v"):
+		return "alibaba", true
+	case hasVendorPrefix(name, "gpt-", "chatgpt-", "codex-", "text-embedding-", "text-moderation-", "omni-moderation-", "dall-e-", "gpt-image-", "sora-", "tts-", "whisper-") || hasOpenAISeriesName(name):
 		return "openai", true
 	case hasVendorPrefix(name, "gemini-", "gemma-", "learnlm-", "veo-", "imagen-", "deep-research-"):
 		return "google", true
@@ -196,9 +198,9 @@ func publicVendorFromPrefix(name string) (string, bool) {
 		return "xai", true
 	case name == "k3" || name == "k3-256k" || hasVendorPrefix(name, "k3.", "kimi-", "moonshot-"):
 		return "moonshot", true
-	case hasVendorPrefix(name, "glm-", "zai-glm-"):
+	case name == "embedding-2" || name == "embedding-3" || hasVendorPrefix(name, "glm-", "zai-glm-", "cogview-", "cogvideox-"):
 		return "zhipu", true
-	case hasQwenFamilyName(name):
+	case hasQwenFamilyName(name) || hasVendorPrefix(name, "wanx", "wan2.", "wan3.", "happywan", "happyhorse-", "z-image", "tongyi-"):
 		return "alibaba", true
 	case hasVendorPrefix(name, "mimo-"):
 		return "xiaomi", true
@@ -210,22 +212,36 @@ func publicVendorFromPrefix(name string) (string, bool) {
 		return "ant", true
 	case hasVendorPrefix(name, "longcat-"):
 		return "meituan", true
-	case name == "tc-code" || hasVendorPrefix(name, "hunyuan-", "hy-", "tc-code-") || (len(name) > 2 && name[:2] == "hy" && name[2] >= '0' && name[2] <= '9'):
+	case name == "tc-code" || hasVendorPrefix(name, "hunyuan-", "hy-", "tc-code-", "kinfra-") || (len(name) > 2 && name[:2] == "hy" && name[2] >= '0' && name[2] <= '9'):
 		return "tencent", true
 	case hasVendorPrefix(name, "ernie-", "qianfan-"):
 		return "baidu", true
-	case hasVendorPrefix(name, "doubao-", "skylark-", "seed-", "dola-seed-", "coze-", "ui-tars-"):
+	case hasVendorPrefix(name, "doubao-", "skylark-", "seed-", "dola-seed-", "seedance-", "seedream-", "dreamina-", "coze-", "ui-tars-"):
 		return "bytedance", true
 	case hasVendorPrefix(name, "mistral-", "mixtral-", "codestral-", "pixtral-", "ministral-", "voxtral-", "devstral-", "magistral-", "open-mistral-", "open-mixtral-"):
 		return "mistral", true
-	case hasVendorPrefix(name, "minimax-", "abab5", "abab6", "abab7"):
+	case name == "image-01" || hasVendorPrefix(name, "minimax-", "abab5", "abab6", "abab7", "hailuo-", "image-01-", "speech-02-", "speech-2."):
 		return "minimax", true
 	case hasVendorPrefix(name, "nova-", "titan-", "ergo-"):
 		return "amazon", true
-	case hasVendorPrefix(name, "command-", "c4ai-aya-", "tiny-aya-", "aya-", "north-"):
+	case hasVendorPrefix(name, "command-", "c4ai-aya-", "tiny-aya-", "aya-", "north-", "cohere-transcribe-", "embed-v4", "embed-v5", "embed-english-", "embed-multilingual-"):
 		return "cohere", true
-	case name == "sonar" || name == "r1-1776" || hasVendorPrefix(name, "sonar-", "r1-1776-"):
+	case name == "sonar" || name == "r1-1776" || hasVendorPrefix(name, "sonar-", "r1-1776-", "pplx-embed-"):
 		return "perplexity", true
+	case hasVendorPrefix(name, "flux-", "flux.", "flux_"):
+		return "black-forest-labs", true
+	case hasVendorPrefix(name, "kling-"):
+		return "klingai", true
+	case hasVendorPrefix(name, "eleven_", "eleven-"):
+		return "elevenlabs", true
+	case hasVendorPrefix(name, "recraft-"):
+		return "recraft", true
+	case hasVendorPrefix(name, "assemblyai-"):
+		return "assemblyai", true
+	case hasVendorPrefix(name, "bge-"):
+		return "baai", true
+	case hasVendorPrefix(name, "morph-"):
+		return "morph", true
 	case hasVendorPrefix(name, "solar-"):
 		return "upstage", true
 	case name == "mercury" || hasVendorPrefix(name, "mercury-"):

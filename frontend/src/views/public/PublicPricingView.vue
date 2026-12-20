@@ -1,21 +1,28 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { RouterLink, useRouter } from 'vue-router'
+import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import PublicShell from '@/components/layout/PublicShell.vue'
 import CatalogFilterBar from '@/components/catalog/CatalogFilterBar.vue'
-import ModelOriginBadge from '@/components/catalog/ModelOriginBadge.vue'
 import ModelPriceCell from '@/components/catalog/ModelPriceCell.vue'
 import ModelStatusBadge from '@/components/catalog/ModelStatusBadge.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import VendorIcon from '@/components/common/VendorIcon.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
+import CopyButton from '@/components/ui/CopyButton.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ErrorState from '@/components/ui/ErrorState.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useCatalogBrowser } from '@/composables/useCatalogBrowser'
-import { getCatalogCopy } from '@/features/catalog/copy'
+import {
+  formatCompareBarCounter,
+  formatCompareBarCta,
+  getCatalogCopy
+} from '@/features/catalog/copy'
+import { modalityLabel, modalityTone } from '@/features/catalog/statusPresentation'
+import type { CatalogModelVM } from '@/features/catalog/viewModel'
 import {
   addRationals,
   currencyPrefixFor,
@@ -30,16 +37,13 @@ import { extractApiErrorMessage } from '@/utils/apiError'
 const { locale } = useI18n()
 const isZh = computed(() => String(locale?.value ?? '').startsWith('zh'))
 const copy = computed(() => getCatalogCopy(isZh.value))
-const router = useRouter()
 const authStore = useAuthStore()
 const filterBarRef = ref<InstanceType<typeof CatalogFilterBar> | null>(null)
 
 const {
   MAX_SNAPSHOT_RESET_ATTEMPTS,
-  viewModels,
   displayedViewModels,
   nextCursor,
-  asOf,
   loading,
   loadingMore,
   error,
@@ -50,12 +54,12 @@ const {
   sort,
   availabilityState,
   billingFilter,
-  originFilter,
   activeModalityPill,
   viewMode,
-  selectedModalities,
+  selectedActions,
   selectedProtocols,
-  providers,
+  selectedRegions,
+  selectedRetentions,
   vendors,
   vendorOptions,
   compareIds,
@@ -67,7 +71,6 @@ const {
   toggleFilterByKey,
   selectAvailabilityState,
   selectBillingFilter,
-  selectOriginFilter,
   selectModalityPill,
   setSort,
   setViewMode,
@@ -99,61 +102,116 @@ const estimatorPresets = computed(() => [
   },
   {
     id: 'team',
-    label: isZh.value ? '团队开发' : 'Team Coding',
+    label: isZh.value ? '团队日常' : 'Team',
     inputM: 10,
     outputM: 3,
     runs: 30
   },
   {
     id: 'production',
-    label: isZh.value ? '生产集群' : 'Production',
+    label: isZh.value ? '生产环境' : 'Production',
     inputM: 50,
     outputM: 15,
     runs: 30
   }
 ])
 
-const billingModeCards = computed(() => [
+interface BillingModeHighlight {
+  text: string
+  tooltip?: string
+  tooltipLabel?: string
+}
+
+interface BillingModeCard {
+  id: string
+  badge: string
+  tone: 'info' | 'accent' | 'success'
+  title: string
+  titleTooltip?: string
+  summary: string
+  highlights: BillingModeHighlight[]
+}
+
+const billingModeCards = computed<BillingModeCard[]>(() => [
   {
     id: 'payg',
-    badge: isZh.value ? '弹性按量' : 'Pay-as-you-go',
-    tone: 'info' as const,
-    title: isZh.value ? '按量计费 (Pay-as-you-go)' : 'Pay-as-you-go Metering',
+    badge: isZh.value ? '按量计费' : 'Pay as you go',
+    tone: 'info',
+    title: isZh.value ? '按量计费' : 'Pay as you go',
     summary: isZh.value
-      ? '按实际消耗的 Input / Output Token 精确十进制结算，零最低消费，每次请求均绑定冻结的费率快照版本。'
-      : 'Exact decimal settlement per Input / Output token with zero minimum commit. Every request locks its active price version at dispatch.',
+      ? '按实际输入与输出 Token 用量计费，无最低消费，用多少付多少。'
+      : 'Pay only for the input and output tokens you use, with no minimum commitment.',
     highlights: isZh.value
-      ? ['单次请求透明回执与成本对账', '支持按项目/密钥设置预算上限', '适合探索评估与波峰波谷生产流量']
-      : ['Per-request receipt & cost reconciliation', 'Project and API key budget guardrails', 'Ideal for prototyping & bursty production workloads']
+      ? [
+          { text: '每次调用均提供清晰费用明细' },
+          { text: '支持为项目与 API 密钥设置消费上限' },
+          { text: '适合原型验证与弹性业务流量' }
+        ]
+      : [
+          { text: 'Detailed cost breakdown for every request' },
+          { text: 'Spend limits per project and API key' },
+          { text: 'Flexible for prototyping and variable traffic' }
+        ]
   },
   {
     id: 'subscription',
-    badge: isZh.value ? '周期配额' : 'Subscription',
-    tone: 'accent' as const,
-    title: isZh.value ? '订阅套餐 (Subscription Plans)' : 'Subscription & Coding Plans',
+    badge: isZh.value ? '订阅制' : 'Subscription',
+    tone: 'accent',
+    title: isZh.value ? '订阅套餐' : 'Subscription Plans',
     summary: isZh.value
-      ? '固定月度/周期额度与阶梯折扣，内置 5 小时 / 日 / 周滑动窗口配额调度，助力研发团队平滑控制支出。'
-      : 'Predictable recurring quotas with tiered discounts and 5h / daily / weekly rolling window protection for steady team usage.',
+      ? '按月或按周期购买固定额度，享阶梯折扣，轻松锁定团队预算。'
+      : 'Predictable monthly or recurring quotas with volume discounts for steady team usage.',
     highlights: isZh.value
-      ? ['适配 Claude Code / Codex CLI / Cursor 高频编码', '可叠加多套餐自动路由与配额续期', '支持兑换码与自助在线续订']
-      : ['Tailored for Claude Code, Codex CLI & Cursor workflows', 'Stackable plans with automatic quota routing', 'Supports redemption codes and self-serve renewals']
+      ? [
+          { text: '适配 Claude Code、Codex CLI、Cursor 等高频开发场景' },
+          {
+            text: '支持滚动周期额度刷新与多套餐叠加',
+            tooltip: '套餐额度按滚动周期（如每 5 小时、每日或每周）自动刷新，保障团队持续使用。',
+            tooltipLabel: '滚动周期额度说明'
+          },
+          { text: '支持兑换码激活与在线自助续订' }
+        ]
+      : [
+          { text: 'Ideal for Claude Code, Codex CLI, and Cursor workflows' },
+          {
+            text: 'Rolling quota refreshes with stackable plans',
+            tooltip: 'Quotas refresh automatically on a rolling schedule (e.g., every 5 hours, daily, or weekly) for steady team usage.',
+            tooltipLabel: 'Rolling quotas help'
+          },
+          { text: 'Supports redemption codes and self-serve billing' }
+        ]
   },
   {
     id: 'byok',
-    badge: isZh.value ? '自带凭据' : 'BYOK',
-    tone: 'success' as const,
-    title: isZh.value ? '自带上游凭据 (BYOK)' : 'BYOK Credential',
+    badge: isZh.value ? '自带密钥' : 'BYOK',
+    tone: 'success',
+    title: isZh.value ? '自带厂商密钥 (BYOK)' : 'Bring Your Own Key (BYOK)',
+    titleTooltip: isZh.value
+      ? '接入您已有的模型厂商 API 密钥，通过 OmniHive 统一调用并管理用量，模型费用直接结算至您的厂商账户。'
+      : 'Use your existing provider API keys through OmniHive for unified access and usage tracking; model usage is billed directly by your provider.',
     summary: isZh.value
-      ? '在工作空间直接托管自有上游 API Key 或企业账户，零加价复用网关统一协议转换、智能路由、审计与故障切换。'
-      : 'Connect your own upstream provider keys or enterprise seats while inheriting unified routing, fallback, rate limits, and audit telemetry.',
+      ? '接入您自己的模型厂商 API 密钥，使用统一接口、用量统计与故障切换。'
+      : 'Connect your own provider API keys while getting a unified API, usage analytics, and automatic failover.',
     highlights: isZh.value
-      ? ['上游 Token 费用直结您的供应商账单', '支持工作空间级权限与凭据隔离', '兼容多区域合规策略与零留存约束']
-      : ['Upstream token spend settles directly with your vendor', 'Workspace-isolated credential vault and RBAC', 'Enforces regional routing & zero-retention policies']
+      ? [
+          { text: '模型费用直接结算至您的厂商账户' },
+          { text: '工作空间独立加密管理密钥与权限' },
+          { text: '支持数据区域与零留存合规设置' }
+        ]
+      : [
+          { text: 'Model usage is billed directly by your provider' },
+          { text: 'Encrypted workspace-level key isolation and access control' },
+          { text: 'Supports regional compliance and zero-data-retention policies' }
+        ]
   }
 ])
 
+function visibleModalities(vm: CatalogModelVM): string[] {
+  return vm.displayModalities.filter((mod) => Boolean(modalityLabel(mod, isZh.value))).slice(0, 4)
+}
+
 const estimatableModels = computed(() =>
-  viewModels.value.filter(
+  displayedViewModels.value.filter(
     (vm) =>
       vm.billing.isEstimatable &&
       (vm.billing.isFree ||
@@ -306,7 +364,7 @@ function applyEstimatorPreset(preset: { inputM: number; outputM: number; runs: n
 }
 
 function handleToggleFilter(
-  kind: 'modality' | 'protocol' | 'provider' | 'vendor' | 'region' | 'retention',
+  kind: 'modality' | 'protocol' | 'vendor' | 'region' | 'retention',
   value: string
 ): void {
   toggleFilterByKey(kind, value)
@@ -316,21 +374,17 @@ function handleEmptyClearFilters(): void {
   if (
     query.value.trim() ||
     billingFilter.value !== 'all' ||
-    originFilter.value !== 'all' ||
     activeModalityPill.value !== 'all' ||
     vendors.value.length > 0 ||
-    providers.value.length > 0 ||
-    selectedModalities.value.length > 0 ||
-    selectedProtocols.value.length > 0
+    selectedActions.value.length > 0 ||
+    selectedProtocols.value.length > 0 ||
+    selectedRegions.value.length > 0 ||
+    selectedRetentions.value.length > 0
   ) {
     resetFilters()
     return
   }
   clearAllFiltersIncludingAvailability()
-}
-
-function openConsoleEmptyAction(): void {
-  void router.push(authStore.isAuthenticated ? '/dashboard' : '/login')
 }
 
 function handleShortcut(event: KeyboardEvent): void {
@@ -366,16 +420,16 @@ onBeforeUnmount(() => {
     <header class="flex flex-wrap items-end justify-between gap-4 border-b border-oh-default pb-6">
       <div class="min-w-0">
         <p class="font-mono text-xs uppercase tracking-[0.18em] text-oh-muted">
-          {{ isZh ? '透明计费 · PRICING' : 'TRANSPARENT PRICING' }}
+          {{ isZh ? '模型定价' : 'PRICING' }}
         </p>
         <h1 class="mt-3 text-3xl font-semibold tracking-tight text-oh-primary sm:text-4xl">
-          {{ isZh ? '计费方案与模型费率' : 'Pricing & Rate Directory' }}
+          {{ isZh ? '定价方案' : 'Pricing' }}
         </h1>
         <p class="mt-2 max-w-[68ch] text-sm text-oh-secondary">
           {{
             isZh
-              ? '所有费率直接映射自服务端当前生效的销售价格目录。未定价或参考价模型不会进入估算总额，参考价始终标明「非网关结算价」。'
-              : 'Published sale rates mirror active gateway tariffs. Unpriced or reference-only models are excluded from calculator totals, and Community Catalog (pi) rates stay clearly labeled non-settlement.'
+              ? '按每百万 Token 清晰计价，支持按量付费、订阅套餐与自带密钥。'
+              : 'Simple per-million-token pricing across all supported models. Pay as you go, subscribe, or bring your own keys.'
           }}
         </p>
       </div>
@@ -390,21 +444,21 @@ onBeforeUnmount(() => {
         >
           {{
             compareIds.length
-              ? (isZh ? `横向对比 (${compareIds.length})` : `Compare (${compareIds.length})`)
-              : (isZh ? '多模型对比' : 'Compare models')
+              ? (isZh ? `对比 (${compareIds.length})` : `Compare (${compareIds.length})`)
+              : (isZh ? '对比模型' : 'Compare models')
           }}
         </RouterLink>
         <RouterLink
           to="/model-plaza"
           class="oh-focus-ring inline-flex h-9 items-center rounded-oh-md border border-oh-default bg-oh-surface px-3.5 text-xs font-medium text-oh-secondary hover:border-oh-strong hover:text-oh-primary"
         >
-          {{ isZh ? '返回模型广场' : 'Browse Model Plaza' }}
+          {{ isZh ? '浏览模型广场' : 'Browse models' }}
         </RouterLink>
         <RouterLink
           :to="authStore.isAuthenticated ? '/purchase' : '/register'"
           class="oh-focus-ring inline-flex h-9 items-center rounded-oh-md bg-[var(--oh-accent,#f59e0b)] px-4 text-xs font-semibold text-slate-950 hover:opacity-90"
         >
-          {{ authStore.isAuthenticated ? (isZh ? '控制台充值 / 购买套餐' : 'Purchase & Top Up') : (isZh ? '注册开始使用' : 'Get Started') }}
+          {{ authStore.isAuthenticated ? (isZh ? '充值 / 购买套餐' : 'Top up') : (isZh ? '免费注册' : 'Get started') }}
         </RouterLink>
       </div>
     </header>
@@ -417,13 +471,27 @@ onBeforeUnmount(() => {
       >
         <div>
           <Badge :tone="card.tone" size="xs" variant="subtle">{{ card.badge }}</Badge>
-          <h2 class="mt-3 text-base font-semibold text-oh-primary">{{ card.title }}</h2>
+          <h2 class="mt-3 flex items-center gap-1.5 text-base font-semibold text-oh-primary">
+            <span>{{ card.title }}</span>
+            <HelpTooltip
+              v-if="card.titleTooltip"
+              :content="card.titleTooltip"
+              :aria-label="card.title"
+            />
+          </h2>
           <p class="mt-2 text-xs leading-relaxed text-oh-secondary">{{ card.summary }}</p>
         </div>
         <ul class="mt-4 space-y-1.5 border-t border-oh-subtle pt-3 text-xs text-oh-secondary">
-          <li v-for="point in card.highlights" :key="point" class="flex items-start gap-2">
-            <span class="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--oh-accent,#f59e0b)]" />
-            <span>{{ point }}</span>
+          <li v-for="point in card.highlights" :key="point.text" class="flex items-start gap-2">
+            <span class="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--oh-accent,#f59e0b)]" />
+            <span class="inline-flex flex-wrap items-center gap-1">
+              <span>{{ point.text }}</span>
+              <HelpTooltip
+                v-if="point.tooltip"
+                :content="point.tooltip"
+                :aria-label="point.tooltipLabel || point.text"
+              />
+            </span>
           </li>
         </ul>
       </article>
@@ -432,15 +500,15 @@ onBeforeUnmount(() => {
     <section
       class="min-w-0 max-w-full rounded-oh-md border border-oh-default bg-oh-surface p-5"
       data-testid="pricing-estimator"
-      :aria-label="isZh ? '月度 Token 成本估算器' : 'Monthly Token Cost Estimator'"
+      :aria-label="isZh ? '月度费用估算' : 'Monthly Cost Estimator'"
     >
       <div class="flex flex-wrap items-center justify-between gap-3 border-b border-oh-subtle pb-4">
         <div>
           <p class="font-mono text-[11px] uppercase tracking-wider text-oh-muted">
-            {{ isZh ? '成本规划 · COST CALCULATOR' : 'COST CALCULATOR' }}
+            {{ isZh ? '成本估算' : 'COST ESTIMATOR' }}
           </p>
           <h2 class="mt-1 text-base font-semibold text-oh-primary">
-            {{ isZh ? '实时用量与月度成本估算器' : 'Interactive Monthly Cost Estimator' }}
+            {{ isZh ? '月度费用估算' : 'Monthly Cost Estimator' }}
           </h2>
         </div>
         <div class="flex flex-wrap items-center gap-1.5">
@@ -463,7 +531,7 @@ onBeforeUnmount(() => {
         <div class="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2 lg:col-span-7">
           <label class="flex min-w-0 flex-col gap-1.5 sm:col-span-2">
             <span class="font-mono text-[11px] uppercase tracking-wider text-oh-muted">
-              {{ isZh ? '选择估算模型（仅含已定价或免费销售模型）' : 'Target Model (Priced or Free Sale Rate)' }}
+              {{ isZh ? '选择模型' : 'Model' }}
             </span>
             <select
               v-model="estimatorModelId"
@@ -478,7 +546,7 @@ onBeforeUnmount(() => {
 
           <label class="flex min-w-0 flex-col gap-1.5">
             <span class="font-mono text-[11px] uppercase tracking-wider text-oh-muted">
-              {{ isZh ? '单次 / 单日输入 (百万 Tokens)' : 'Input Volume (Million Tokens)' }}
+              {{ isZh ? '每日输入 (百万 Token)' : 'Daily input (M tokens)' }}
             </span>
             <input
               v-model.number="estimatorInputMillions"
@@ -491,7 +559,7 @@ onBeforeUnmount(() => {
 
           <label class="flex min-w-0 flex-col gap-1.5">
             <span class="font-mono text-[11px] uppercase tracking-wider text-oh-muted">
-              {{ isZh ? '单次 / 单日输出 (百万 Tokens)' : 'Output Volume (Million Tokens)' }}
+              {{ isZh ? '每日输出 (百万 Token)' : 'Daily output (M tokens)' }}
             </span>
             <input
               v-model.number="estimatorOutputMillions"
@@ -505,10 +573,10 @@ onBeforeUnmount(() => {
           <label class="flex min-w-0 flex-col gap-1.5 sm:col-span-2">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <span class="font-mono text-[11px] uppercase tracking-wider text-oh-muted">
-                {{ isZh ? '每月计费周期 / 天数倍率' : 'Cycles / Days per Month' }}
+                {{ isZh ? '每月使用天数' : 'Active days per month' }}
               </span>
               <span class="font-mono text-xs font-semibold tabular-nums text-oh-primary">
-                ×{{ sanitizedRunsPerMonth }}
+                {{ isZh ? `${sanitizedRunsPerMonth} 天` : `${sanitizedRunsPerMonth} days` }}
               </span>
             </div>
             <input
@@ -524,24 +592,36 @@ onBeforeUnmount(() => {
         <div class="flex min-w-0 flex-col justify-between rounded-oh-md border border-oh-default bg-oh-subtle p-4 lg:col-span-5">
           <div class="space-y-3">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="font-mono text-[11px] uppercase tracking-wider text-oh-muted">
-                {{ isZh ? '估算结果摘要' : 'Estimated Spend' }}
+              <span class="inline-flex items-center gap-1 font-mono text-[11px] uppercase tracking-wider text-oh-muted">
+                <span>{{ isZh ? '预估费用' : 'Estimated Cost' }}</span>
+                <HelpTooltip
+                  :content="
+                    isZh
+                      ? '按当前标准单价估算。若命中提示词缓存或享受套餐折扣，实际费用可能更低。'
+                      : 'Estimated using standard token rates. Prompt caching or subscription discounts may lower your actual bill.'
+                  "
+                  :aria-label="isZh ? '预估费用说明' : 'Estimated cost help'"
+                />
               </span>
               <Badge v-if="estimatorBreakdown.isFree" tone="success" size="xs" variant="subtle">
-                {{ isZh ? '免费额度模型' : 'Free Tier' }}
+                {{ isZh ? '免费' : 'Free' }}
               </Badge>
               <Badge v-else-if="estimatorBreakdown.state === 'unpriced'" tone="unknown" size="xs" variant="subtle">
-                {{ isZh ? '暂未完整定价' : 'Unpriced' }}
+                {{ isZh ? '价格待公布' : 'Pricing TBD' }}
               </Badge>
               <Badge v-else tone="info" size="xs" variant="subtle" mono>
-                {{ sanitizedInputMillions }}M In · {{ sanitizedOutputMillions }}M Out
+                {{
+                  isZh
+                    ? `输入 ${sanitizedInputMillions}M · 输出 ${sanitizedOutputMillions}M`
+                    : `${sanitizedInputMillions}M In · ${sanitizedOutputMillions}M Out`
+                }}
               </Badge>
             </div>
 
             <div class="grid grid-cols-2 gap-3">
               <div class="min-w-0 rounded-oh-sm border border-oh-subtle bg-oh-surface p-3">
                 <p class="font-mono text-[10px] uppercase text-oh-muted">
-                  {{ isZh ? '单次 / 单日预估成本' : 'Single-Cycle Estimate' }}
+                  {{ isZh ? '每日预估' : 'Daily estimate' }}
                 </p>
                 <p class="mt-1 break-words font-mono text-xl font-semibold tabular-nums text-oh-primary">
                   {{ estimatorBreakdown.state === 'unpriced' ? '—' : formatMoneyAmount(estimatorBreakdown.singleTotal) }}
@@ -549,7 +629,7 @@ onBeforeUnmount(() => {
               </div>
               <div class="min-w-0 rounded-oh-sm border border-oh-accent/40 bg-oh-accent-subtle/40 p-3">
                 <p class="font-mono text-[10px] uppercase text-oh-accent-text">
-                  {{ isZh ? `月度预估 (×${sanitizedRunsPerMonth})` : `Monthly Est. (×${sanitizedRunsPerMonth})` }}
+                  {{ isZh ? '月度预估' : 'Monthly estimate' }}
                 </p>
                 <p class="mt-1 break-words font-mono text-xl font-semibold tabular-nums text-oh-primary">
                   {{ estimatorBreakdown.state === 'unpriced' ? '—' : formatMoneyAmount(estimatorBreakdown.monthlyTotal) }}
@@ -559,31 +639,23 @@ onBeforeUnmount(() => {
 
             <dl class="space-y-1.5 border-t border-oh-subtle pt-3 font-mono text-xs tabular-nums">
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <dt class="text-oh-secondary">{{ isZh ? '输入 Token 费用' : 'Input token subtotal' }}</dt>
+                <dt class="text-oh-secondary">{{ isZh ? '输入费用' : 'Input cost' }}</dt>
                 <dd class="text-oh-primary">{{ estimatorBreakdown.state === 'unpriced' ? '—' : formatMoneyAmount(estimatorBreakdown.inputCost) }}</dd>
               </div>
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <dt class="text-oh-secondary">{{ isZh ? '输出 Token 费用' : 'Output token subtotal' }}</dt>
+                <dt class="text-oh-secondary">{{ isZh ? '输出费用' : 'Output cost' }}</dt>
                 <dd class="text-oh-primary">{{ estimatorBreakdown.state === 'unpriced' ? '—' : formatMoneyAmount(estimatorBreakdown.outputCost) }}</dd>
               </div>
             </dl>
           </div>
-
-          <p class="mt-3 border-t border-oh-subtle pt-2.5 text-[11px] leading-relaxed text-oh-muted">
-            {{
-              isZh
-                ? '估算基于当前公开基准销售单价（不包含参考价）；若命中提示词缓存、分时折扣或阶梯费率，实际账单可能进一步降低。'
-                : 'Based on published sale rates only (reference prices excluded); prompt caching, time-of-day multipliers, or subscription discounts may further reduce actual spend.'
-            }}
-          </p>
         </div>
       </div>
 
       <p v-else class="mt-4 text-xs text-oh-muted">
         {{
           loading
-            ? (isZh ? '正在加载模型费率目录以初始化估算器…' : 'Loading published model rates to initialize calculator…')
-            : (isZh ? '当前筛选结果中暂无完整标价的模型，请清空下方筛选或查看「仅目录收录」模型。' : 'No estimatable sale-priced models in the current view; clear filters or switch availability.')
+            ? (isZh ? '正在加载模型价格…' : 'Loading model pricing…')
+            : (isZh ? '当前筛选下暂无可估算的模型，请清除下方筛选条件。' : 'No priced models match the current filters. Clear filters below to estimate costs.')
         }}
       </p>
     </section>
@@ -594,10 +666,7 @@ onBeforeUnmount(() => {
       :query="query"
       :availability-state="availabilityState"
       :billing-filter="billingFilter"
-      :origin-filter="originFilter"
-      :show-origin-filter="authStore.isAuthenticated"
       :active-modality-pill="activeModalityPill"
-      :selected-modalities="selectedModalities"
       :selected-protocols="selectedProtocols"
       :selected-vendors="vendors"
       :vendor-options="vendorOptions"
@@ -606,28 +675,24 @@ onBeforeUnmount(() => {
       :show-favorites-toggle="false"
       :show-extended-filters="true"
       :show-governance-filters="false"
-      availability-row-test-id="pricing-availability-filter"
-      availability-test-id-prefix="pricing-availability-pill"
-      :as-of="asOf"
       :active-filters="activeFilters"
       @update:query="query = $event"
       @update:sort="setSort"
       @update:view-mode="setViewMode"
       @select-availability="selectAvailabilityState"
       @select-billing="selectBillingFilter"
-      @select-origin="selectOriginFilter"
       @select-modality-pill="selectModalityPill"
       @toggle-filter="handleToggleFilter"
       @search="submitSearch"
       @reset="resetFilters"
     />
 
-    <Skeleton v-if="loading" class="py-4" :lines="10" :label="isZh ? '正在加载模型费率' : 'Loading pricing catalog'" />
+    <Skeleton v-if="loading" class="py-4" :lines="10" :label="isZh ? '正在加载模型价格' : 'Loading pricing'" />
     <ErrorState
       v-else-if="error"
-      :title="isZh ? '费率目录暂时无法加载' : 'Pricing unavailable'"
+      :title="isZh ? '无法加载价格列表' : 'Could not load pricing'"
       :message="extractApiErrorMessage(error, '')"
-      :retry-label="isZh ? '重新加载' : 'Retry'"
+      :retry-label="isZh ? '重试' : 'Retry'"
       @retry="load(true)"
     />
     <template v-else-if="!displayedViewModels.length">
@@ -637,25 +702,19 @@ onBeforeUnmount(() => {
           availabilityState === 'live'
             ? copy.empty.liveNoMatchesTitle
             : activeFilters
-              ? (isZh ? '未找到匹配该筛选条件的模型费率' : 'No model rates match these filters')
-              : (isZh ? '暂未发布公开模型费率' : 'No public pricing published yet')
+              ? (isZh ? '没有符合筛选条件的模型' : 'No models match these filters')
+              : (isZh ? '暂无模型定价信息' : 'Pricing coming soon')
         "
         :description="
           availabilityState === 'live'
             ? copy.empty.liveNoMatchesDesc
             : activeFilters
-              ? (isZh ? '请清空筛选条件或搜索其他模型名称。' : 'Clear active filters or try another search term.')
+              ? (isZh ? '请尝试清除筛选条件或调整搜索关键词。' : 'Try clearing filters or broadening your search.')
               : (isZh
-                  ? '公开价格表直接映射自已发布的网关模型目录。管理员在控制台完成渠道定价与模型发布后，实时费率将自动生效。'
-                  : 'Public pricing projects directly from published catalog rates. Once an administrator configures channel pricing and publishes models, rates appear here automatically.')
-        "
-        :action-label="
-          activeFilters || availabilityState === 'live'
-            ? undefined
-            : (authStore.isAuthenticated ? (isZh ? '前往配置渠道定价' : 'Configure Pricing') : (isZh ? '管理员登录配置' : 'Sign in'))
+                  ? '模型价格信息正在更新中，请稍后再试或联系我们获取报价。'
+                  : 'Model pricing is currently being updated. Please check back shortly or contact us for details.')
         "
         :clear-filter-label="isZh ? '清除筛选' : 'Clear filters'"
-        @action="openConsoleEmptyAction"
         @clear-filters="handleEmptyClearFilters"
       >
         <template v-if="availabilityState === 'live'" #actions>
@@ -678,6 +737,16 @@ onBeforeUnmount(() => {
             </RouterLink>
           </div>
         </template>
+        <template v-else-if="!activeFilters" #actions>
+          <div class="flex flex-wrap items-center justify-center gap-2 pt-1">
+            <RouterLink
+              to="/docs#support"
+              class="oh-focus-ring inline-flex h-9 items-center rounded-oh-md border border-oh-default bg-oh-surface px-3.5 text-xs font-medium text-oh-primary hover:border-oh-strong hover:bg-oh-hover"
+            >
+              {{ isZh ? '联系我们' : 'Contact us' }}
+            </RouterLink>
+          </div>
+        </template>
       </EmptyState>
     </template>
 
@@ -687,15 +756,28 @@ onBeforeUnmount(() => {
         class="oh-focus-ring min-w-0 max-w-full overflow-x-auto rounded-oh-md border border-oh-default bg-oh-surface"
         tabindex="0"
         role="region"
-        :aria-label="isZh ? '公开模型费率表' : 'Public pricing rate table'"
+        :aria-label="isZh ? '模型价格表' : 'Model pricing table'"
       >
-        <table class="w-full min-w-[760px] border-collapse text-sm">
+        <table class="w-full min-w-[820px] border-collapse text-sm">
           <thead>
             <tr class="border-b border-oh-default bg-oh-subtle text-left font-mono text-[11px] uppercase tracking-wider text-oh-muted">
               <th class="px-4 py-2.5">{{ isZh ? '模型' : 'Model' }}</th>
-              <th class="px-4 py-2.5">{{ isZh ? '计费状态' : 'Pricing Mode' }}</th>
-              <th class="px-4 py-2.5">{{ isZh ? '厂商 · 上下文' : 'Vendor · Context' }}</th>
-              <th class="px-4 py-2.5 text-right">{{ isZh ? '输入 / 1M' : 'Input / 1M' }}</th>
+              <th class="px-4 py-2.5">{{ isZh ? '厂商' : 'Vendor' }}</th>
+              <th class="px-4 py-2.5">{{ isZh ? '能力' : 'Capabilities' }}</th>
+              <th class="px-4 py-2.5 text-right">{{ isZh ? '上下文' : 'Context' }}</th>
+              <th class="px-4 py-2.5 text-right">
+                <span class="inline-flex items-center justify-end gap-1">
+                  <span>{{ isZh ? '输入 / 1M' : 'Input / 1M' }}</span>
+                  <HelpTooltip
+                    :content="
+                      isZh
+                        ? '每 100 万个 Token 的价格。点击模型可查看提示词缓存与阶梯费率。'
+                        : 'Price per 1 million tokens. Open a model to view prompt caching and tiered rates.'
+                    "
+                    :aria-label="isZh ? '输入单价说明' : 'Input pricing help'"
+                  />
+                </span>
+              </th>
               <th class="px-4 py-2.5 text-right">{{ isZh ? '输出 / 1M' : 'Output / 1M' }}</th>
               <th class="px-4 py-2.5 text-right">{{ isZh ? '对比' : 'Compare' }}</th>
             </tr>
@@ -714,24 +796,39 @@ onBeforeUnmount(() => {
                     :badge="vm.availability.badge"
                     test-id-prefix="pricing-availability-badge"
                   />
-                  <ModelOriginBadge v-if="authStore.isAuthenticated" :badge="vm.origin.primaryBadge" />
                 </div>
-                <p class="mt-0.5 truncate font-mono text-[11px] text-oh-muted">{{ vm.model }}</p>
+                <div class="mt-0.5 flex min-w-0 items-center gap-1.5 font-mono text-[11px] text-oh-muted">
+                  <span class="min-w-0 truncate">{{ vm.model }}</span>
+                  <CopyButton
+                    :value="vm.model"
+                    size="xs"
+                    :aria-label="isZh ? '复制模型 ID' : 'Copy model ID'"
+                  />
+                </div>
               </td>
-              <td class="px-4 py-3">
-                <Badge
-                  :tone="vm.billing.modeBadge?.tone ?? 'unknown'"
-                  size="xs"
-                  variant="subtle"
-                >
-                  {{ vm.billing.modeBadge?.label ?? copy.billing.unpriced }}
-                </Badge>
-              </td>
-              <td class="px-4 py-3 font-mono text-xs text-oh-secondary">
+              <td class="px-4 py-3 text-xs text-oh-secondary">
                 <span class="inline-flex items-center gap-1.5" data-testid="pricing-vendor-label">
                   <VendorIcon v-if="vm.vendor" :vendor="vm.vendor" size="xs" />
-                  <span>{{ vm.vendorLabel }} · {{ vm.contextDisplay }}</span>
+                  <span>{{ vm.vendorLabel }}</span>
                 </span>
+              </td>
+              <td class="px-4 py-3">
+                <div v-if="visibleModalities(vm).length" class="flex flex-wrap gap-1">
+                  <Badge
+                    v-for="mod in visibleModalities(vm)"
+                    :key="mod"
+                    :tone="modalityTone(mod)"
+                    size="xs"
+                    variant="subtle"
+                    :data-testid="`pricing-modality-badge-${mod}`"
+                  >
+                    {{ modalityLabel(mod, isZh) }}
+                  </Badge>
+                </div>
+                <span v-else class="font-mono text-xs text-oh-muted">—</span>
+              </td>
+              <td class="px-4 py-3 text-right font-mono text-xs tabular-nums text-oh-secondary">
+                {{ vm.contextDisplay }}
               </td>
               <td class="px-4 py-3 text-right">
                 <ModelPriceCell
@@ -740,7 +837,6 @@ onBeforeUnmount(() => {
                   :is-zh="isZh"
                   :detail-to="`/model-plaza/${encodeURIComponent(vm.id)}`"
                   see-detail-test-id="pricing-see-detail-input"
-                  reference-test-id="pricing-reference-rate-input"
                   @retry="load(true)"
                 />
               </td>
@@ -751,7 +847,6 @@ onBeforeUnmount(() => {
                   :is-zh="isZh"
                   :detail-to="`/model-plaza/${encodeURIComponent(vm.id)}`"
                   see-detail-test-id="pricing-see-detail-output"
-                  reference-test-id="pricing-reference-rate-output"
                   @retry="load(true)"
                 />
               </td>
@@ -790,20 +885,33 @@ onBeforeUnmount(() => {
               >
                 {{ vm.displayName }}
               </RouterLink>
+              <div class="mt-0.5 flex min-w-0 items-center gap-1.5 font-mono text-[11px] text-oh-muted">
+                <span class="min-w-0 truncate">{{ vm.model }}</span>
+                <CopyButton
+                  :value="vm.model"
+                  size="xs"
+                  :aria-label="isZh ? '复制模型 ID' : 'Copy model ID'"
+                />
+              </div>
               <p class="mt-0.5 flex items-center gap-1.5 truncate font-mono text-[11px] text-oh-muted" data-testid="pricing-card-vendor-label">
                 <VendorIcon v-if="vm.vendor" :vendor="vm.vendor" size="xs" />
                 <span class="truncate">{{ vm.vendorLabel }} · {{ vm.contextDisplay }}</span>
               </p>
             </div>
             <div class="flex flex-wrap items-center gap-1.5">
-              <Badge :tone="vm.billing.modeBadge?.tone ?? 'unknown'" size="xs" variant="subtle">
-                {{ vm.billing.modeBadge?.label ?? copy.billing.unpriced }}
-              </Badge>
               <ModelStatusBadge
                 :badge="vm.availability.badge"
                 test-id-prefix="pricing-card-availability-badge"
               />
-              <ModelOriginBadge v-if="authStore.isAuthenticated" :badge="vm.origin.primaryBadge" />
+              <Badge
+                v-for="mod in visibleModalities(vm)"
+                :key="mod"
+                :tone="modalityTone(mod)"
+                size="xs"
+                variant="subtle"
+              >
+                {{ modalityLabel(mod, isZh) }}
+              </Badge>
             </div>
           </div>
           <div class="mt-4 grid grid-cols-2 gap-3 border-t border-oh-subtle pt-3">
@@ -814,6 +922,7 @@ onBeforeUnmount(() => {
                   :billing="vm.billing"
                   kind="input"
                   :is-zh="isZh"
+                  :detail-to="`/model-plaza/${encodeURIComponent(vm.id)}`"
                   compact
                   @retry="load(true)"
                 />
@@ -826,11 +935,28 @@ onBeforeUnmount(() => {
                   :billing="vm.billing"
                   kind="output"
                   :is-zh="isZh"
+                  :detail-to="`/model-plaza/${encodeURIComponent(vm.id)}`"
                   compact
                   @retry="load(true)"
                 />
               </div>
             </div>
+          </div>
+          <div class="mt-3 flex justify-end border-t border-oh-subtle pt-2.5">
+            <button
+              type="button"
+              class="oh-focus-ring rounded-oh-sm border px-2.5 py-1 text-xs transition-colors disabled:opacity-40"
+              :class="
+                compareSet.has(vm.id)
+                  ? 'border-oh-accent bg-oh-accent-subtle font-medium text-oh-accent-text'
+                  : 'border-oh-default text-oh-secondary hover:border-oh-strong hover:text-oh-primary'
+              "
+              :disabled="!compareSet.has(vm.id) && compareIds.length >= 3"
+              :aria-pressed="compareSet.has(vm.id)"
+              @click="toggleCompare(vm.id)"
+            >
+              {{ compareSet.has(vm.id) ? (isZh ? '已选对比' : 'Selected') : (isZh ? '对比' : 'Compare') }}
+            </button>
           </div>
         </div>
       </div>
@@ -844,27 +970,30 @@ onBeforeUnmount(() => {
         class="mt-4"
         :title="
           paginationSnapshotExpired
-            ? (isZh ? '目录快照已更新' : 'Catalog snapshot expired')
-            : (isZh ? '加载更多费率失败' : 'Could not load more rates')
+            ? (isZh ? '列表已更新' : 'List updated')
+            : (isZh ? '加载更多模型失败' : 'Could not load more models')
         "
         :message="
           paginationSnapshotExpired
             ? (isZh
-                ? '模型目录已发布新快照，请刷新最新费率列表。'
-                : 'A newer catalog snapshot was published. Reload to view the latest rates.')
-            : extractApiErrorMessage(paginationError, '')
+                ? '模型价格已更新，请刷新查看最新列表。'
+                : 'Model pricing has been updated. Refresh to view the latest list.')
+            : extractApiErrorMessage(
+                paginationError,
+                isZh ? '加载更多模型失败，请重试。' : 'Could not load more models. Please retry.'
+              )
         "
         :retryable="!paginationSnapshotExpired || snapshotResetAttempts < MAX_SNAPSHOT_RESET_ATTEMPTS"
         :retry-label="
           paginationSnapshotExpired
-            ? (isZh ? '刷新最新费率' : 'Reload latest rates')
-            : (isZh ? '重试加载' : 'Retry')
+            ? (isZh ? '刷新列表' : 'Refresh list')
+            : (isZh ? '重试' : 'Retry')
         "
         @retry="retryPagination()"
       />
       <div v-if="nextCursor && !paginationError" class="mt-6 flex justify-center">
         <Button variant="secondary" :loading="loadingMore" @click="load(false)">
-          {{ isZh ? '加载更多费率' : 'Load more rates' }}
+          {{ isZh ? '加载更多模型' : 'Load more models' }}
         </Button>
       </div>
     </template>
@@ -874,11 +1003,11 @@ onBeforeUnmount(() => {
       data-testid="models-compare-tray"
       class="sticky bottom-4 z-20 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-oh-md border border-oh-accent/50 bg-oh-surface/95 px-4 py-2.5 shadow-lg backdrop-blur"
       role="region"
-      :aria-label="isZh ? '快捷模型对比栏' : 'Quick model comparison bar'"
+      :aria-label="copy.compareBar.regionLabel"
     >
       <div class="flex min-w-0 flex-wrap items-center gap-2 text-xs">
         <span class="font-mono font-semibold text-oh-accent-text">
-          {{ isZh ? `已选对比 (${compareIds.length}/3)` : `Compare tray (${compareIds.length}/3)` }}
+          {{ formatCompareBarCounter(compareIds.length, isZh) }}
         </span>
         <span
           v-for="selectedId in compareIds"
@@ -902,17 +1031,13 @@ onBeforeUnmount(() => {
           class="oh-focus-ring rounded-oh-xs text-xs text-oh-secondary hover:text-oh-primary hover:underline"
           @click="clearCompare"
         >
-          {{ isZh ? '清空' : 'Clear' }}
+          {{ copy.compareBar.clear }}
         </button>
         <RouterLink
           :to="{ path: '/model-plaza/compare', query: { ids: compareIds.join(',') } }"
           class="oh-focus-ring inline-flex h-8 items-center rounded-oh-md bg-[var(--oh-accent,#f59e0b)] px-3 text-xs font-semibold text-slate-950 transition-opacity hover:opacity-90"
         >
-          {{
-            compareIds.length >= 2
-              ? (isZh ? `横向对比 (${compareIds.length}) →` : `Compare (${compareIds.length}) →`)
-              : (isZh ? '进入对比页添加更多 →' : 'Open Compare →')
-          }}
+          {{ formatCompareBarCta(compareIds.length, isZh) }}
         </RouterLink>
       </div>
     </section>

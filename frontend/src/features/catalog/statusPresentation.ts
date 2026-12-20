@@ -4,7 +4,6 @@ import {
   formatTokenRatePerMillion
 } from '@/features/shared/pricePresentation'
 import type { CatalogMetrics, CatalogRate } from './contract'
-import { getCatalogCopy } from './copy'
 
 export type CanonicalOriginKind =
   | 'reviewed_registry'
@@ -16,6 +15,18 @@ export type CanonicalOriginKind =
   | 'channel_published'
   | 'heuristic'
   | 'unknown'
+
+const ADMIN_ORIGIN_LABELS: Record<CanonicalOriginKind, { zh: string; en: string }> = {
+  reviewed_registry: { zh: '内置审阅', en: 'Reviewed Registry' },
+  builtin_supplement: { zh: '内置补充', en: 'Built-in Supplement' },
+  platform_builtin: { zh: '平台内置目录', en: 'Platform Built-in' },
+  pi_supplement: { zh: '社区目录（pi）', en: 'Community Catalog (pi)' },
+  account_discovery: { zh: '上游实时发现', en: 'Account Discovery' },
+  platform_preset: { zh: '平台候选', en: 'Platform Preset' },
+  channel_published: { zh: '渠道已发布', en: 'Channel Published' },
+  heuristic: { zh: '启发式补充', en: 'Heuristic' },
+  unknown: { zh: '来源未知', en: 'Unknown Source' }
+}
 
 export function normalizeCatalogOriginKind(raw?: string | null): CanonicalOriginKind {
   const key = String(raw ?? '').trim().toLowerCase()
@@ -54,37 +65,23 @@ export function normalizeCatalogOriginKind(raw?: string | null): CanonicalOrigin
   }
 }
 
-export function formatCatalogOriginLabel(raw?: string | null, isZh = false): string {
-  const copy = getCatalogCopy(isZh)
+/**
+ * Admin-only origin label formatter. Never use in customer-facing views.
+ */
+export function formatAdminOriginLabel(raw?: string | null, isZh = false): string {
   const kind = normalizeCatalogOriginKind(raw)
-  switch (kind) {
-    case 'reviewed_registry':
-      return copy.origins.reviewedRegistry
-    case 'builtin_supplement':
-      return copy.origins.builtinSupplement
-    case 'platform_builtin':
-      return copy.origins.platformBuiltin
-    case 'pi_supplement':
-      return copy.origins.communityPi
-    case 'account_discovery':
-      return copy.origins.accountDiscovery
-    case 'platform_preset':
-      return copy.origins.platformPreset
-    case 'channel_published':
-      return copy.origins.channelPublished
-    case 'heuristic':
-      return copy.origins.heuristic
-    default: {
-      const trimmed = String(raw ?? '').trim()
-      if (!trimmed || trimmed.toLowerCase() === 'unknown') {
-        return copy.origins.unknown
-      }
-      if (trimmed.toLowerCase().includes('pi-ai')) {
-        return copy.origins.communityPi
-      }
-      return trimmed
-    }
+  if (kind !== 'unknown') {
+    const entry = ADMIN_ORIGIN_LABELS[kind]
+    return isZh ? entry.zh : entry.en
   }
+  const trimmed = String(raw ?? '').trim()
+  if (!trimmed || trimmed.toLowerCase() === 'unknown') {
+    return isZh ? ADMIN_ORIGIN_LABELS.unknown.zh : ADMIN_ORIGIN_LABELS.unknown.en
+  }
+  if (trimmed.toLowerCase().includes('pi-ai')) {
+    return isZh ? ADMIN_ORIGIN_LABELS.pi_supplement.zh : ADMIN_ORIGIN_LABELS.pi_supplement.en
+  }
+  return trimmed
 }
 
 export function originTone(kind: CanonicalOriginKind): UiTone {
@@ -106,56 +103,58 @@ export function originTone(kind: CanonicalOriginKind): UiTone {
   }
 }
 
-export function formatPriceSourceLabel(source?: string | null, isZh = false): string {
-  if (!source) return ''
-  const normalized = source.trim().toLowerCase()
-  switch (normalized) {
-    case 'public_plaza_reference':
-      return isZh ? '公开目录参考价' : 'Catalog Reference'
-    case 'scoped_plaza_reference':
-      return isZh ? '空间目录参考价' : 'Workspace Reference'
-    case 'published':
-    case 'channel_published':
-      return isZh ? '已发布生效价格' : 'Published Rate'
-    case 'reference':
-      return isZh ? '参考价（非结算价）' : 'Reference Price'
-    case 'pi-ai':
-    case 'pi_ai_reference':
-    case 'pi_supplement':
-    case 'external_reference':
-      return getCatalogCopy(isZh).origins.communityPi
-    case 'builtin_reviewed':
-    case 'approved_registry':
-    case 'reviewed_registry':
-      return getCatalogCopy(isZh).origins.reviewedRegistry
-    case 'builtin_supplement':
-      return getCatalogCopy(isZh).origins.builtinSupplement
-    default:
-      if (normalized.includes('pi-ai')) {
-        return getCatalogCopy(isZh).origins.communityPi
-      }
-      return source
-  }
+/** @deprecated Internal provenance must not be displayed on customer pages. */
+export function formatCatalogOriginLabel(_raw?: string | null, _isZh = false): string {
+  return ''
 }
 
-export function formatShortVersion(version?: string | null): string {
-  if (!version) return ''
-  if (version.length <= 20) return version
-  return `${version.slice(0, 12)}…${version.slice(-6)}`
+/** @deprecated Internal price sources must not be displayed on customer pages. */
+export function formatPriceSourceLabel(_source?: string | null, _isZh = false): string {
+  return ''
+}
+
+/** @deprecated Internal version hashes must not be displayed on customer pages. */
+export function formatShortVersion(_version?: string | null): string {
+  return ''
 }
 
 export function formatRateBandKind(kind?: string | null, isZh = false): string {
   if (!kind) return '—'
+  const normalized = kind.trim().toLowerCase()
   const map: Record<string, { zh: string; en: string }> = {
-    cache_read: { zh: '缓存读取 (Cache Read)', en: 'Cache Read' },
-    cached_input: { zh: '缓存输入 (Cached Input)', en: 'Cached Input' },
-    cache_write: { zh: '缓存写入 (Cache Write)', en: 'Cache Write' },
-    cache_write_1h: { zh: '1小时缓存写入 (1h Cache Write)', en: '1h Cache Write' },
-    reasoning: { zh: '推理思考 (Reasoning)', en: 'Reasoning Tokens' },
-    input: { zh: '阶梯输入 (Tiered Input)', en: 'Tiered Input' },
-    output: { zh: '阶梯输出 (Tiered Output)', en: 'Tiered Output' }
+    cache_read: { zh: '缓存读取', en: 'Cache read' },
+    cached_input: { zh: '缓存输入', en: 'Cached input' },
+    cache_write: { zh: '缓存写入', en: 'Cache write' },
+    cache_write_1h: { zh: '1 小时缓存写入', en: '1h cache write' },
+    reasoning: { zh: '推理输出', en: 'Reasoning tokens' },
+    input: { zh: '阶梯输入', en: 'Tiered input' },
+    output: { zh: '阶梯输出', en: 'Tiered output' }
   }
-  return map[kind] ? (isZh ? map[kind].zh : map[kind].en) : kind
+  const entry = map[normalized]
+  if (entry) {
+    return isZh ? entry.zh : entry.en
+  }
+  return isZh ? '其他计费项' : 'Other'
+}
+
+export function formatProtocolLabel(protocol?: string | null): string {
+  const normalized = String(protocol ?? '').trim().toLowerCase()
+  switch (normalized) {
+    case 'openai_chat':
+      return 'OpenAI Chat'
+    case 'openai_responses':
+      return 'OpenAI Responses'
+    case 'anthropic_messages':
+      return 'Anthropic'
+    case 'gemini_generate':
+      return 'Gemini'
+    case 'openai_images':
+      return 'Images API'
+    case 'openai_embeddings':
+      return 'Embeddings API'
+    default:
+      return ''
+  }
 }
 
 export function publicValue(value?: string | null, fallback = '—'): string {
@@ -208,59 +207,76 @@ export function formatMetricsWindow(
   metrics?: (Partial<CatalogMetrics> & { window?: string | null }) | null,
   isZh = false
 ): string {
-  const fallback = isZh ? '未观测' : 'Unobserved'
-  if (!metrics) return fallback
-  const explicit = metrics.window?.trim()
-  if (explicit && explicit !== 'unknown') {
-    return explicit
+  if (!metrics) return ''
+  const explicit = metrics.window?.trim().toLowerCase()
+  if (explicit && explicit !== 'unknown' && explicit !== 'unavailable') {
+    switch (explicit) {
+      case '1h':
+        return isZh ? '近 1 小时' : 'Last 1h'
+      case '24h':
+        return isZh ? '近 24 小时' : 'Last 24h'
+      case '7d':
+        return isZh ? '近 7 天' : 'Last 7d'
+      case '30d':
+        return isZh ? '近 30 天' : 'Last 30d'
+      default: {
+        const hourMatch = /^(\d+)h$/.exec(explicit)
+        if (hourMatch) {
+          return isZh ? `近 ${hourMatch[1]} 小时` : `Last ${hourMatch[1]}h`
+        }
+        const dayMatch = /^(\d+)d$/.exec(explicit)
+        if (dayMatch) {
+          return isZh ? `近 ${dayMatch[1]} 天` : `Last ${dayMatch[1]}d`
+        }
+        break
+      }
+    }
   }
   const startValid = Boolean(metrics.window_start && !metrics.window_start.startsWith('0001-'))
   const endValid = Boolean(metrics.window_end && !metrics.window_end.startsWith('0001-'))
   if (startValid && endValid) {
-    const startText = formatPublicTimestamp(metrics.window_start)
-    const endText = formatPublicTimestamp(metrics.window_end)
     const startMs = Date.parse(metrics.window_start!)
     const endMs = Date.parse(metrics.window_end!)
     if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
       const hours = (endMs - startMs) / 3_600_000
-      if (Math.abs(hours - 24) < 0.25) {
-        return `24h (${startText} → ${endText})`
+      if (Math.abs(hours - 1) < 0.25) {
+        return isZh ? '近 1 小时' : 'Last 1h'
       }
+      if (Math.abs(hours - 24) < 0.25) {
+        return isZh ? '近 24 小时' : 'Last 24h'
+      }
+      if (Math.abs(hours - 24 * 7) < 1) {
+        return isZh ? '近 7 天' : 'Last 7d'
+      }
+      if (Math.abs(hours - 24 * 30) < 24) {
+        return isZh ? '近 30 天' : 'Last 30d'
+      }
+      if (hours < 48) {
+        const roundedHours = Math.max(1, Math.round(hours))
+        return isZh ? `近 ${roundedHours} 小时` : `Last ${roundedHours}h`
+      }
+      const roundedDays = Math.max(1, Math.round(hours / 24))
+      return isZh ? `近 ${roundedDays} 天` : `Last ${roundedDays}d`
     }
-    return `${startText} → ${endText}`
   }
-  if (startValid) return formatPublicTimestamp(metrics.window_start)
-  if (endValid) return formatPublicTimestamp(metrics.window_end)
-  return fallback
+  return ''
 }
 
-export function formatMetricsSource(source?: string | null, isZh = false): string {
-  const normalized = source?.trim()
-  if (!normalized || normalized === 'unknown' || normalized === 'unavailable') {
-    return isZh ? '未观测' : 'Unobserved'
-  }
-  switch (normalized) {
-    case 'gateway_observations':
-    case 'gateway':
-      return isZh ? '网关真实流量观测' : 'Gateway live traffic'
-    case 'catalog_rollup':
-    case 'telemetry_rollup':
-      return isZh ? '网关遥测聚合' : 'Gateway telemetry rollup'
-    default:
-      return normalized
-  }
+/** @deprecated Internal telemetry sources must not be displayed on customer pages. */
+export function formatMetricsSource(_source?: string | null, _isZh = false): string {
+  return ''
 }
 
 export function routeStateLabel(state?: string | null, isZh = false): string {
   switch (state) {
     case 'eligible':
-      return isZh ? '可路由' : 'Routable'
+      return isZh ? '可用' : 'Available'
     case 'ineligible':
       return isZh ? '暂不可用' : 'Unavailable'
     case 'requires_scope':
-      return isZh ? '需项目授权' : 'Scope Required'
+      return isZh ? '需开通权限' : 'Access required'
     default:
-      return isZh ? '状态未知' : 'Unknown'
+      return '—'
   }
 }
 
@@ -277,12 +293,12 @@ export function maturityLabel(maturity?: string | null, isZh = false): string {
       return isZh ? '稳定版' : 'Stable'
     case 'experimental':
     case 'candidate':
-      return isZh ? '实验性' : 'Experimental'
+      return isZh ? '预览版' : 'Preview'
     case 'deprecated':
     case 'closed':
       return isZh ? '已弃用' : 'Deprecated'
     default:
-      return isZh ? '未声明' : 'Undeclared'
+      return ''
   }
 }
 
@@ -293,38 +309,14 @@ export function maturityTone(maturity?: string | null): UiTone {
   return 'unknown'
 }
 
-export function evidenceStateLabel(state?: string | null, isZh = false): string {
-  switch (state) {
-    case 'fresh':
-      return isZh ? '证据有效' : 'Fresh'
-    case 'stale':
-      return isZh ? '证据已过期' : 'Stale'
-    default:
-      return isZh ? '未观测' : 'Unobserved'
-  }
+/** @deprecated Internal evidence states must not be displayed on customer pages. */
+export function evidenceStateLabel(_state?: string | null, _isZh = false): string {
+  return ''
 }
 
-export function metricsStateReason(state?: string | null, isZh = false): string {
-  switch (state) {
-    case 'insufficient_samples':
-      return isZh
-        ? '近期真实调用样本未达统计披露阈值，暂不展示延迟以防失真'
-        : 'Insufficient live traffic samples in current window; withheld to avoid misleading metrics'
-    case 'partial':
-      return isZh
-        ? '部分指标已就绪，其余分位仍在采样'
-        : 'Partial telemetry available for current observation window'
-    case 'withheld':
-      return isZh
-        ? '因样本稀疏或隐私聚合策略暂不公开'
-        : 'Withheld due to aggregation or sample size policy'
-    case 'unavailable':
-      return isZh ? '遥测数据源暂不可用' : 'Telemetry source currently unavailable'
-    case 'available':
-      return isZh ? '基于网关真实流量观测计算' : 'Computed from verified gateway traffic observations'
-    default:
-      return isZh ? '尚未采集到足够的真实调用样本' : 'No verified live telemetry samples recorded yet'
-  }
+/** @deprecated Internal metrics reasons must not be displayed on customer pages. */
+export function metricsStateReason(_state?: string | null, _isZh = false): string {
+  return ''
 }
 
 export function statusStateLabel(state?: string | null, isZh = false): string {
@@ -338,7 +330,7 @@ export function statusStateLabel(state?: string | null, isZh = false): string {
     case 'maintenance':
       return isZh ? '维护中' : 'Maintenance'
     default:
-      return isZh ? '未观测 / 样本不足' : 'Unobserved'
+      return isZh ? '暂无数据' : 'No recent data'
   }
 }
 
@@ -349,21 +341,9 @@ export function statusStateTone(state?: string | null): UiTone {
   return 'unknown'
 }
 
-export function statusReasonLabel(reason?: string | null, isZh = false): string {
-  switch (reason) {
-    case 'INSUFFICIENT_SAMPLES':
-      return isZh ? '样本数未达阈值' : 'Insufficient samples'
-    case 'STALE_DATA':
-      return isZh ? '观测数据已过期' : 'Stale telemetry'
-    case 'SOURCE_UNAVAILABLE':
-      return isZh ? '遥测源不可用' : 'Source unavailable'
-    case 'ROLLUP_PENDING':
-      return isZh ? '聚合计算中' : 'Rollup pending'
-    case 'OUTCOME_UNKNOWN':
-      return isZh ? '结果未确认' : 'Outcome unknown'
-    default:
-      return ''
-  }
+/** @deprecated Internal telemetry status reasons must not be displayed on customer pages. */
+export function statusReasonLabel(_reason?: string | null, _isZh = false): string {
+  return ''
 }
 
 export function incidentStateLabel(state?: string | null, isZh = false): string {
@@ -377,7 +357,7 @@ export function incidentStateLabel(state?: string | null, isZh = false): string 
     case 'resolved':
       return isZh ? '已恢复' : 'Resolved'
     default:
-      return state || (isZh ? '未知' : 'Unknown')
+      return isZh ? '处理中' : 'Update'
   }
 }
 
@@ -390,26 +370,26 @@ export function incidentSeverityLabel(severity?: string | null, isZh = false): s
     case 'maintenance':
       return isZh ? '计划维护' : 'Maintenance'
     default:
-      return severity || (isZh ? '一般' : 'Notice')
+      return isZh ? '通知' : 'Notice'
   }
 }
 
 export function componentDisplayName(id: string, fallbackName: string | undefined, isZh: boolean): string {
   const zhMap: Record<string, string> = {
-    inference: '核心推理转发网关',
-    openai_compatible: 'OpenAI 兼容协议层 (/v1/chat & /v1/responses)',
-    anthropic_compatible: 'Anthropic Messages 兼容协议层 (/v1/messages)',
-    gemini_compatible: 'Google Gemini 原生协议层',
-    console_auth: '控制台鉴权与作用域服务',
-    async_workers: '异步媒体生成与批处理队列'
+    inference: 'API 核心服务',
+    openai_compatible: 'OpenAI 兼容接口',
+    anthropic_compatible: 'Anthropic 兼容接口',
+    gemini_compatible: 'Google Gemini 接口',
+    console_auth: '账号与登录认证',
+    async_workers: '媒体与异步任务服务'
   }
   const enMap: Record<string, string> = {
-    inference: 'Core Inference Gateway',
-    openai_compatible: 'OpenAI Compatible API (/v1/chat & /v1/responses)',
-    anthropic_compatible: 'Anthropic Messages API (/v1/messages)',
-    gemini_compatible: 'Google Gemini Native API',
-    console_auth: 'Console Auth & Scope Control',
-    async_workers: 'Async Media & Task Workers'
+    inference: 'Core API',
+    openai_compatible: 'OpenAI-Compatible API',
+    anthropic_compatible: 'Anthropic Messages API',
+    gemini_compatible: 'Google Gemini API',
+    console_auth: 'Account & Authentication',
+    async_workers: 'Media & Batch API'
   }
   if (isZh && zhMap[id]) return zhMap[id]
   if (!isZh && enMap[id]) return enMap[id]
@@ -424,6 +404,7 @@ export type ModalityFilterKey =
   | 'audio'
   | 'embedding'
   | 'realtime'
+  | 'pdf'
 
 export interface ModalityFilterPill {
   key: ModalityFilterKey
@@ -434,11 +415,12 @@ export interface ModalityFilterPill {
 export const MODALITY_FILTER_PILLS: readonly ModalityFilterPill[] = [
   { key: 'all', labelZh: '全部', labelEn: 'All' },
   { key: 'text', labelZh: '文本', labelEn: 'Text' },
-  { key: 'image', labelZh: '图片生成', labelEn: 'Image Generation' },
-  { key: 'video', labelZh: '视频生成', labelEn: 'Video Generation' },
-  { key: 'audio', labelZh: '语音音频', labelEn: 'Audio & Speech' },
-  { key: 'embedding', labelZh: '向量嵌入', labelEn: 'Embeddings' },
-  { key: 'realtime', labelZh: '实时交互', labelEn: 'Realtime' }
+  { key: 'image', labelZh: '图像', labelEn: 'Image' },
+  { key: 'video', labelZh: '视频', labelEn: 'Video' },
+  { key: 'audio', labelZh: '音频', labelEn: 'Audio' },
+  { key: 'embedding', labelZh: '向量', labelEn: 'Embeddings' },
+  { key: 'realtime', labelZh: '实时', labelEn: 'Realtime' },
+  { key: 'pdf', labelZh: 'PDF', labelEn: 'PDF' }
 ] as const
 
 function normalizedTokens(values?: string[] | null): string[] {
@@ -492,6 +474,11 @@ export function matchesModalityFilter(
         mods.includes('realtime') ||
         acts.some((a) => a.includes('realtime'))
       )
+    case 'pdf':
+      return (
+        mods.includes('pdf') ||
+        acts.some((a) => a.includes('pdf'))
+      )
   }
 }
 
@@ -516,6 +503,7 @@ export function extractDisplayModalities(
       seen.add('audio')
     } else if (act.includes('embedding')) seen.add('embedding')
     else if (act.includes('realtime')) seen.add('realtime')
+    else if (act.includes('pdf')) seen.add('pdf')
     else if (act.startsWith('text.chat') || act === 'chat') seen.add('text')
   }
   return [...seen]
@@ -527,7 +515,7 @@ export function modalityLabel(modality: string, isZh = false): string {
     case 'text':
       return isZh ? '文本' : 'Text'
     case 'image':
-      return isZh ? '图片' : 'Image'
+      return isZh ? '图像' : 'Image'
     case 'video':
       return isZh ? '视频' : 'Video'
     case 'audio':
@@ -535,15 +523,23 @@ export function modalityLabel(modality: string, isZh = false): string {
       return isZh ? '音频' : 'Audio'
     case 'embedding':
     case 'embeddings':
-      return isZh ? '向量' : 'Embedding'
+      return isZh ? '向量' : 'Embeddings'
     case 'realtime':
       return isZh ? '实时' : 'Realtime'
+    case 'vision':
+      return isZh ? '视觉' : 'Vision'
+    case 'reasoning':
+      return isZh ? '推理' : 'Reasoning'
+    case 'tools':
+      return isZh ? '工具调用' : 'Tool calling'
     case '3d':
       return '3D'
     case 'pdf':
       return 'PDF'
-    default:
-      return modality
+    default: {
+      if (!key || /[_:./\-\s]/.test(key)) return ''
+      return `${key[0]!.toUpperCase()}${key.slice(1)}`
+    }
   }
 }
 

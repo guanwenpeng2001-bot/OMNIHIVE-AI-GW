@@ -228,6 +228,9 @@ func (s *Source) load(ctx context.Context, p catalog.Perspective, window catalog
 				modelAt[id] = i
 				out.Models = append(out.Models, catalog.Candidate{Provider: identity.Provider, Model: identity.Model})
 			}
+			if out.Models[i].DescriptiveTask == "" {
+				out.Models[i].DescriptiveTask = model.CatalogTask
+			}
 			out.Models[i].Offers = append(out.Models[i].Offers, offers...)
 			for _, offer := range model.CatalogOffers {
 				if offer.ChannelMappedModel != "" && offer.ChannelMappedModel != model.Name {

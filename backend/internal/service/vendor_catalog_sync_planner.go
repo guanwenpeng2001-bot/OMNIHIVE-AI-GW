@@ -24,6 +24,7 @@ type VendorCatalogEntry struct {
 	Slug                  string   `json:"slug"`
 	DisplayName           string   `json:"display_name"`
 	ModelsDevProviders    []string `json:"models_dev_providers"`
+	ModelsDevLabs         []string `json:"models_dev_labs,omitempty"`
 	OpenRouterPublishers  []string `json:"openrouter_publishers"`
 	NativePlatform        string   `json:"native_platform"`
 	OpenRouterPrefix      string   `json:"openrouter_prefix"`
@@ -54,6 +55,21 @@ type vendorModelsDevCost struct {
 	CacheWrite *float64 `json:"cache_write"`
 }
 
+// vendorModelsDevV2Provider is the minimal subset of models.dev's v2 API
+// (?type=embedding,image,video,transcription,speech) covering non-chat models
+// omitted by api.json (v1).
+type vendorModelsDevV2Provider struct {
+	ID     string                            `json:"id"`
+	Name   string                            `json:"name"`
+	Models map[string]vendorModelsDevV2Model `json:"models"`
+}
+
+type vendorModelsDevV2Model struct {
+	ID     string `json:"id"`
+	Type   string `json:"type"`
+	Status string `json:"status"`
+}
+
 // acceptedVendorTargetPlatforms mirrors composite_model_routes_target_platform_check
 // so an invalid or unmigrated native platform in vendors.json is dropped with a
 // warning instead of aborting the sync.
@@ -67,6 +83,18 @@ var acceptedVendorTargetPlatforms = map[string]struct{}{
 	"qwencloud_maas_token": {}, "qwencloud_token": {}, "stepfun_api": {},
 	"stepfun_api_intl": {}, "stepfun_plan": {}, "stepfun_plan_intl": {},
 	"workbuddy": {}, "kilo": {},
+	"a6api": {}, "aicodemirror": {}, "aicodewith": {}, "aicoding": {}, "aigocode": {},
+	"aihubmix": {}, "amux": {}, "apikey_fun": {}, "apinebula": {}, "astron_coding": {},
+	"atlascloud": {}, "azure_openai": {}, "ccsub": {}, "cherryin": {}, "claudeapi": {},
+	"claudecn": {}, "code0": {}, "code_9527": {}, "compshare": {}, "compshare_coding": {},
+	"crazyrouter": {}, "crazyrouter_intl": {}, "cubence": {}, "dmxapi": {}, "dmxapi_com": {},
+	"dmxapi_ssvip": {}, "eflowcode": {}, "fennoai": {}, "fluxa": {}, "jiekou": {},
+	"kat_coder": {}, "micu": {}, "modelscope": {}, "novita": {}, "packycode": {},
+	"pateway": {}, "pipellm": {}, "ppio": {}, "qiniu": {}, "relaxycode": {},
+	"rightcode": {}, "runapi": {}, "shengsuanyun": {}, "siliconflow_cn": {}, "siliconflow_global": {},
+	"soleapi": {}, "soshow": {}, "sssaicode": {}, "subrouter": {}, "sudocode_chat": {},
+	"sudocode_us": {}, "teamorouter": {}, "teamorouter_com": {}, "therouter": {}, "together": {},
+	"xycai": {}, "zetaapi": {}, "github_copilot": {}, "nous_research": {}, "astron_token": {}, "kaggle": {},
 }
 
 // LoadDefaultVendorCatalogSpec decodes the embedded vendors.json specification.
@@ -89,11 +117,28 @@ func isAcceptedVendorTargetPlatform(platform string) bool {
 
 const vendorCatalogManagedRoute = "Managed by vendor catalog sync"
 
+func managedVendorRoute(notes string) bool {
+	return notes == vendorCatalogManagedRoute || strings.HasPrefix(notes, vendorCatalogManagedRoute+": ")
+}
+
+func vendorCatalogTask(kind string) string {
+	switch kind {
+	case "image", "video", "speech", "transcription", "embedding":
+		return kind
+	default:
+		return ""
+	}
+}
+
 type vendorOfficialModel struct {
+	inventoryOnly  bool
+	task           string
 	canonical      string
 	familyKey      string
+	dedupKey       string
 	nativeUpstream string
 	openRouterID   string
+	fromFP         bool
 	variantAliases []string
 	nativeCost     *vendorModelsDevCost
 	openRouterCost *vendorModelsDevCost
@@ -171,6 +216,8 @@ type vendorSyncRouteOp struct {
 type vendorCatalogPlanInput struct {
 	Spec               VendorCatalogSpec
 	Registry           map[string]vendorModelsDevProvider
+	Labs               map[string]vendorModelsDevModel
+	V2Registry         map[string]vendorModelsDevV2Provider
 	AggregateGroupName string
 	Accounts           []Account
 	ExistingGroups     []Group
@@ -183,12 +230,50 @@ type servedRelayIndex struct {
 	byKey map[string]map[string]string
 	// familyKey -> platform -> best upstream model spelling
 	byFamily map[string]map[string]string
+	// canonicalDedupKey -> platform -> best upstream model spelling
+	byCanonical map[string]map[string]string
+}
+
+func shouldSkipAccountRelayModel(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	if lower == "" || strings.ContainsAny(lower, "*? \r\n\t") || strings.HasPrefix(lower, "~") || strings.HasPrefix(lower, "tab_") {
+		return true
+	}
+	if strings.HasSuffix(lower, "-disabled") {
+		return true
+	}
+	switch lower {
+	case "auto", "default", "fast-model", "balanced-model", "deep-model", "max-model", "openrouter/free", "kilo-auto/free":
+		return true
+	}
+	return false
+}
+
+// Catalog identity uses only explicit equivalences. Dated releases, preview,
+// speed, context and pricing variants must not be silently substituted.
+func canonicalCatalogDedupKey(model, vendorSlug string, equivalences map[string]string) string {
+	key := domain.PublicVendorModelKey(model, vendorSlug)
+	if equivalent := equivalences[key]; equivalent != "" {
+		key = equivalent
+	}
+	return compositeFamilyKey(key)
+}
+
+func preferCanonicalModelName(candidate, existing string, candFromFP, existingFromFP bool) bool {
+	if candFromFP != existingFromFP {
+		return candFromFP
+	}
+	if len(candidate) != len(existing) {
+		return len(candidate) < len(existing)
+	}
+	return candidate < existing
 }
 
 func buildServedRelayIndex(accounts []Account, equivalences map[string]string) servedRelayIndex {
 	idx := servedRelayIndex{
-		byKey:    make(map[string]map[string]string),
-		byFamily: make(map[string]map[string]string),
+		byKey:       make(map[string]map[string]string),
+		byFamily:    make(map[string]map[string]string),
+		byCanonical: make(map[string]map[string]string),
 	}
 	record := func(store map[string]map[string]string, key, platform, spelling string) {
 		if key == "" || platform == "" || spelling == "" {
@@ -212,7 +297,7 @@ func buildServedRelayIndex(accounts []Account, equivalences map[string]string) s
 		models := effectiveAccountSyncModels(acc)
 		for _, raw := range models {
 			spelling := strings.TrimSpace(raw)
-			if spelling == "" || strings.ContainsAny(spelling, "*? \r\n\t") {
+			if shouldSkipAccountRelayModel(spelling) {
 				continue
 			}
 			vendor := domain.PublicModelVendor(spelling, acc.Platform)
@@ -225,6 +310,10 @@ func buildServedRelayIndex(accounts []Account, equivalences map[string]string) s
 			record(idx.byFamily, prefix+compositeFamilyKey(spelling), acc.Platform, spelling)
 			if key != "" {
 				record(idx.byFamily, prefix+compositeFamilyKey(key), acc.Platform, spelling)
+			}
+			dedup := canonicalCatalogDedupKey(spelling, vendor, equivalences)
+			if dedup != "" {
+				record(idx.byCanonical, prefix+dedup, acc.Platform, spelling)
 			}
 		}
 	}
@@ -301,8 +390,14 @@ func stripPublisherPrefixForVendor(rawID, vendorSlug string) (bare string, hadPr
 	return lower, false
 }
 
-func collectVendorOfficialModels(vendor VendorCatalogEntry, registry map[string]vendorModelsDevProvider) []vendorOfficialModel {
-	byFamily := make(map[string]*vendorOfficialModel)
+func collectVendorOfficialModels(
+	vendor VendorCatalogEntry,
+	registry map[string]vendorModelsDevProvider,
+	labs map[string]vendorModelsDevModel,
+	v2Registry map[string]vendorModelsDevV2Provider,
+	equivalences map[string]string,
+) []vendorOfficialModel {
+	byDedup := make(map[string]*vendorOfficialModel)
 	order := make([]string, 0)
 
 	upsert := func(canonical, nativeUpstream, openRouterID string, cost *vendorModelsDevCost, fromFP bool, variantAlias string) {
@@ -310,28 +405,51 @@ func collectVendorOfficialModels(vendor VendorCatalogEntry, registry map[string]
 		if canonical == "" || strings.ContainsAny(canonical, "*? \r\n\t") || strings.HasPrefix(canonical, "~") {
 			return
 		}
-		fkey := compositeFamilyKey(canonical)
-		entry := byFamily[fkey]
-		if entry == nil {
-			entry = &vendorOfficialModel{canonical: canonical, familyKey: fkey}
-			byFamily[fkey] = entry
-			order = append(order, fkey)
+		dkey := canonicalCatalogDedupKey(canonical, vendor.Slug, equivalences)
+		if dkey == "" {
+			dkey = compositeFamilyKey(canonical)
 		}
-		if canonical != entry.canonical {
-			entry.variantAliases = append(entry.variantAliases, canonical)
+		entry := byDedup[dkey]
+		if entry == nil {
+			entry = &vendorOfficialModel{
+				canonical: canonical,
+				familyKey: compositeFamilyKey(canonical),
+				dedupKey:  dkey,
+				fromFP:    fromFP,
+			}
+			byDedup[dkey] = entry
+			order = append(order, dkey)
+		} else if canonical != entry.canonical {
+			if preferCanonicalModelName(canonical, entry.canonical, fromFP, entry.fromFP) {
+				entry.variantAliases = append(entry.variantAliases, entry.canonical)
+				entry.canonical = canonical
+				entry.familyKey = compositeFamilyKey(canonical)
+				if fromFP {
+					entry.fromFP = true
+				}
+			} else {
+				entry.variantAliases = append(entry.variantAliases, canonical)
+			}
+		}
+		if fromFP {
+			entry.fromFP = true
 		}
 		if variantAlias != "" {
 			entry.variantAliases = append(entry.variantAliases, variantAlias)
 		}
-		if fromFP && entry.nativeUpstream == "" {
-			entry.nativeUpstream, entry.nativeCost = nativeUpstream, cost
+		if fromFP && nativeUpstream != "" {
+			if entry.nativeUpstream == "" {
+				entry.nativeUpstream, entry.nativeCost = nativeUpstream, cost
+			}
 		}
-		if openRouterID != "" && entry.openRouterID == "" {
-			entry.openRouterID, entry.openRouterCost = openRouterID, cost
+		if openRouterID != "" {
+			if entry.openRouterID == "" {
+				entry.openRouterID, entry.openRouterCost = openRouterID, cost
+			}
 		}
 	}
 
-	// 1. First-party providers in models.dev (highest authority).
+	// 1. First-party providers in models.dev (highest authority for API IDs & pricing).
 	for _, providerKey := range vendor.ModelsDevProviders {
 		prov, ok := registry[providerKey]
 		if !ok || len(prov.Models) == 0 {
@@ -360,7 +478,40 @@ func collectVendorOfficialModels(vendor VendorCatalogEntry, registry map[string]
 		}
 	}
 
-	// 2. OpenRouter publisher models in models.dev for full OpenRouter-level breadth.
+	// 2. First-party lab catalog from models.dev/models.json (canonical official model roster).
+	if len(labs) > 0 && len(vendor.ModelsDevLabs) > 0 {
+		labSet := make(map[string]struct{}, len(vendor.ModelsDevLabs))
+		for _, lab := range vendor.ModelsDevLabs {
+			labSet[strings.ToLower(strings.TrimSpace(lab))] = struct{}{}
+		}
+		ids := make([]string, 0)
+		for fullID := range labs {
+			lab, _, ok := strings.Cut(strings.ToLower(strings.TrimSpace(fullID)), "/")
+			if !ok {
+				continue
+			}
+			if _, match := labSet[lab]; match {
+				ids = append(ids, fullID)
+			}
+		}
+		sort.Strings(ids)
+		for _, fullID := range ids {
+			m := labs[fullID]
+			if strings.EqualFold(strings.TrimSpace(m.Status), "deprecated") {
+				continue
+			}
+			_, rest, ok := strings.Cut(strings.ToLower(strings.TrimSpace(fullID)), "/")
+			if !ok || rest == "" || strings.Contains(rest, "/") || strings.Contains(rest, ":") || strings.HasPrefix(rest, "~") {
+				continue
+			}
+			if domain.PublicModelVendor(rest, "") != vendor.Slug {
+				continue
+			}
+			upsert(rest, "", "", m.tokenCost(), false, "")
+		}
+	}
+
+	// 3. OpenRouter publisher models in models.dev for full OpenRouter-level breadth.
 	if orProv, ok := registry[PlatformOpenRouter]; ok && len(vendor.OpenRouterPublishers) > 0 {
 		pubSet := make(map[string]struct{}, len(vendor.OpenRouterPublishers))
 		for _, pub := range vendor.OpenRouterPublishers {
@@ -389,7 +540,7 @@ func collectVendorOfficialModels(vendor VendorCatalogEntry, registry map[string]
 			}
 			// DeepSeek's first-party list is authoritative for currently supported
 			// models. Preserve relay spellings only for those same model families.
-			if vendor.Slug == "deepseek" && byFamily[compositeFamilyKey(rest)] == nil {
+			if vendor.Slug == "deepseek" && byDedup[canonicalCatalogDedupKey(rest, vendor.Slug, equivalences)] == nil {
 				continue
 			}
 			canonical := rest
@@ -403,7 +554,83 @@ func collectVendorOfficialModels(vendor VendorCatalogEntry, registry map[string]
 		}
 	}
 
-	// 3. Embedded supplement models.
+	// 1b. First-party non-chat models (image, video, speech, transcription, embedding) from models.dev v2.
+	for _, providerKey := range vendor.ModelsDevProviders {
+		prov, ok := v2Registry[providerKey]
+		if !ok || len(prov.Models) == 0 {
+			continue
+		}
+		ids := make([]string, 0, len(prov.Models))
+		for id := range prov.Models {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			m := prov.Models[id]
+			if strings.EqualFold(strings.TrimSpace(m.Status), "deprecated") || strings.EqualFold(strings.TrimSpace(m.Type), "decision") {
+				continue
+			}
+			bare, _ := stripPublisherPrefixForVendor(id, vendor.Slug)
+			if strings.Contains(bare, "/") || strings.Contains(bare, ":") || domain.PublicModelVendor(bare, "") != vendor.Slug {
+				continue
+			}
+			key := canonicalCatalogDedupKey(bare, vendor.Slug, equivalences)
+			fresh := byDedup[key] == nil
+			upsert(bare, "", "", nil, false, "")
+			if entry := byDedup[key]; entry != nil {
+				entry.task = vendorCatalogTask(m.Type)
+				entry.inventoryOnly = fresh || entry.nativeUpstream == "" && entry.openRouterID == ""
+			}
+		}
+	}
+
+	// 3b. OpenRouter v2 non-chat models (image, video, speech, transcription, embedding).
+	if orV2, ok := v2Registry[PlatformOpenRouter]; ok && len(vendor.OpenRouterPublishers) > 0 {
+		pubSet := make(map[string]struct{}, len(vendor.OpenRouterPublishers))
+		for _, pub := range vendor.OpenRouterPublishers {
+			pubSet[strings.ToLower(strings.TrimSpace(pub))] = struct{}{}
+		}
+		ids := make([]string, 0, len(orV2.Models))
+		for id := range orV2.Models {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, fullID := range ids {
+			m := orV2.Models[fullID]
+			if strings.EqualFold(strings.TrimSpace(m.Status), "deprecated") || strings.EqualFold(strings.TrimSpace(m.Type), "decision") {
+				continue
+			}
+			lowerFull := strings.ToLower(strings.TrimSpace(fullID))
+			if strings.Contains(lowerFull, ":") {
+				continue
+			}
+			pub, rest, ok := strings.Cut(lowerFull, "/")
+			if !ok || rest == "" || strings.Contains(rest, "/") || strings.HasPrefix(rest, "~") {
+				continue
+			}
+			if _, match := pubSet[pub]; !match {
+				continue
+			}
+			if vendor.Slug == "deepseek" && byDedup[canonicalCatalogDedupKey(rest, vendor.Slug, equivalences)] == nil {
+				continue
+			}
+			canonical := rest
+			if domain.PublicModelVendor(rest, "") != vendor.Slug {
+				canonical = lowerFull
+			}
+			if domain.PublicModelVendor(canonical, "") != vendor.Slug {
+				continue
+			}
+			key := canonicalCatalogDedupKey(canonical, vendor.Slug, equivalences)
+			upsert(canonical, "", "", nil, false, fullID)
+			if entry := byDedup[key]; entry != nil && entry.task == "" {
+				entry.task = vendorCatalogTask(m.Type)
+				entry.inventoryOnly = entry.nativeUpstream == "" && entry.openRouterID == ""
+			}
+		}
+	}
+
+	// 4. Embedded supplement models.
 	for _, raw := range vendor.Supplement {
 		id := strings.ToLower(strings.TrimSpace(raw))
 		if id == "" {
@@ -416,8 +643,8 @@ func collectVendorOfficialModels(vendor VendorCatalogEntry, registry map[string]
 	}
 
 	out := make([]vendorOfficialModel, 0, len(order))
-	for _, fkey := range order {
-		out = append(out, *byFamily[fkey])
+	for _, dkey := range order {
+		out = append(out, *byDedup[dkey])
 	}
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].canonical < out[j].canonical
@@ -464,11 +691,8 @@ func relayPriorityOrder(platforms []string, priority []string) []string {
 	return out
 }
 
-func vendorGroupDescription(vendor VendorCatalogEntry, nativePlatform string) string {
-	if nativePlatform != "" {
-		return fmt.Sprintf("%s 官方模型聚合分组：%s 官方线路优先，其余线路自动故障转移。", vendor.DisplayName, nativePlatform)
-	}
-	return fmt.Sprintf("%s 官方模型聚合分组：支持官方模型目录，按可用线路自动路由与故障转移。", vendor.DisplayName)
+func vendorGroupDescription(vendor VendorCatalogEntry) string {
+	return fmt.Sprintf("%s 模型。", vendor.DisplayName)
 }
 
 // BuildVendorCatalogSyncPlan computes a pure, deterministic, idempotent plan
@@ -497,7 +721,7 @@ func BuildVendorCatalogSyncPlan(in vendorCatalogPlanInput) VendorCatalogSyncPlan
 			nativePlatform = ""
 		}
 
-		officialModels := collectVendorOfficialModels(vendor, in.Registry)
+		officialModels := collectVendorOfficialModels(vendor, in.Registry, in.Labs, in.V2Registry, in.Spec.RelayEquivalences)
 		if len(officialModels) == 0 {
 			continue
 		}
@@ -505,7 +729,7 @@ func BuildVendorCatalogSyncPlan(in vendorCatalogPlanInput) VendorCatalogSyncPlan
 		gp := VendorGroupPlan{
 			Slug:                  slug,
 			DisplayName:           vendor.DisplayName,
-			Description:           vendorGroupDescription(vendor, nativePlatform),
+			Description:           vendorGroupDescription(vendor),
 			NativePlatform:        nativePlatform,
 			AllowMessagesDispatch: vendor.AllowMessagesDispatch,
 			TargetPlatforms:       make(map[string]struct{}),
@@ -520,84 +744,109 @@ func BuildVendorCatalogSyncPlan(in vendorCatalogPlanInput) VendorCatalogSyncPlan
 			}
 			claimedNames[om.canonical] = struct{}{}
 
-			targets := make([]CompositeRouteTarget, 0, 4)
+			targets := make([]CompositeRouteTarget, 0, 6)
 			seenPlatform := make(map[string]struct{})
-			servedSpellings := make([]string, 0, 4)
+			servedSpellings := make([]string, 0, 6)
 
-			// 1. Native platform first (always present even with zero accounts).
-			if nativePlatform != "" && om.nativeUpstream != "" {
-				up := om.nativeUpstream
-				targets = append(targets, CompositeRouteTarget{
-					Position:       len(targets),
-					Enabled:        true,
-					TargetPlatform: nativePlatform,
-					UpstreamModel:  up,
-				})
-				seenPlatform[nativePlatform] = struct{}{}
-				gp.TargetPlatforms[nativePlatform] = struct{}{}
-				if hasPositiveCost(om.nativeCost) {
-					gp.PricingCandidates = append(gp.PricingCandidates, VendorPricingCandidate{
-						Platform:        nativePlatform,
-						Model:           up,
-						InputPrice:      perMillionToPerToken(om.nativeCost.Input),
-						OutputPrice:     perMillionToPerToken(om.nativeCost.Output),
-						CacheReadPrice:  perMillionToPerToken(om.nativeCost.CacheRead),
-						CacheWritePrice: perMillionToPerToken(om.nativeCost.CacheWrite),
-					})
-				}
-			}
-
-			// 2. Active relay platforms that serve this model.
-			relayMatches := make(map[string]string)
-			matchKey := normalizeRelayMatchKey(om.canonical, in.Spec.RelayEquivalences)
-			for plat, spelling := range relayIdx.byKey[slug+"\x00"+matchKey] {
-				relayMatches[plat] = spelling
-			}
-			for plat, spelling := range relayIdx.byFamily[slug+"\x00"+om.familyKey] {
-				if _, ok := relayMatches[plat]; !ok {
-					relayMatches[plat] = spelling
-				}
-			}
-			if len(relayMatches) > 0 {
-				plats := make([]string, 0, len(relayMatches))
-				for plat := range relayMatches {
-					if _, exists := seenPlatform[plat]; !exists {
-						plats = append(plats, plat)
-					}
-				}
-				for _, plat := range relayPriorityOrder(plats, in.Spec.RelayPriority) {
-					if len(targets) >= CompositeTargetMaxCount {
-						break
-					}
-					spelling := relayMatches[plat]
+			if !om.inventoryOnly {
+				// 1. Native platform first (always present even with zero accounts).
+				nativeUpstream := om.nativeUpstream
+				if nativePlatform != "" && nativeUpstream != "" {
 					targets = append(targets, CompositeRouteTarget{
 						Position:       len(targets),
 						Enabled:        true,
-						TargetPlatform: plat,
-						UpstreamModel:  spelling,
+						TargetPlatform: nativePlatform,
+						UpstreamModel:  nativeUpstream,
 					})
-					seenPlatform[plat] = struct{}{}
-					gp.TargetPlatforms[plat] = struct{}{}
-					servedSpellings = append(servedSpellings, spelling)
+					seenPlatform[nativePlatform] = struct{}{}
+					gp.TargetPlatforms[nativePlatform] = struct{}{}
+					if hasPositiveCost(om.nativeCost) {
+						gp.PricingCandidates = append(gp.PricingCandidates, VendorPricingCandidate{
+							Platform:        nativePlatform,
+							Model:           nativeUpstream,
+							InputPrice:      perMillionToPerToken(om.nativeCost.Input),
+							OutputPrice:     perMillionToPerToken(om.nativeCost.Output),
+							CacheReadPrice:  perMillionToPerToken(om.nativeCost.CacheRead),
+							CacheWritePrice: perMillionToPerToken(om.nativeCost.CacheWrite),
+						})
+					}
 				}
-			}
 
-			// Catalog evidence supplies OpenRouter's exact spelling before an
-			// account exists. Never synthesize a callable relay model ID.
-			if om.openRouterID != "" && len(targets) < CompositeTargetMaxCount {
-				if _, exists := seenPlatform[PlatformOpenRouter]; !exists {
-					targets = append(targets, CompositeRouteTarget{
-						Position: len(targets), Enabled: true,
-						TargetPlatform: PlatformOpenRouter, UpstreamModel: om.openRouterID,
-					})
-					gp.TargetPlatforms[PlatformOpenRouter] = struct{}{}
+				// 2. Active platforms (native alternate spellings and relays) that serve this model.
+				relayMatches := make(map[string]string)
+				matchKey := normalizeRelayMatchKey(om.canonical, in.Spec.RelayEquivalences)
+				for plat, spelling := range relayIdx.byKey[slug+"\x00"+matchKey] {
+					relayMatches[plat] = spelling
 				}
-				if hasPositiveCost(om.openRouterCost) {
-					gp.PricingCandidates = append(gp.PricingCandidates, VendorPricingCandidate{
-						Platform: PlatformOpenRouter, Model: om.openRouterID,
-						InputPrice: perMillionToPerToken(om.openRouterCost.Input), OutputPrice: perMillionToPerToken(om.openRouterCost.Output),
-						CacheReadPrice: perMillionToPerToken(om.openRouterCost.CacheRead), CacheWritePrice: perMillionToPerToken(om.openRouterCost.CacheWrite),
-					})
+				for plat, spelling := range relayIdx.byFamily[slug+"\x00"+om.familyKey] {
+					if _, ok := relayMatches[plat]; !ok {
+						relayMatches[plat] = spelling
+					}
+				}
+				if om.dedupKey != "" {
+					for plat, spelling := range relayIdx.byCanonical[slug+"\x00"+om.dedupKey] {
+						if _, ok := relayMatches[plat]; !ok {
+							relayMatches[plat] = spelling
+						}
+					}
+				}
+				// If an active native account serves this model under a coding-plan or
+				// alternate spelling (e.g. Kimi Coding Plan `k3` for `kimi-k3`), append it
+				// right after the canonical native target before falling back to relays.
+				if nativePlatform != "" {
+					if altSpelling, ok := relayMatches[nativePlatform]; ok && altSpelling != "" && !strings.EqualFold(altSpelling, nativeUpstream) && len(targets) < CompositeTargetMaxCount {
+						targets = append(targets, CompositeRouteTarget{
+							Position:       len(targets),
+							Enabled:        true,
+							TargetPlatform: nativePlatform,
+							UpstreamModel:  altSpelling,
+						})
+						seenPlatform[nativePlatform] = struct{}{}
+						gp.TargetPlatforms[nativePlatform] = struct{}{}
+						servedSpellings = append(servedSpellings, altSpelling)
+					}
+				}
+				if len(relayMatches) > 0 {
+					plats := make([]string, 0, len(relayMatches))
+					for plat := range relayMatches {
+						if _, exists := seenPlatform[plat]; !exists {
+							plats = append(plats, plat)
+						}
+					}
+					for _, plat := range relayPriorityOrder(plats, in.Spec.RelayPriority) {
+						if len(targets) >= CompositeTargetMaxCount {
+							break
+						}
+						spelling := relayMatches[plat]
+						targets = append(targets, CompositeRouteTarget{
+							Position:       len(targets),
+							Enabled:        true,
+							TargetPlatform: plat,
+							UpstreamModel:  spelling,
+						})
+						seenPlatform[plat] = struct{}{}
+						gp.TargetPlatforms[plat] = struct{}{}
+						servedSpellings = append(servedSpellings, spelling)
+					}
+				}
+
+				// Catalog evidence supplies OpenRouter's exact spelling before an
+				// account exists. Never synthesize a callable relay model ID.
+				if om.openRouterID != "" && len(targets) < CompositeTargetMaxCount {
+					if _, exists := seenPlatform[PlatformOpenRouter]; !exists {
+						targets = append(targets, CompositeRouteTarget{
+							Position: len(targets), Enabled: true,
+							TargetPlatform: PlatformOpenRouter, UpstreamModel: om.openRouterID,
+						})
+						gp.TargetPlatforms[PlatformOpenRouter] = struct{}{}
+					}
+					if hasPositiveCost(om.openRouterCost) {
+						gp.PricingCandidates = append(gp.PricingCandidates, VendorPricingCandidate{
+							Platform: PlatformOpenRouter, Model: om.openRouterID,
+							InputPrice: perMillionToPerToken(om.openRouterCost.Input), OutputPrice: perMillionToPerToken(om.openRouterCost.Output),
+							CacheReadPrice: perMillionToPerToken(om.openRouterCost.CacheRead), CacheWritePrice: perMillionToPerToken(om.openRouterCost.CacheWrite),
+						})
+					}
 				}
 			}
 			callable := len(targets) > 0
@@ -608,7 +857,7 @@ func BuildVendorCatalogSyncPlan(in vendorCatalogPlanInput) VendorCatalogSyncPlan
 			}
 
 			// Compute valid, collision-free aliases.
-			aliasCandidates := make([]string, 0, len(om.variantAliases)+len(servedSpellings)+2)
+			aliasCandidates := make([]string, 0, len(om.variantAliases)+len(servedSpellings)+4)
 			aliasCandidates = append(aliasCandidates, om.variantAliases...)
 			aliasCandidates = append(aliasCandidates, servedSpellings...)
 			if prefix := strings.ToLower(strings.TrimSpace(vendor.OpenRouterPrefix)); prefix != "" {
@@ -620,6 +869,14 @@ func BuildVendorCatalogSyncPlan(in vendorCatalogPlanInput) VendorCatalogSyncPlan
 					aliasCandidates = append(aliasCandidates, pub+"/"+om.canonical)
 				}
 			}
+			eqAliases := make([]string, 0, 2)
+			for eqAlias, eqTarget := range in.Spec.RelayEquivalences {
+				if strings.EqualFold(strings.TrimSpace(eqTarget), om.canonical) {
+					eqAliases = append(eqAliases, eqAlias)
+				}
+			}
+			sort.Strings(eqAliases)
+			aliasCandidates = append(aliasCandidates, eqAliases...)
 			if om.canonical == "deepseek-flash" {
 				aliasCandidates = append(aliasCandidates, "deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash")
 			}
@@ -629,6 +886,10 @@ func BuildVendorCatalogSyncPlan(in vendorCatalogPlanInput) VendorCatalogSyncPlan
 				claimedNames[strings.ToLower(a)] = struct{}{}
 			}
 
+			notes := vendorCatalogManagedRoute
+			if om.task != "" {
+				notes += ": " + om.task
+			}
 			routeInput := CompositeRouteInput{
 				PublicModel:    om.canonical,
 				Aliases:        aliases,
@@ -638,7 +899,7 @@ func BuildVendorCatalogSyncPlan(in vendorCatalogPlanInput) VendorCatalogSyncPlan
 				Endpoint:       CompositeRouteEndpointAny,
 				Priority:       100,
 				Enabled:        callable,
-				Notes:          vendorCatalogManagedRoute,
+				Notes:          notes,
 				Targets:        targets,
 			}
 			normalized, err := normalizeCompositeRouteInput(routeInput)
@@ -669,7 +930,7 @@ func BuildVendorCatalogSyncPlan(in vendorCatalogPlanInput) VendorCatalogSyncPlan
 	agg := VendorGroupPlan{
 		Slug:                  aggName,
 		DisplayName:           aggName,
-		Description:           "全一级厂商官方模型聚合分组：按各一级厂商路由策略统一聚合与故障转移。",
+		Description:           "浏览和调用多家厂商的模型。",
 		AllowMessagesDispatch: true,
 		IsAggregate:           true,
 		TargetPlatforms:       make(map[string]struct{}),
@@ -856,6 +1117,9 @@ func groupNeedsUpdate(existing Group, desired VendorGroupPlan) bool {
 	if desired.AllowMessagesDispatch && !existing.AllowMessagesDispatch {
 		return true
 	}
+	if existing.Description != desired.Description {
+		return true
+	}
 	if existing.ModelAllowlist.Enabled != desired.Allowlist.Enabled {
 		return true
 	}
@@ -908,7 +1172,7 @@ func diffVendorRoutes(desired []CompositeRouteInput, existing []CompositeModelRo
 		}
 		// Existing exact routes were seeded before ownership markers were added.
 		// Reconcile that inventory while retaining endpoint-specific policies.
-		if cur.Notes == vendorCatalogManagedRoute || (cur.MatchType == CompositeRouteMatchExact && cur.Endpoint == CompositeRouteEndpointAny) {
+		if managedVendorRoute(cur.Notes) || (cur.MatchType == CompositeRouteMatchExact && cur.Endpoint == CompositeRouteEndpointAny) {
 			ops.remove = append(ops.remove, cur)
 		}
 	}

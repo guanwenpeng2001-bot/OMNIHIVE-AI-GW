@@ -78,8 +78,15 @@ func TestVendorCatalogSyncPlanOfficialFilterTargetOrderAndIdempotency(t *testing
 				"qwen/qwen-image":                        {ID: "qwen/qwen-image"},                 // resold third-party
 			},
 		},
-		"perplexity-agent": {
-			ID: "perplexity-agent",
+		"moonshotai": {
+			ID: "moonshotai",
+			Models: map[string]vendorModelsDevModel{
+				"kimi-k3":       {ID: "kimi-k3", Cost: &vendorModelsDevCost{Input: vendorCostPtr(0.6), Output: vendorCostPtr(2.5)}},
+				"kimi-k3.1-pro": {ID: "kimi-k3.1-pro", Cost: &vendorModelsDevCost{Input: vendorCostPtr(1.0), Output: vendorCostPtr(3.0)}},
+			},
+		},
+		"perplexity": {
+			ID: "perplexity",
 			Models: map[string]vendorModelsDevModel{
 				"xai/grok-4.7": {ID: "xai/grok-4.7"}, // resold third-party, must NOT enter perplexity
 			},
@@ -109,6 +116,7 @@ func TestVendorCatalogSyncPlanOfficialFilterTargetOrderAndIdempotency(t *testing
 				"model_mapping": map[string]any{
 					"deepseek-v4.1-flash": "deepseek-v4.1-flash",
 					"qwen4-max":           "qwen4-max",
+					"kimi-k3-1":           "kimi-k3-1",
 				},
 			},
 		},
@@ -132,6 +140,56 @@ func TestVendorCatalogSyncPlanOfficialFilterTargetOrderAndIdempotency(t *testing
 				"model_mapping": map[string]any{
 					"glm-5p3": "glm-5p3",
 				},
+			},
+		},
+		{
+			ID:       13,
+			Name:     "kimi-coding",
+			Platform: PlatformKimi,
+			Status:   StatusActive,
+			Credentials: map[string]any{
+				"model_mapping": map[string]any{
+					"k3":       "k3",
+					"k3.1-pro": "k3.1-pro",
+				},
+			},
+		},
+	}
+
+	labs := map[string]vendorModelsDevModel{
+		"moonshotai/kimi-k2":                 {ID: "kimi-k2"},
+		"moonshotai/kimi-k2-0905":            {ID: "kimi-k2-0905"}, // dated snapshot stays distinct
+		"moonshotai/kimi-k2.5":               {ID: "kimi-k2.5"},
+		"anthropic/claude-opus-4-5":          {ID: "claude-opus-4-5"},
+		"anthropic/claude-opus-4-5-20251101": {ID: "claude-opus-4-5-20251101"}, // dated snapshot stays distinct
+	}
+
+	v2Registry := map[string]vendorModelsDevV2Provider{
+		"openai": {
+			ID: "openai",
+			Models: map[string]vendorModelsDevV2Model{
+				"gpt-image-2.6-sunburst": {ID: "gpt-image-2.6-sunburst", Type: "image"},
+				"text-embedding-3-large": {ID: "text-embedding-3-large", Type: "embedding"},
+				"whisper-1":              {ID: "whisper-1", Type: "transcription", Status: "deprecated"},
+			},
+		},
+		"xai": {
+			ID: "xai",
+			Models: map[string]vendorModelsDevV2Model{
+				"grok-imagine-video": {ID: "grok-imagine-video", Type: "video"},
+				"grok-tts":           {ID: "grok-tts", Type: "speech"},
+			},
+		},
+		"klingai": {
+			ID: "klingai",
+			Models: map[string]vendorModelsDevV2Model{
+				"kling-4.0": {ID: "kling-4.0", Type: "video"},
+			},
+		},
+		"openrouter": {
+			ID: "openrouter",
+			Models: map[string]vendorModelsDevV2Model{
+				"black-forest-labs/flux-2-pro": {ID: "black-forest-labs/flux-2-pro", Type: "image"},
 			},
 		},
 	}
@@ -164,6 +222,8 @@ func TestVendorCatalogSyncPlanOfficialFilterTargetOrderAndIdempotency(t *testing
 	plan := BuildVendorCatalogSyncPlan(vendorCatalogPlanInput{
 		Spec:               spec,
 		Registry:           registry,
+		Labs:               labs,
+		V2Registry:         v2Registry,
 		AggregateGroupName: "omni-all",
 		Accounts:           accounts,
 		AggregateChannel:   existingChannel,
@@ -204,13 +264,20 @@ func TestVendorCatalogSyncPlanOfficialFilterTargetOrderAndIdempotency(t *testing
 	require.Len(t, ali.Routes, 1)
 	require.Equal(t, "qwen4-max", ali.Routes[0].PublicModel)
 
-	// 3. Anthropic: AllowMessagesDispatch enabled; claude-opus-4.6 folded into claude-opus-4-6 aliases.
+	// 3. Anthropic: AllowMessagesDispatch enabled; claude-opus-4.6 folded into claude-opus-4-6 aliases,
+	// while dated lab snapshots stay distinct.
 	anth := bySlug["anthropic"]
 	require.True(t, anth.AllowMessagesDispatch)
-	require.Len(t, anth.Routes, 1)
-	require.Equal(t, "claude-opus-4-6", anth.Routes[0].PublicModel)
-	require.Contains(t, anth.Routes[0].Aliases, "claude-opus-4.6")
-	require.Contains(t, anth.Routes[0].Aliases, "anthropic/claude-opus-4.6")
+	anthByModel := make(map[string]CompositeRouteInput, len(anth.Routes))
+	for _, r := range anth.Routes {
+		anthByModel[r.PublicModel] = r
+	}
+	require.Len(t, anthByModel, 3)
+	require.Contains(t, anthByModel, "claude-opus-4-6")
+	require.Contains(t, anthByModel, "claude-opus-4-5")
+	require.Contains(t, anthByModel, "claude-opus-4-5-20251101")
+	require.Contains(t, anthByModel["claude-opus-4-6"].Aliases, "claude-opus-4.6")
+	require.Contains(t, anthByModel["claude-opus-4-6"].Aliases, "anthropic/claude-opus-4.6")
 
 	// 4. NVIDIA: keeps Nemotron with native nvidia/ upstream; drops non-nemotron and resold qwen.
 	nv := bySlug["nvidia"]
@@ -242,9 +309,49 @@ func TestVendorCatalogSyncPlanOfficialFilterTargetOrderAndIdempotency(t *testing
 	require.Equal(t, PlatformOpenRouter, meta.Routes[0].Targets[0].TargetPlatform)
 	require.Equal(t, "meta-llama/llama-4-maverick", meta.Routes[0].Targets[0].UpstreamModel)
 
-	// 7. Supplement models present (e.g., Moonshot kimi-for-coding, OpenAI codex-auto-review).
+	// 7. Moonshot lab roster + Kimi Coding Plan alternate spelling + WorkBuddy relay match; OpenAI supplement present.
 	require.Contains(t, bySlug, "moonshot")
+	msByModel := make(map[string]CompositeRouteInput, len(bySlug["moonshot"].Routes))
+	for _, r := range bySlug["moonshot"].Routes {
+		msByModel[r.PublicModel] = r
+	}
+	require.Contains(t, msByModel, "kimi-k2")
+	require.Contains(t, msByModel, "kimi-k2-0905")
+	require.Contains(t, msByModel, "kimi-k2.5")
+	require.Contains(t, msByModel, "kimi-k3")
+	require.Contains(t, msByModel, "kimi-k3.1-pro")
+	require.NotContains(t, msByModel, "k3")
+	k3Route := msByModel["kimi-k3"]
+	require.Len(t, k3Route.Targets, 2)
+	require.Equal(t, PlatformKimi, k3Route.Targets[0].TargetPlatform)
+	require.Equal(t, "kimi-k3", k3Route.Targets[0].UpstreamModel)
+	require.Equal(t, PlatformKimi, k3Route.Targets[1].TargetPlatform)
+	require.Equal(t, "k3", k3Route.Targets[1].UpstreamModel)
+	require.Contains(t, k3Route.Aliases, "k3")
+	k31Route := msByModel["kimi-k3.1-pro"]
+	require.Len(t, k31Route.Targets, 3)
+	require.Equal(t, PlatformKimi, k31Route.Targets[0].TargetPlatform)
+	require.Equal(t, "kimi-k3.1-pro", k31Route.Targets[0].UpstreamModel)
+	require.Equal(t, PlatformKimi, k31Route.Targets[1].TargetPlatform)
+	require.Equal(t, "k3.1-pro", k31Route.Targets[1].UpstreamModel)
+	require.Equal(t, PlatformWorkBuddy, k31Route.Targets[2].TargetPlatform)
+	require.Equal(t, "kimi-k3-1", k31Route.Targets[2].UpstreamModel)
+	require.Contains(t, k31Route.Aliases, "k3.1-pro")
+	require.Contains(t, k31Route.Aliases, "kimi-k3-1")
 	require.Contains(t, bySlug, "openai")
+	oaiByModel := make(map[string]CompositeRouteInput, len(bySlug["openai"].Routes))
+	for _, r := range bySlug["openai"].Routes {
+		oaiByModel[r.PublicModel] = r
+	}
+	require.Contains(t, oaiByModel, "gpt-image-2.6-sunburst")
+	require.False(t, oaiByModel["gpt-image-2.6-sunburst"].Enabled, "supplemental inventory is not a callable route")
+	require.Equal(t, vendorCatalogManagedRoute+": image", oaiByModel["gpt-image-2.6-sunburst"].Notes)
+	require.Contains(t, oaiByModel, "text-embedding-3-large")
+	require.False(t, oaiByModel["text-embedding-3-large"].Enabled)
+	require.NotContains(t, oaiByModel, "whisper-1") // deprecated in v2 fixture
+	require.Contains(t, bySlug, "xai")
+	require.Contains(t, bySlug, "klingai")
+	require.Contains(t, bySlug, "black-forest-labs")
 
 	// 8. Pricing backfill excludes already-existing deepseek/deepseek-v4-pro, includes deepseek/deepseek-flash.
 	priceKeys := make(map[string]VendorPricingCandidate)
@@ -276,6 +383,7 @@ func TestVendorCatalogSyncPlanOfficialFilterTargetOrderAndIdempotency(t *testing
 		existingGroups = append(existingGroups, Group{
 			ID:                    gid,
 			Name:                  gp.Slug,
+			Description:           gp.Description,
 			Platform:              PlatformComposite,
 			AllowMessagesDispatch: gp.AllowMessagesDispatch,
 			ModelAllowlist:        gp.Allowlist,
@@ -303,6 +411,8 @@ func TestVendorCatalogSyncPlanOfficialFilterTargetOrderAndIdempotency(t *testing
 	secondPlan := BuildVendorCatalogSyncPlan(vendorCatalogPlanInput{
 		Spec:               spec,
 		Registry:           registry,
+		Labs:               labs,
+		V2Registry:         v2Registry,
 		AggregateGroupName: "omni-all",
 		Accounts:           accounts,
 		ExistingGroups:     existingGroups,

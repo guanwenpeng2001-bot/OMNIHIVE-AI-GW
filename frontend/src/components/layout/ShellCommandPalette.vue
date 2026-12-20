@@ -137,10 +137,10 @@ async function loadLiveModelsIfPermitted(): Promise<void> {
     const seen = new Set<string>()
     const collected: PaletteModelEntry[] = []
     const items = page?.items ?? []
-    const hasExplicitAvailability = items.some(
-      (item) => toCatalogModelVM(item, null, { isZh: isZh.value }).availability.state !== 'unknown'
-    )
     const perspective = targetScope.workspaceId ? 'scoped' : 'public'
+    const hasExplicitAvailability = items.some(
+      (item) => toCatalogModelVM(item, null, { isZh: isZh.value, perspective }).availability.state !== 'unknown'
+    )
     for (const entry of items) {
       const vm = toCatalogModelVM(entry, null, { isZh: isZh.value, perspective })
       if (hasExplicitAvailability && !vm.availability.isCallable) continue
@@ -151,8 +151,8 @@ async function loadLiveModelsIfPermitted(): Promise<void> {
         id: vm.id,
         model: vm.model,
         displayName: vm.displayName,
-        provider: entry.provider || '',
-        badge: vm.availability.badge?.label || (entry.provider ? entry.provider.toUpperCase() : 'MODEL'),
+        provider: vm.vendorLabel,
+        badge: vm.availability.badge?.label || (isZh.value ? '模型' : 'Model'),
         protocols: vm.protocols
       })
       if (collected.length >= 24) break

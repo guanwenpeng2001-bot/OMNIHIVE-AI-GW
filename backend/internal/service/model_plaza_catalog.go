@@ -178,14 +178,22 @@ func (s *ModelPlazaService) expandConfiguredCatalog(ctx context.Context, groups 
 					return err
 				}
 				for _, route := range routes {
-					if route.Notes != vendorCatalogManagedRoute || route.MatchType != CompositeRouteMatchExact {
+					if !managedVendorRoute(route.Notes) || route.MatchType != CompositeRouteMatchExact {
 						continue
 					}
+					task := vendorCatalogTask(strings.TrimPrefix(route.Notes, vendorCatalogManagedRoute+": "))
+					addRoute := func(platform, model string) *PlazaModel {
+						entry := add(platform, model)
+						if entry != nil && task != "" {
+							entry.CatalogTask = task
+						}
+						return entry
+					}
 					if selection == nil || !selection.SelectedKey {
-						add(route.TargetPlatform, route.PublicModel)
+						addRoute(route.TargetPlatform, route.PublicModel)
 					}
 					if route.Enabled && publishedChannel != nil {
-						publishVendorCatalogRoute(route.PublicModel, publishedChannel, bindings[group.ID][route.PublicModel], add)
+						publishVendorCatalogRoute(route.PublicModel, publishedChannel, bindings[group.ID][route.PublicModel], addRoute)
 					}
 				}
 			}

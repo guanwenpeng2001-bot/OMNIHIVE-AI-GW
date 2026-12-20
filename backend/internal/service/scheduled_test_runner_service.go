@@ -61,7 +61,7 @@ func (s *ScheduledTestRunnerService) SetModelCatalogRefreshInterval(interval tim
 }
 
 // SetVendorCatalogSyncService attaches the optional first-party vendor catalog
-// sync service that runs after periodic account model catalog refreshes.
+// refresh. It does not wait on individual account discovery.
 func (s *ScheduledTestRunnerService) SetVendorCatalogSyncService(svc *VendorCatalogSyncService) {
 	s.vendorCatalogSyncSvc = svc
 }
@@ -88,6 +88,9 @@ func (s *ScheduledTestRunnerService) Start() {
 		s.cron = c
 		if s.accountTestSvc != nil {
 			_, _ = c.AddFunc("* * * * *", s.runCatalogRefresh)
+		}
+		if s.vendorCatalogSyncSvc != nil {
+			_, _ = c.AddFunc("* * * * *", s.runVendorCatalogRefresh)
 		}
 		if s.boundedModelProbesEnabled {
 			_, _ = c.AddFunc("* * * * *", s.runBoundedModelProbeQueue)
