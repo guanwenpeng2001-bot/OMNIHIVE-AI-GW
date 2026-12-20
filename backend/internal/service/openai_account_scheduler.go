@@ -590,7 +590,7 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 	}
 	if acquireErr == nil && result != nil && result.Acquired {
 		if !req.PreserveStickyBinding {
-			_ = s.service.refreshStickySessionTTL(ctx, req.GroupID, sessionHash, s.service.openAIWSSessionStickyTTL())
+			_ = s.service.refreshOpenAIStickySessionTTL(ctx, req.GroupID, sessionHash, accountID, stickySessionTTLForRequestWithDefault(ctx, s.service.openAIWSSessionStickyTTL()))
 		}
 		return attachSelectionProfitGate(ctx, &AccountSelectionResult{
 			Account:     account,

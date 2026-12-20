@@ -55,6 +55,15 @@ func (s *openAIAttempts) next(ctx context.Context, gateway *service.OpenAIGatewa
 	if d.Action == attempt.Switch && gateway.ShouldStopOpenAIOAuth429Failover(account, failure.StatusCode, s.SwitchCount, &s.oauth) {
 		d.Action, d.Reason = attempt.Stop, "oauth_switch_limit"
 	}
+	if d.Action == attempt.Switch {
+		if failure != nil && failure.ExcludePlatformOnFailover && account.Platform != "" {
+			if s.FailedPlatforms == nil {
+				s.FailedPlatforms = make(map[string]struct{})
+			}
+			s.FailedPlatforms[account.Platform] = struct{}{}
+		}
+		service.ClearFailedAttemptStickyBinding(ctx, account.ID)
+	}
 	if d.Action == attempt.RetrySame {
 		delay := policy.Backoff(s.SameAccountRetryCount[account.ID])
 		logger.FromContext(ctx).Warn("openai.pool_mode_same_account_retry", zap.Int64("account_id", account.ID),
@@ -731,7 +740,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		attemptPlatform := requestPlatform
 		attemptForwardModel := forwardModel
 		attemptCapability := requiredCapability
-		selectContext := attempts.compositeSelectionContext(c.Request.Context())
+		selectContext := service.WithCompositeStickySession(attempts.compositeSelectionContext(c.Request.Context()), sessionHash)
 		// 本主干会在每次尝试内改写上游模型，因此启用有序目标推进。
 		attemptTarget, hasAttemptTarget, targetErr := h.gatewayService.CompositeTargetForAttempt(
 			service.WithCompositeTargetAdvancement(selectContext),
@@ -1390,7 +1399,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			currentRoutingModel = effectiveMappedModel
 		}
 		attemptPlatform := requestPlatform
-		selectionCtx := attempts.compositeSelectionContext(c.Request.Context())
+		selectionCtx := service.WithCompositeStickySession(attempts.compositeSelectionContext(c.Request.Context()), sessionHash)
 		if targets, ok := service.CompositeRouteTargetsFromContext(selectionCtx); ok && len(targets) > 0 {
 			lookup := service.WithCompositeTargetAdvancement(selectionCtx)
 			target, found, lookupErr := h.gatewayService.CompositeTargetForAttempt(lookup, apiKey.GroupID)

@@ -165,6 +165,19 @@ func (s *OpenAIGatewayService) setStickySessionAccountID(ctx context.Context, gr
 	if primaryKey == "" {
 		return nil
 	}
+	if IsV2AffinityKey(primaryKey) && !AffinityAdmitted(ctx) && GatewayRequestPlanFromContext(ctx) != nil {
+		_, _ = s.getStickySessionAccountID(ctx, groupID, sessionHash)
+		group := derefGroupID(groupID)
+		deferGatewayRequestBindingWithClear(ctx, accountID,
+			func(admitted context.Context) error {
+				return s.setStickySessionAccountID(admitted, &group, sessionHash, accountID, ttl)
+			},
+			func(clearCtx context.Context) error {
+				return s.deleteStickySessionAccountID(clearCtx, &group, sessionHash)
+			},
+		)
+		return nil
+	}
 
 	if err := s.cache.SetSessionAccountID(ctx, derefGroupID(groupID), primaryKey, accountID, ttl); err != nil {
 		return err
@@ -182,6 +195,16 @@ func (s *OpenAIGatewayService) setStickySessionAccountID(ctx context.Context, gr
 	}
 	openAIStickyLegacyDualWriteTotal.Add(1)
 	return nil
+}
+
+func (s *OpenAIGatewayService) refreshOpenAIStickySessionTTL(ctx context.Context, groupID *int64, sessionHash string, accountID int64, ttl time.Duration) error {
+	if s == nil || s.cache == nil || strings.TrimSpace(sessionHash) == "" {
+		return nil
+	}
+	if IsV2AffinityKey(s.openAISessionCacheKey(sessionHash)) {
+		return s.setStickySessionAccountID(ctx, groupID, sessionHash, accountID, ttl)
+	}
+	return s.refreshStickySessionTTL(ctx, groupID, sessionHash, ttl)
 }
 
 func (s *OpenAIGatewayService) refreshStickySessionTTL(ctx context.Context, groupID *int64, sessionHash string, ttl time.Duration) error {

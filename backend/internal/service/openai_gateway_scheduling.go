@@ -26,6 +26,7 @@ const (
 	openCodeSessionIDHeader       = "X-Session-Id"
 	openCodeNativeSessionHeader   = "X-OpenCode-Session"
 	codeBuddyConversationHeader   = "X-Conversation-ID"
+	claudeCodeSessionIDHeader     = "X-Claude-Code-Session-Id"
 )
 
 var explicitOpenAIHeaderSessionNames = []string{
@@ -36,6 +37,21 @@ var explicitOpenAIHeaderSessionNames = []string{
 	openCodeSessionIDHeader,
 	openCodeNativeSessionHeader,
 	codeBuddyConversationHeader,
+}
+
+// ExplicitRequestSessionID extracts a stable session identifier from mainstream
+// agent harness headers (Claude Code, Codex CLI, Pi, OpenCode, Cline, Roo Code,
+// Cursor/CodeBuddy) or a body prompt_cache_key.
+func ExplicitRequestSessionID(c *gin.Context, body []byte) string {
+	if sessionID := explicitOpenAISessionID(c, body); sessionID != "" {
+		return sessionID
+	}
+	if c != nil {
+		if sessionID := strings.TrimSpace(c.GetHeader(claudeCodeSessionIDHeader)); sessionID != "" {
+			return sessionID
+		}
+	}
+	return ""
 }
 
 // explicitOpenAIHeaderSessionID resolves stable conversation identifiers sent
@@ -1010,7 +1026,7 @@ func (s *OpenAIGatewayService) tryStickySessionHit(ctx context.Context, groupID 
 
 	// 刷新会话 TTL 并返回账号
 	// Refresh session TTL and return account
-	_ = s.refreshStickySessionTTL(ctx, groupID, sessionHash, stickySessionTTLForRequestWithDefault(ctx, openaiStickySessionTTL))
+	_ = s.refreshOpenAIStickySessionTTL(ctx, groupID, sessionHash, accountID, stickySessionTTLForRequestWithDefault(ctx, openaiStickySessionTTL))
 	return account
 }
 
@@ -1232,7 +1248,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 							if selectErr != nil {
 								return nil, selectErr
 							}
-							_ = s.refreshStickySessionTTL(ctx, groupID, sessionHash, stickySessionTTLForRequestWithDefault(ctx, openaiStickySessionTTL))
+							_ = s.refreshOpenAIStickySessionTTL(ctx, groupID, sessionHash, accountID, stickySessionTTLForRequestWithDefault(ctx, openaiStickySessionTTL))
 							return selection, nil
 						}
 

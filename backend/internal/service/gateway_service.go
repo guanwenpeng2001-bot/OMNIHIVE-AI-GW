@@ -1050,7 +1050,32 @@ func (s *GatewayService) BindStickySession(ctx context.Context, groupID *int64, 
 	if sessionHash == "" || accountID <= 0 || s.cache == nil {
 		return nil
 	}
+	if IsV2AffinityKey(sessionHash) && !AffinityAdmitted(ctx) && GatewayRequestPlanFromContext(ctx) != nil {
+		_, _ = s.GetCachedSessionAccountID(ctx, groupID, sessionHash)
+		group := derefGroupID(groupID)
+		requestTTL := stickySessionTTLForRequest(ctx)
+		deferGatewayRequestBindingWithClear(ctx, accountID,
+			func(admitted context.Context) error {
+				return s.BindStickySession(WithStickySessionTTL(admitted, requestTTL), &group, sessionHash, accountID)
+			},
+			func(clearCtx context.Context) error {
+				return s.cache.DeleteSessionAccountID(clearCtx, group, sessionHash)
+			},
+		)
+		return nil
+	}
 	return s.cache.SetSessionAccountID(ctx, derefGroupID(groupID), sessionHash, accountID, stickySessionTTLForRequest(ctx))
+}
+
+func (s *GatewayService) refreshGatewayStickySessionTTL(ctx context.Context, groupID *int64, sessionHash string, accountID int64) {
+	if sessionHash == "" || s.cache == nil {
+		return
+	}
+	if IsV2AffinityKey(sessionHash) {
+		_ = s.BindStickySession(ctx, groupID, sessionHash, accountID)
+		return
+	}
+	_ = s.cache.RefreshSessionTTL(ctx, derefGroupID(groupID), sessionHash, stickySessionTTLForRequest(ctx))
 }
 
 // bindGatewayStickySessionDuringSelection preserves the normal eager sticky
@@ -1077,9 +1102,17 @@ func (s *GatewayService) BindStickySessionAfterProfitAdmission(ctx context.Conte
 		// 延迟绑定在准入点由另一条 ctx 执行，请求级亲和性 TTL 必须一并带过去，
 		// 否则有序目标声明的 TTL 只对直接绑定生效。
 		requestTTL := stickySessionTTLForRequest(ctx)
-		deferGatewayRequestBinding(ctx, accountID, func(admitted context.Context) error {
-			return s.BindStickySession(WithStickySessionTTL(admitted, requestTTL), &group, sessionHash, accountID)
-		})
+		deferGatewayRequestBindingWithClear(ctx, accountID,
+			func(admitted context.Context) error {
+				return s.BindStickySession(WithStickySessionTTL(admitted, requestTTL), &group, sessionHash, accountID)
+			},
+			func(clearCtx context.Context) error {
+				if s.cache == nil {
+					return nil
+				}
+				return s.cache.DeleteSessionAccountID(clearCtx, group, sessionHash)
+			},
+		)
 		return nil
 	}
 

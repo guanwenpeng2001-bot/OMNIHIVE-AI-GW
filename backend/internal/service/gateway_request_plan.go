@@ -114,6 +114,7 @@ type GatewayRequestPlan struct {
 	affinityState      *AffinityBindingState
 	bindingAccountID   int64
 	binding            func(context.Context) error
+	bindingClear       func(context.Context) error
 }
 
 type gatewayPlanLease struct {
@@ -878,14 +879,44 @@ func (s *OpenAIGatewayService) GenerateRequestSessionHash(c *gin.Context, body [
 }
 
 func deferGatewayRequestBinding(ctx context.Context, accountID int64, bind func(context.Context) error) bool {
+	return deferGatewayRequestBindingWithClear(ctx, accountID, bind, nil)
+}
+
+func deferGatewayRequestBindingWithClear(ctx context.Context, accountID int64, bind, clear func(context.Context) error) bool {
 	plan := GatewayRequestPlanFromContext(ctx)
 	if plan == nil {
 		return false
 	}
 	plan.mu.Lock()
-	plan.bindingAccountID, plan.binding = accountID, bind
+	plan.bindingAccountID, plan.binding, plan.bindingClear = accountID, bind, clear
 	plan.mu.Unlock()
 	return true
+}
+
+// ClearFailedAttemptStickyBinding removes the V2 sticky binding for a failed
+// attempt when failover switches away so the succeeding fallback account can
+// establish affinity for subsequent turns. Deletion uses CAS against the
+// version observed or written by this request, never disturbing another winner.
+func ClearFailedAttemptStickyBinding(ctx context.Context, accountID int64) {
+	plan := GatewayRequestPlanFromContext(ctx)
+	if plan == nil || accountID <= 0 {
+		return
+	}
+	plan.mu.Lock()
+	clear := plan.bindingClear
+	if plan.bindingAccountID != accountID {
+		clear = nil
+	} else {
+		plan.bindingAccountID = 0
+		plan.binding = nil
+		plan.bindingClear = nil
+	}
+	plan.mu.Unlock()
+	if clear != nil {
+		if err := clear(ctx); err != nil {
+			slog.Warn("gateway affinity failover clear unavailable", "account_id", accountID, "error", err)
+		}
+	}
 }
 func admitGatewayRequestBinding(ctx context.Context, accountID int64) error {
 	plan := GatewayRequestPlanFromContext(ctx)

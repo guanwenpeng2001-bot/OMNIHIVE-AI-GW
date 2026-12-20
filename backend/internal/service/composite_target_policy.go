@@ -84,6 +84,26 @@ func compositeExcludedPlatforms(ctx context.Context) map[string]struct{} {
 	return excluded
 }
 
+type compositeStickySessionKey struct{}
+
+// WithCompositeStickySession passes the request's sticky session key into
+// composite target resolution so an active conversation stays pinned to its
+// warm channel and account across turns instead of jumping back to target 0.
+func WithCompositeStickySession(ctx context.Context, sessionHash string) context.Context {
+	if ctx == nil || strings.TrimSpace(sessionHash) == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, compositeStickySessionKey{}, strings.TrimSpace(sessionHash))
+}
+
+func compositeStickySession(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	hash, _ := ctx.Value(compositeStickySessionKey{}).(string)
+	return hash
+}
+
 func compositePlatformExcluded(ctx context.Context, platform string) bool {
 	if platform == "" {
 		return false
@@ -197,7 +217,8 @@ func (s *GatewayService) CompositeTargetForAttempt(ctx context.Context, groupID 
 	if !compositeTargetAdvancementEnabled(ctx) {
 		return CompositeRouteTarget{}, false, nil
 	}
-	target, ok := compositeWalkTargets(ctx, reserveLastCompositeTarget(ctx, gated), func(walkCtx context.Context, candidate CompositeRouteTarget) bool {
+	ordered := s.orderCompositeTargetsForSticky(ctx, groupID, reserveLastCompositeTarget(ctx, gated), publicModel)
+	target, ok := compositeWalkTargets(ctx, ordered, func(walkCtx context.Context, candidate CompositeRouteTarget) bool {
 		decision := CompositeRouteDecision{
 			Matched:        true,
 			PublicModel:    publicModel,
@@ -225,7 +246,7 @@ func (s *OpenAIGatewayService) CompositeTargetForAttempt(ctx context.Context, gr
 	}
 
 	var lookupErr error
-	for _, target := range reserveLastCompositeTarget(ctx, gated) {
+	for _, target := range s.orderCompositeTargetsForSticky(ctx, groupID, reserveLastCompositeTarget(ctx, gated), publicModel) {
 		ok, err := s.compositeTargetHasCandidate(ctx, groupID, target, publicModel)
 		if err != nil {
 			lookupErr = err
@@ -503,12 +524,109 @@ func (s *GatewayService) selectCompositeDecisionTarget(ctx context.Context, grou
 	if len(targets) == 1 {
 		return compositeDecisionForTarget(decision, targets[0], publicModel), nil
 	}
-	for _, target := range reserveLastCompositeTarget(ctx, targets) {
+	for _, target := range s.orderCompositeTargetsForSticky(ctx, groupID, reserveLastCompositeTarget(ctx, targets), publicModel) {
 		if s.compositeTargetHasCandidate(ctx, groupID, decision, target, publicModel) {
 			return compositeDecisionForTarget(decision, target, publicModel), nil
 		}
 	}
 	return compositeDecisionForTarget(decision, targets[len(targets)-1], publicModel), nil
+}
+
+func compositeReservingFinalTarget(ctx context.Context, targets []CompositeRouteTarget) bool {
+	if len(targets) < 2 || len(compositeExcludedAccounts(ctx)) == 0 {
+		return false
+	}
+	budget := AttemptDecisionBudget(ctx)
+	return budget.Number > 0 && budget.Remaining == 1
+}
+
+func preferStickyCompositeTarget(ctx context.Context, targets []CompositeRouteTarget, account *Account, publicModel string) []CompositeRouteTarget {
+	if len(targets) < 2 || account == nil || !account.IsSchedulable() || compositePlatformExcluded(ctx, account.Platform) {
+		return targets
+	}
+	for i, target := range targets {
+		if !target.Enabled || target.TargetPlatform != account.Platform || !compositeTargetAllowsAccount(target, account) {
+			continue
+		}
+		model := compositeTargetUpstreamModel(target, publicModel)
+		if !account.IsSchedulableForModelWithContext(ctx, model) {
+			continue
+		}
+		if i == 0 {
+			return targets
+		}
+		reordered := make([]CompositeRouteTarget, 0, len(targets))
+		reordered = append(reordered, targets[i])
+		reordered = append(reordered, targets[:i]...)
+		reordered = append(reordered, targets[i+1:]...)
+		return reordered
+	}
+	return targets
+}
+
+func (s *GatewayService) orderCompositeTargetsForSticky(ctx context.Context, groupID *int64, targets []CompositeRouteTarget, publicModel string) []CompositeRouteTarget {
+	if s == nil || len(targets) < 2 || compositeReservingFinalTarget(ctx, targets) {
+		return targets
+	}
+	sessionHash := compositeStickySession(ctx)
+	if sessionHash == "" {
+		return targets
+	}
+	stickyAccountID := prefetchedStickyAccountIDFromContext(ctx, groupID)
+	if stickyAccountID <= 0 && s.cache != nil {
+		if id, err := s.cache.GetSessionAccountID(ctx, derefGroupID(groupID), sessionHash); err == nil && id > 0 {
+			stickyAccountID = id
+		} else if !strings.HasPrefix(sessionHash, "gemini:") && compositeTargetsContainPlatform(targets, PlatformGemini) {
+			if id, err := s.cache.GetSessionAccountID(ctx, derefGroupID(groupID), "gemini:"+sessionHash); err == nil && id > 0 {
+				stickyAccountID = id
+			}
+		}
+	}
+	if stickyAccountID <= 0 {
+		return targets
+	}
+	if _, excluded := compositeExcludedAccounts(ctx)[stickyAccountID]; excluded {
+		return targets
+	}
+	if s.accountRepo == nil {
+		return targets
+	}
+	account, err := s.accountRepo.GetByID(ctx, stickyAccountID)
+	if err != nil || account == nil {
+		return targets
+	}
+	return preferStickyCompositeTarget(ctx, targets, account, publicModel)
+}
+
+func (s *OpenAIGatewayService) orderCompositeTargetsForSticky(ctx context.Context, groupID *int64, targets []CompositeRouteTarget, publicModel string) []CompositeRouteTarget {
+	if s == nil || len(targets) < 2 || compositeReservingFinalTarget(ctx, targets) {
+		return targets
+	}
+	sessionHash := compositeStickySession(ctx)
+	if sessionHash == "" || s.cache == nil {
+		return targets
+	}
+	stickyAccountID, err := s.getStickySessionAccountID(ctx, groupID, sessionHash)
+	if err != nil || stickyAccountID <= 0 {
+		return targets
+	}
+	if _, excluded := compositeExcludedAccounts(ctx)[stickyAccountID]; excluded {
+		return targets
+	}
+	account, err := s.getSchedulableAccount(ctx, stickyAccountID)
+	if err != nil || account == nil {
+		return targets
+	}
+	return preferStickyCompositeTarget(ctx, targets, account, publicModel)
+}
+
+func compositeTargetsContainPlatform(targets []CompositeRouteTarget, platform string) bool {
+	for _, target := range targets {
+		if target.Enabled && target.TargetPlatform == platform {
+			return true
+		}
+	}
+	return false
 }
 
 // The final dispatch opportunity belongs to the configured fallback block at

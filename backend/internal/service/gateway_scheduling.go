@@ -318,7 +318,7 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 		return nil, err
 	}
 	if group != nil && group.Platform == PlatformComposite && !hasForcePlatform {
-		decision, matched, resolveErr := s.resolveCompositeRouteDecision(ctx, group, requestedModel, CompositeRouteEndpointAny)
+		decision, matched, resolveErr := s.resolveCompositeRouteDecision(WithCompositeStickySession(ctx, sessionHash), group, requestedModel, CompositeRouteEndpointAny)
 		if resolveErr != nil {
 			return nil, resolveErr
 		}
@@ -499,6 +499,7 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 									if s.debugModelRoutingEnabled() {
 										logger.LegacyPrintf("service.gateway", "[ModelRoutingDebug] routed sticky hit: group_id=%v model=%s session=%s account=%d", derefGroupID(groupID), requestedModel, shortSessionHash(sessionHash), stickyAccountID)
 									}
+									s.refreshGatewayStickySessionTTL(ctx, groupID, sessionHash, stickyAccountID)
 									return s.newSelectionResult(ctx, stickyAccount, true, result.ReleaseFunc, nil)
 								}
 							}
@@ -699,9 +700,7 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 								"session", shortSessionHash(sessionHash),
 								"result", "slot_acquired",
 							)
-							if s.cache != nil {
-								_ = s.cache.RefreshSessionTTL(ctx, derefGroupID(groupID), sessionHash, stickySessionTTLForRequest(ctx))
-							}
+							s.refreshGatewayStickySessionTTL(ctx, groupID, sessionHash, accountID)
 							return s.newSelectionResult(ctx, account, true, result.ReleaseFunc, nil)
 						}
 					} else {

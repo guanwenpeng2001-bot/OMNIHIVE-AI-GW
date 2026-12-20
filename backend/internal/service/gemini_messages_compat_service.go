@@ -159,10 +159,31 @@ func (s *GeminiMessagesCompatService) SelectAccountForModelWithExclusions(ctx co
 	// 5. 设置粘性会话绑定
 	// Set sticky session binding
 	if sessionHash != "" {
-		_ = s.cache.SetSessionAccountID(ctx, derefGroupID(groupID), cacheKey, selected.ID, geminiStickySessionTTL)
+		s.bindGeminiStickySession(ctx, groupID, cacheKey, selected.ID)
 	}
 
 	return s.hydrateSelectedAccount(ctx, selected)
+}
+
+func (s *GeminiMessagesCompatService) bindGeminiStickySession(ctx context.Context, groupID *int64, cacheKey string, accountID int64) {
+	if s == nil || s.cache == nil || cacheKey == "" || accountID <= 0 {
+		return
+	}
+	ttl := stickySessionTTLForRequestWithDefault(ctx, geminiStickySessionTTL)
+	if IsV2AffinityKey(cacheKey) && !AffinityAdmitted(ctx) && GatewayRequestPlanFromContext(ctx) != nil {
+		_, _ = s.cache.GetSessionAccountID(ctx, derefGroupID(groupID), cacheKey)
+		group := derefGroupID(groupID)
+		deferGatewayRequestBindingWithClear(ctx, accountID,
+			func(admitted context.Context) error {
+				return s.cache.SetSessionAccountID(admitted, group, cacheKey, accountID, ttl)
+			},
+			func(clearCtx context.Context) error {
+				return s.cache.DeleteSessionAccountID(clearCtx, group, cacheKey)
+			},
+		)
+		return
+	}
+	_ = s.cache.SetSessionAccountID(ctx, derefGroupID(groupID), cacheKey, accountID, ttl)
 }
 
 // resolvePlatformAndSchedulingMode 解析目标平台和调度模式。
@@ -242,7 +263,11 @@ func (s *GeminiMessagesCompatService) tryStickySessionHit(
 
 	// 刷新会话 TTL 并返回账号
 	// Refresh session TTL and return account
-	_ = s.cache.RefreshSessionTTL(ctx, derefGroupID(groupID), cacheKey, geminiStickySessionTTL)
+	if IsV2AffinityKey(cacheKey) {
+		s.bindGeminiStickySession(ctx, groupID, cacheKey, accountID)
+	} else {
+		_ = s.cache.RefreshSessionTTL(ctx, derefGroupID(groupID), cacheKey, stickySessionTTLForRequestWithDefault(ctx, geminiStickySessionTTL))
+	}
 	return account
 }
 

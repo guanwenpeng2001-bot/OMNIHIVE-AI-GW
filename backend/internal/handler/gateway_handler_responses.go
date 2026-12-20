@@ -172,7 +172,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		UserAgent: c.GetHeader("User-Agent"),
 		APIKeyID:  apiKey.ID,
 	}
-	sessionHash := h.gatewayService.GenerateRequestSessionHash(c.Request.Context(), parsedReq, "")
+	sessionHash := h.gatewayService.GenerateRequestSessionHash(c.Request.Context(), parsedReq, service.ExplicitRequestSessionID(c, body))
 
 	// 3. Account selection + failover loop
 	fs := NewFailoverState(h.maxAccountSwitches, false)
@@ -181,7 +181,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		if failoverClientGone(c) {
 			return
 		}
-		selectContext := fs.compositeSelectionContext(requestCtx)
+		selectContext := service.WithCompositeStickySession(fs.compositeSelectionContext(requestCtx), sessionHash)
 		attemptTarget, hasAttemptTarget, targetErr := h.gatewayService.CompositeTargetForAttempt(
 			service.WithCompositeTargetAdvancement(selectContext), apiKey.GroupID)
 		if targetErr != nil {

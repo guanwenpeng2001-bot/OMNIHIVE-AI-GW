@@ -257,7 +257,11 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 	var sessionHash string
 	if h.cfg != nil && h.cfg.Gateway.SessionAffinityEnabled {
 		parsed, _ := service.ParseGatewayRequest(service.NewRequestBodyRef(body), domain.PlatformGemini)
-		sessionHash = h.gatewayService.GenerateRequestSessionHash(c.Request.Context(), parsed, extractGeminiCLISessionHash(c, body))
+		explicitSession := extractGeminiCLISessionHash(c, body)
+		if explicitSession == "" {
+			explicitSession = service.ExplicitRequestSessionID(c, body)
+		}
+		sessionHash = h.gatewayService.GenerateRequestSessionHash(c.Request.Context(), parsed, explicitSession)
 	} else {
 		sessionHash = extractGeminiCLISessionHash(c, body)
 		if sessionHash == "" {
@@ -389,7 +393,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 				googleError(c, http.StatusServiceUnavailable, "No compatible model route available")
 				return
 			}
-			selectionCtx = service.WithCompositeTargetAdvancement(service.WithCompositeRouteTargets(fs.compositeSelectionContext(selectionCtx), native))
+			selectionCtx = service.WithCompositeTargetAdvancement(service.WithCompositeStickySession(service.WithCompositeRouteTargets(fs.compositeSelectionContext(selectionCtx), native), sessionKey))
 			target, found, targetErr := h.gatewayService.CompositeTargetForAttempt(selectionCtx, apiKey.GroupID)
 			if targetErr != nil || !found {
 				googleError(c, http.StatusServiceUnavailable, "No compatible model route available")
