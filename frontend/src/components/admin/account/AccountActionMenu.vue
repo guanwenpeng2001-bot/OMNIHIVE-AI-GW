@@ -46,6 +46,10 @@
               <Icon name="shield" size="sm" class="text-[var(--ok-text)]" />
               {{ t('admin.accounts.setPrivacy') }}
             </button>
+            <button v-if="account.platform === 'workbuddy' && account.type === 'oauth' && !isShadow" @click="$emit('workbuddy-checkin', account); $emit('close')" class="flex w-full items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium hover:bg-[var(--secondary)]">
+              <Icon name="check" size="sm" class="text-[var(--ok-text)]" />
+              {{ t('admin.accounts.workbuddy.checkin.checkInNow') }}
+            </button>
             <div v-if="hasRecoverableState" class="my-1 border-t border-[var(--border)]"></div>
             <button v-if="hasRecoverableState" @click="$emit('recover-state', account); $emit('close')" class="flex w-full items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium hover:bg-[var(--secondary)]">
               <Icon name="sync" size="sm" class="text-[var(--ok-text)]" />
@@ -70,7 +74,7 @@ import { Icon } from '@/components/icons'
 import type { Account } from '@/types'
 
 const props = defineProps<{ show: boolean; account: Account | null; anchorRect: DOMRect | null }>()
-const emit = defineEmits(['close', 'test', 'stats', 'schedule', 'duplicate', 'reauth', 'refresh-token', 'recover-state', 'reset-quota', 'set-privacy', 'create-spark-shadow'])
+const emit = defineEmits(['close', 'test', 'stats', 'schedule', 'duplicate', 'reauth', 'refresh-token', 'recover-state', 'reset-quota', 'set-privacy', 'workbuddy-checkin', 'create-spark-shadow'])
 const { t } = useI18n()
 const menuRef = ref<HTMLElement | null>(null)
 const { width: viewportWidth, height: viewportHeight } = useWindowSize()

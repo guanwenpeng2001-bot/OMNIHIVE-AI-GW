@@ -1,7 +1,7 @@
 import { effectScope } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { adminAPI } from '@/api/admin'
-import { pollOAuth, startOAuth } from '@/api/admin/workbuddy'
+import { pollOAuth, startOAuth, triggerCheckin } from '@/api/admin/workbuddy'
 import { useWorkBuddyOAuth } from '@/composables/useWorkBuddyOAuth'
 
 const { postMock } = vi.hoisted(() => ({
@@ -192,5 +192,24 @@ describe('admin workbuddy OAuth API & composable', () => {
     scope.stop()
     await vi.advanceTimersByTimeAsync(15_000)
     expect(postMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('calls /admin/accounts/:id/workbuddy-checkin for manual check-in', async () => {
+    postMock.mockResolvedValueOnce({
+      data: {
+        date: '2026-12-21',
+        outcome: 'claimed',
+        credit: 50,
+        streak: 4,
+        checked_at: '2026-12-20T16:15:00Z',
+        trigger: 'manual'
+      }
+    })
+
+    const res = await triggerCheckin(19)
+    expect(postMock).toHaveBeenCalledWith('/admin/accounts/19/workbuddy-checkin')
+    expect(res.outcome).toBe('claimed')
+    expect(res.credit).toBe(50)
+    expect(adminAPI.workbuddy.triggerCheckin).toBe(triggerCheckin)
   })
 })

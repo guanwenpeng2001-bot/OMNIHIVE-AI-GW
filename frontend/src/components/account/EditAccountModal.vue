@@ -250,13 +250,17 @@
       <WorkBuddyAuthFields
         v-if="account.platform === 'workbuddy'"
         editing
+        :account-id="account.id"
+        :checkin-state="workbuddyCheckinState"
         :mode="account.type === 'oauth' ? 'oauth' : 'apikey'"
         :proxy-id="form.proxy_id"
         :proxy-group-id="form.proxy_group_id"
         v-model:site="workbuddySite"
+        v-model:auto-checkin="workbuddyAutoCheckin"
         v-model:oauth-credentials="workbuddyOAuthCredentials"
         v-model:api-key="editApiKey"
         v-model:base-url="editBaseUrl"
+        @checkin-updated="workbuddyCheckinState = $event"
         @busy="workbuddyAuthorizing = $event"
       />
       <!-- API Key fields (only for apikey type) -->
@@ -2725,7 +2729,7 @@ import { byteplusQuotaDraft, byteplusQuotaProfile, applyByteplusQuotaCredentials
 import UsageQueryCredentialFields from './UsageQueryCredentialFields.vue'
 import { usageQueryDraft, supportsUsageQuery, applyUsageQueryCredentials } from './credentialsBuilder'
 import { volcengineQuotaDraft, volcengineQuotaProfile, applyVolcengineQuotaCredentials, buildCursorCredentials, resolveCursorRelayProtocol, buildWorkBuddyCredentials, extractWorkBuddyOAuthDraft, extractWorkBuddySite, type WorkBuddyOAuthDraft, buildKiloCredentials, DEFAULT_KILO_BASE_URL, resolveKiloAccountMode, type KiloAccountMode } from './credentialsBuilder'
-import type { WorkBuddySite } from '@/api/admin/workbuddy'
+import type { WorkBuddyCheckinState, WorkBuddySite } from '@/api/admin/workbuddy'
 import { ref, reactive, computed, watch, nextTick, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { platformSelectionClass, platformSelectionIconClass } from '@/utils/platformColors'
@@ -3045,6 +3049,8 @@ const cursorAuthorizing = ref(false)
 const cursorClientVersion = ref('')
 const cursorCredentialDraft = ref<AccountCredentialDraft | null>(null)
 const workbuddySite = ref<WorkBuddySite>('cn')
+const workbuddyAutoCheckin = ref(false)
+const workbuddyCheckinState = ref<WorkBuddyCheckinState | null>(null)
 const workbuddyAuthorizing = ref(false)
 const workbuddyOAuthCredentials = ref<WorkBuddyOAuthDraft>(extractWorkBuddyOAuthDraft(undefined, 'cn'))
 const isCursorRelay = computed(() => props.account?.platform === 'cursor' && cursorKeyMode.value === 'relay')
@@ -4104,6 +4110,9 @@ const syncFormFromAccount = (
   cursorClientVersion.value = String(newAccount.credentials?.client_version || '')
   if (newAccount.platform === 'workbuddy') {
     workbuddySite.value = extractWorkBuddySite(newAccount.credentials, newAccount.extra)
+    workbuddyAutoCheckin.value = newAccount.extra?.workbuddy_auto_checkin === true
+    workbuddyCheckinState.value =
+      (newAccount.extra?.workbuddy_checkin_state as WorkBuddyCheckinState | undefined) ?? null
     workbuddyOAuthCredentials.value = extractWorkBuddyOAuthDraft(newAccount.credentials, workbuddySite.value)
     workbuddyAuthorizing.value = false
   }
@@ -5855,6 +5864,22 @@ const handleSubmit = async (confirmation?: { payload: string }) => {
       } else {
         delete newExtra.upstream_request_id_header
       }
+      updatePayload.extra = newExtra
+    }
+
+    if (
+      props.account.platform === 'workbuddy' &&
+      props.account.type === 'oauth' &&
+      workbuddyAutoCheckin.value !== (props.account.extra?.workbuddy_auto_checkin === true)
+    ) {
+      const currentExtra = (updatePayload.extra as Record<string, unknown>) || (props.account.extra as Record<string, unknown>) || {}
+      const newExtra: Record<string, unknown> = { ...currentExtra }
+      if (workbuddyAutoCheckin.value) {
+        newExtra.workbuddy_auto_checkin = true
+      } else {
+        delete newExtra.workbuddy_auto_checkin
+      }
+      delete newExtra.workbuddy_checkin_state
       updatePayload.extra = newExtra
     }
 

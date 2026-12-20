@@ -689,7 +689,7 @@
     <AccountTestModal v-if="showTest" :show="showTest" :account="testingAcc" @close="closeTestModal" />
     <AccountStatsModal v-if="showStats" :show="showStats" :account="statsAcc" @close="closeStatsModal" />
     <ScheduledTestsPanel v-if="showSchedulePanel" :show="showSchedulePanel" :account-id="scheduleAcc?.id ?? null" :model-options="scheduleModelOptions" @close="closeSchedulePanel" />
-    <AccountActionMenu :show="menu.show" :account="menu.acc" :anchor-rect="menu.anchorRect" @close="menu.show = false" @test="handleTest" @stats="handleViewStats" @schedule="handleSchedule" @duplicate="handleDuplicateAccount" @reauth="handleReAuth" @refresh-token="handleRefresh" @recover-state="handleRecoverState" @reset-quota="handleResetQuota" @set-privacy="handleSetPrivacy" @create-spark-shadow="handleCreateSparkShadow" />
+    <AccountActionMenu :show="menu.show" :account="menu.acc" :anchor-rect="menu.anchorRect" @close="menu.show = false" @test="handleTest" @stats="handleViewStats" @schedule="handleSchedule" @duplicate="handleDuplicateAccount" @reauth="handleReAuth" @refresh-token="handleRefresh" @recover-state="handleRecoverState" @reset-quota="handleResetQuota" @set-privacy="handleSetPrivacy" @workbuddy-checkin="handleWorkBuddyCheckin" @create-spark-shadow="handleCreateSparkShadow" />
     <SyncFromCrsModal v-if="showSync" :show="showSync" @close="showSync = false" @synced="reload" />
     <ImportDataModal v-if="showImportData" :show="showImportData" @close="showImportData = false" @imported="handleDataImported" />
     <BulkEditAccountModal v-if="showBulkEdit"
@@ -2838,6 +2838,34 @@ const privacyResultMessageKey = (account: Account): { type: 'success' | 'error';
     return { type: 'error', key: 'admin.accounts.privacyAntigravityFailed' }
   }
   return { type: 'error', key: 'admin.accounts.privacyFailed' }
+}
+
+const handleWorkBuddyCheckin = async (a: Account) => {
+  try {
+    const state = await adminAPI.workbuddy.triggerCheckin(a.id)
+    patchAccountInList({
+      ...a,
+      extra: {
+        ...((a.extra as Record<string, unknown>) || {}),
+        workbuddy_checkin_state: state
+      }
+    })
+    enterAutoRefreshSilentWindow()
+    const summaryParts = [t(`admin.accounts.workbuddy.checkin.outcomes.${state.outcome}`)]
+    if (state.credit) summaryParts.push(`+${state.credit} ${t('admin.accounts.workbuddy.checkin.creditUnit')}`)
+    if (state.streak) summaryParts.push(t('admin.accounts.workbuddy.checkin.streakDays', { count: state.streak }))
+    const summary = summaryParts.join(' · ')
+    if (state.outcome === 'claimed' || state.outcome === 'done') {
+      appStore.showSuccess(summary)
+    } else if (state.outcome === 'failed') {
+      appStore.showError(state.message ? `${summary}: ${state.message}` : summary)
+    } else {
+      appStore.showInfo(state.message ? `${summary}: ${state.message}` : summary)
+    }
+  } catch (error: unknown) {
+    console.error('Failed to trigger WorkBuddy check-in:', error)
+    appStore.showError(t('admin.accounts.workbuddy.checkin.requestFailed'))
+  }
 }
 
 const handleSetPrivacy = async (a: Account) => {
