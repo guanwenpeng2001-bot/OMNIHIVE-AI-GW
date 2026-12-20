@@ -4,6 +4,14 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.21 - 2026-12-21
+
+### Fixed
+
+- Accept boolean deferred-loading hints when translating complete Claude tool definitions to Chat Completions. Continue rejecting unsupported options.
+- Reuse group and account lookups inside one model-list projection and retain the normal revision checks. Add OpenRouter platform presets from the provider and media registries.
+- Clarify the legacy Cursor connection alongside Grok Build in the administrator interface and update the WorkBuddy China client version.
+
 ## 0.3.20 - 2026-12-21
 
 ### Fixed

@@ -557,18 +557,27 @@ func clientModelKind(id string, endpoints []string, meta *publicClientModelMetad
 	if meta.OutputModalities != nil {
 		outputs = *meta.OutputModalities
 	}
-	if slices.Contains(outputs, "text") && !slices.Contains(endpoints, "transcriptions") {
-		return ""
+	// Compatibility adapters can implement several protocols. Do not turn
+	// a chat model into a reranker or speech model merely because a bridge
+	// has that handler. A declared dedicated output takes precedence.
+	chat := slices.Contains(endpoints, "chat_completions") || slices.Contains(endpoints, "responses") || slices.Contains(endpoints, "messages")
+	if slices.Contains(outputs, "text") || chat && len(outputs) == 0 {
+		if meta.InputModalities != nil && slices.Equal(*meta.InputModalities, []string{"audio"}) && slices.Contains(endpoints, "transcriptions") {
+			return "transcription"
+		}
+		if !strings.HasPrefix(name, "grok-imagine-") && !service.IsGPTImageGenerationModel(name) && !strings.HasPrefix(name, "sora-") && !strings.HasPrefix(name, "veo-") {
+			return ""
+		}
 	}
 	kind := ""
 	switch {
-	case slices.Contains(endpoints, "embeddings"):
+	case slices.Contains(endpoints, "embeddings") && (len(outputs) == 0 || slices.Contains(outputs, "embeddings") || slices.Contains(outputs, "embedding")):
 		kind = "embedding"
-	case slices.Contains(endpoints, "rerank"):
+	case slices.Contains(endpoints, "rerank") && (len(outputs) == 0 || slices.Contains(outputs, "rerank") || slices.Contains(outputs, "score")):
 		kind = "rerank"
-	case slices.Contains(endpoints, "transcriptions"):
+	case slices.Contains(endpoints, "transcriptions") && len(outputs) == 0:
 		kind = "transcription"
-	case slices.Contains(endpoints, "speech"):
+	case slices.Contains(endpoints, "speech") && (len(outputs) == 0 || slices.Contains(outputs, "speech") || slices.Contains(outputs, "audio")):
 		kind = "speech"
 	case slices.Contains(endpoints, "images") || slices.Contains(endpoints, string(service.OpenAIEndpointCapabilityGrokMediaGeneration)):
 		switch {

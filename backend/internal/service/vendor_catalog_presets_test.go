@@ -42,3 +42,16 @@ func TestVendorCatalogPlatformCandidatesAreSeparateFromAccountEvidence(t *testin
 	require.Len(t, presets[2].Models, 1)
 	require.Equal(t, "kimi-k3", presets[2].Models[0].ID)
 }
+
+func TestPlatformPresetsAddOpenRouterWithoutEmbeddedProfile(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Gateway.VendorCatalogSyncEnabled = true
+	s := &VendorCatalogSyncService{cfg: cfg, lastSnapshot: map[string]vendorModelsDevProvider{PlatformOpenRouter: {Models: map[string]vendorModelsDevModel{"google/gemini-example": {}}}}, lastV2: map[string]vendorModelsDevV2Provider{PlatformOpenRouter: {Models: map[string]vendorModelsDevV2Model{"vendor/video": {Type: "video"}}}}}
+	presets := s.SupplementPlatformPresets(nil)
+	presets = s.SupplementPlatformPresets(presets)
+	require.Len(t, presets, 1)
+	require.Equal(t, PlatformOpenRouter, presets[0].Platform)
+	require.Len(t, presets[0].Models, 2)
+	require.Equal(t, "video", presets[0].Models[0].TaskType)
+	require.Empty(t, presets[0].Models[0].Methods)
+}

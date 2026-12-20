@@ -31,6 +31,18 @@ type VisibleModelSet struct {
 type VisibleModelResolver struct{ gateway *GatewayService }
 
 type visibleModelPolicyKey struct{}
+type visiblePolicyMemoKey struct{}
+
+// This memo is owned by one synchronous projection attempt. A change of
+// generation starts a new attempt with a fresh policy snapshot and memo.
+func memoizedVisibleModelPolicy(ctx context.Context, model string, memo map[string]bool) bool {
+	if allowed, found := memo[model]; found {
+		return allowed
+	}
+	allowed := evaluateVisibleModelPolicy(ctx, model)
+	memo[model] = allowed
+	return allowed
+}
 
 // WithVisibleModelKeyPolicy freezes the authenticated Key policy for this
 // request. nil inherits; a non-nil empty array denies all. Persistence/auth
@@ -47,6 +59,13 @@ func visibleModelPolicyAllows(ctx context.Context, model string) bool {
 	if ctx == nil {
 		return true
 	}
+	if memo, ok := ctx.Value(visiblePolicyMemoKey{}).(map[string]bool); ok {
+		return memoizedVisibleModelPolicy(ctx, model, memo)
+	}
+	return evaluateVisibleModelPolicy(ctx, model)
+}
+
+func evaluateVisibleModelPolicy(ctx context.Context, model string) bool {
 	snapshot, _ := ctx.Value(modelAccessSnapshotKey{}).(ModelAccessSnapshot)
 	if !snapshot.KeyGroup.Allows(model) {
 		return false
@@ -527,6 +546,19 @@ func (s *GatewayService) resolveVisibleModelIDs(ctx context.Context, groupID *in
 			}
 		}
 	}
+	// Reuse the same platform prefilter for all endpoints. ResolveAccountModelBinding
+	// still enforces hosted identity, key policy, model restrictions and endpoint.
+	type admissionPlatform struct{ platform, accountType string }
+	byPlatform := make(map[admissionPlatform][]int)
+	all := make([]int, len(accounts))
+	for i := range accounts {
+		all[i] = i
+	}
+	ctx = context.WithValue(ctx, visiblePolicyMemoKey{}, make(map[string]bool, len(candidates)))
+	var allowName func(string) bool
+	if group != nil && group.ModelAllowlistEnabled() {
+		allowName = group.ModelAllowlist.compileForCatalog()
+	}
 	for model := range candidates {
 		// Deduplicate public lists only. Admission still resolves the caller's
 		// exact spelling against the same route and account policy snapshot.
@@ -540,7 +572,7 @@ func (s *GatewayService) resolveVisibleModelIDs(ctx context.Context, groupID *in
 		if !visibleModelPolicyAllows(ctx, model) {
 			continue
 		}
-		if group != nil && group.ModelAllowlistEnabled() && !group.ModelAllowlist.Allows(model) {
+		if allowName != nil && !allowName(model) {
 			continue
 		}
 		supported := false
@@ -565,6 +597,23 @@ func (s *GatewayService) resolveVisibleModelIDs(ctx context.Context, groupID *in
 				if len(targets) > 0 {
 					candidateCtx = WithCompositeTargetSelectionContext(routeCtx, targets[targetIndex])
 				}
+				indices := all
+				if targetPlatform, ok := ResolvedTargetPlatformFromContext(candidateCtx); ok {
+					var found bool
+					identity := admissionPlatform{targetPlatform, RequiredRouteAccountType(candidateCtx)}
+					indices, found = byPlatform[identity]
+					if !found {
+						for i := range accounts {
+							if accounts[i].MatchesPlatform(identity.platform, identity.accountType) {
+								indices = append(indices, i)
+							}
+						}
+						byPlatform[identity] = indices
+					}
+					if len(indices) == 0 {
+						continue
+					}
+				}
 				lookupModel := model
 				if resolved, ok := ResolvedUpstreamModelFromContext(candidateCtx); ok {
 					lookupModel = resolved
@@ -575,7 +624,7 @@ func (s *GatewayService) resolveVisibleModelIDs(ctx context.Context, groupID *in
 						candidateCtx = WithOpenAIForwardModel(candidateCtx, mapping.MappedModel, false)
 					}
 				}
-				for i := range accounts {
+				for _, i := range indices {
 					account := &accounts[i]
 					if len(targets) > 0 && !compositeTargetAllowsAccount(targets[targetIndex], account) {
 						continue
@@ -619,7 +668,7 @@ func (s *GatewayService) resolveVisibleModelIDs(ctx context.Context, groupID *in
 	}
 	sort.Strings(result)
 	for alias, name := range aliasIndex {
-		if len(view.Bindings[name]) == 0 || !visibleModelPolicyAllows(ctx, alias) || (group != nil && !group.ModelAllowlist.Allows(alias)) {
+		if len(view.Bindings[name]) == 0 || !visibleModelPolicyAllows(ctx, alias) || (allowName != nil && !allowName(alias)) {
 			continue
 		}
 		if view.Aliases == nil {

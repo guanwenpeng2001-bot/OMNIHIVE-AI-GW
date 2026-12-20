@@ -213,3 +213,37 @@ func allowlistSourcePatternAllowsModel(patterns []string, model string) bool {
 	}
 	return false
 }
+
+// Reuse the exact same candidate normalization as Allows for large projections.
+func (a GroupModelAllowlist) compileForCatalog() func(string) bool {
+	exact := make(map[string]struct{}, len(a.Models))
+	var prefixes []string
+	for _, raw := range a.Models {
+		entry := strings.ToLower(strings.TrimSpace(raw))
+		if entry == "" {
+			continue
+		}
+		if prefix, ok := strings.CutSuffix(entry, "*"); ok {
+			prefixes = append(prefixes, prefix)
+		} else {
+			exact[entry] = struct{}{}
+		}
+	}
+	return func(model string) bool {
+		model = strings.TrimSpace(model)
+		if !a.Enabled || model == "" {
+			return true
+		}
+		for _, candidate := range groupModelAllowlistCandidates(model) {
+			if _, ok := exact[candidate]; ok {
+				return true
+			}
+			for _, prefix := range prefixes {
+				if strings.HasPrefix(candidate, prefix) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+}

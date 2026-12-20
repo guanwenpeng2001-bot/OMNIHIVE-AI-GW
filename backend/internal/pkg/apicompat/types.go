@@ -137,6 +137,23 @@ func (t *AnthropicTool) UnmarshalJSON(raw []byte) error {
 	for key := range fields {
 		switch key {
 		case "type", "name", "description", "input_schema", "cache_control", "strict":
+		case "defer_loading":
+			// Chat Completions submits the complete tool definition eagerly.
+			// Never accept malformed hints or skip other unsupported options.
+			if string(fields[key]) == "true" || string(fields[key]) == "false" {
+				continue
+			}
+			if value.unmappedField == "" || key < value.unmappedField {
+				value.unmappedField = key
+			}
+		case "custom":
+			var hints map[string]json.RawMessage
+			if json.Unmarshal(fields[key], &hints) == nil && len(hints) == 1 && (string(hints["defer_loading"]) == "true" || string(hints["defer_loading"]) == "false") {
+				continue
+			}
+			if value.unmappedField == "" || key < value.unmappedField {
+				value.unmappedField = key
+			}
 		default:
 			if value.unmappedField == "" || key < value.unmappedField {
 				value.unmappedField = key

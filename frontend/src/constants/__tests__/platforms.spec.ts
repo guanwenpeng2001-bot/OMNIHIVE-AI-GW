@@ -42,7 +42,7 @@ describe('platform option catalogs', () => {
   it('localizes known platforms and preserves unknown display labels', () => {
     const translate = (key: string) => key === 'admin.accounts.platforms.qianwen' ? 'Qianwen AI' : key
     expect(getPlatformLabel('qianwen', translate)).toBe('Qianwen AI')
-    expect(getPlatformLabel('cursor', translate)).toBe('Cursor')
+    expect(getPlatformLabel('cursor', translate)).toBe('Cursor (Grok Build)')
     expect(getPlatformLabel('future-provider', translate)).toBe('future-provider')
     expect(getPlatformLabel('', translate)).toBe('API')
   })

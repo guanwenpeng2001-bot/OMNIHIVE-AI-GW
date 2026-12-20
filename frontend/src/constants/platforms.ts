@@ -57,7 +57,7 @@ export const NATIVE_PLATFORM_OPTIONS = [
   { value: 'openrouter', label: 'OpenRouter' },
   { value: 'bedrock', label: 'Amazon Bedrock' },
   { value: 'volcengine', label: 'Volcengine Ark' },
-  { value: 'cursor', label: 'Cursor', supportsOAuth: true },
+  { value: 'cursor', label: 'Cursor (Grok Build)', supportsOAuth: true },
   { value: 'workbuddy', label: 'WorkBuddy', supportsOAuth: true },
   { value: 'kilo', label: 'Kilo' }
 ] as const satisfies readonly PlatformOption[]

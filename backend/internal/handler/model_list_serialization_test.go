@@ -133,6 +133,10 @@ func TestModelListMediaKindsAndTransport(t *testing.T) {
 	}
 	chat := publicClientModelMetadata{InputModalities: &[]string{"text", "image", "video"}, OutputModalities: &[]string{"text"}}
 	require.Empty(t, clientModelKind("vision-model", []string{"chat_completions"}, &chat))
+	for _, id := range []string{"grok-4.7", "glm-5.3", "gemma-4-31b-it"} {
+		require.Empty(t, clientModelKind(id, []string{"chat_completions", "speech", "transcriptions", "rerank"}, &chat))
+		require.Empty(t, clientModelKind(id, []string{"chat_completions", "speech", "transcriptions", "rerank"}, &publicClientModelMetadata{}))
+	}
 	key := &service.APIKey{Group: &service.Group{Platform: service.PlatformComposite}}
 	a := &service.Account{Platform: service.PlatformCommandCode, Type: service.AccountTypeAPIKey}
 	for _, action := range []string{"messages", "responses", "chat"} {
