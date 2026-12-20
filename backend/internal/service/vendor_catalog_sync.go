@@ -51,6 +51,7 @@ type VendorCatalogSyncResult struct {
 	ChannelGroupsBound    []string                     `json:"channel_groups_bound,omitempty"`
 	PricingRowsAdded      int                          `json:"pricing_rows_added"`
 	Groups                []VendorGroupDiff            `json:"groups"`
+	PlatformGroups        []VendorPlatformGroupDiff    `json:"platform_groups,omitempty"`
 	AccountBindingChanges []VendorAccountBindingChange `json:"account_binding_changes,omitempty"`
 	Warnings              []string                     `json:"warnings,omitempty"`
 }
@@ -293,7 +294,10 @@ func (s *VendorCatalogSyncService) sync(ctx context.Context, opts VendorCatalogS
 	}
 	groupByName := make(map[string]Group, len(existingGroups))
 	for _, group := range existingGroups {
-		groupByName[strings.ToLower(strings.TrimSpace(group.Name))] = group
+		key := strings.ToLower(strings.TrimSpace(group.Name))
+		if prev, ok := groupByName[key]; !ok || (prev.Platform != PlatformComposite && group.Platform == PlatformComposite) {
+			groupByName[key] = group
+		}
 	}
 	aggGroup, exists := findExistingVendorGroup(VendorGroupPlan{Slug: aggName, IsAggregate: true}, existingGroups, groupByName)
 	if !exists {
@@ -388,7 +392,49 @@ func (s *VendorCatalogSyncService) sync(ctx context.Context, opts VendorCatalogS
 		}
 	}
 
+	platformPlans := planVendorPlatformGroups(accounts, existingGroups, managedNames)
+	platformGroupIDs := make(map[string]int64, len(platformPlans))
+	platformGroupNames := make(map[int64]string, len(platformPlans))
+	for i, pp := range platformPlans {
+		id := pp.ExistingGroupID
+		if pp.CreateGroup {
+			res.GroupsCreated++
+			if opts.DryRun {
+				id = previewGroupIDBase + 10000 + int64(i)
+			} else {
+				created, err := s.adminSvc.CreateGroup(ctx, &CreateGroupInput{
+					Name:                  pp.Name,
+					Description:           pp.Description,
+					Platform:              pp.Platform,
+					RateMultiplier:        1,
+					SubscriptionType:      SubscriptionTypeStandard,
+					AllowMessagesDispatch: pp.AllowMessagesDispatch,
+					AllowImageGeneration:  pp.AllowImageGeneration,
+					ModelAllowlist:        GroupModelAllowlist{Enabled: false},
+				})
+				if err != nil {
+					return nil, fmt.Errorf("create platform group %q (%s): %w", pp.Name, pp.Platform, err)
+				}
+				id = created.ID
+			}
+		}
+		res.PlatformGroups = append(res.PlatformGroups, VendorPlatformGroupDiff{
+			Platform:    pp.Platform,
+			Name:        pp.Name,
+			GroupID:     id,
+			CreateGroup: pp.CreateGroup,
+		})
+		if id > 0 {
+			platformGroupIDs[pp.Platform] = id
+			platformGroupNames[id] = pp.Name
+			if _, exists := managedIDs[pp.Name]; !exists {
+				managedIDs[pp.Name] = id
+			}
+		}
+	}
+
 	res.AccountBindingChanges = planAccountGroupBindings(accounts, plan.VendorGroups, managedIDs, aggID, aggName)
+	res.AccountBindingChanges = mergePlatformAccountBindings(accounts, res.AccountBindingChanges, platformGroupIDs, platformGroupNames)
 	res.AccountBindingsCount = len(res.AccountBindingChanges)
 	if aggChannel != nil && aggID > 0 {
 		if err := s.applyVendorChannel(ctx, aggChannel, aggID, managedIDs, plan.PricingAdditions, res); err != nil {

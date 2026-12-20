@@ -1029,7 +1029,7 @@
             </label>
           </div>
           <p class="mt-2 text-xs leading-5 text-gray-500 dark:text-gray-400" aria-live="polite">
-            {{ groups.length === 0 ? t('common.noGroupsAvailable') : t(`keys.providerHints.${createProvider}`) }}
+            {{ groupsLoading ? t('keys.groupsLoading') : (groups.length === 0 ? t('common.noGroupsAvailable') : t(`keys.providerHints.${createProvider}`)) }}
           </p>
         </fieldset>
 
@@ -2998,12 +2998,21 @@ const loadGroups = async () => {
         activeConsoleScope.value.workspaceId &&
         activeConsoleScope.value.projectId
       ) {
-        const page = await identityApi.listProjectKeyGroups(
-          activeConsoleScope.value.workspaceId,
-          activeConsoleScope.value.projectId,
-          { limit: 100 }
-        )
-        const rawGroups = page?.items ?? []
+        const rawGroups: IdentityKeyGroup[] = []
+        let cursor: string | undefined
+        for (let pageIndex = 0; pageIndex < 20; pageIndex++) {
+          const page = await identityApi.listProjectKeyGroups(
+            activeConsoleScope.value.workspaceId,
+            activeConsoleScope.value.projectId,
+            cursor ? { limit: 100, cursor } : { limit: 100 },
+            options.signal
+          )
+          const items = page?.items ?? []
+          rawGroups.push(...items)
+          const next = page?.next_cursor ?? undefined
+          if (!next || items.length === 0) break
+          cursor = next
+        }
         projectGroups.value = rawGroups
         const idMap = new Map<number, string>()
         const mapped = rawGroups.map((pg, idx) => {

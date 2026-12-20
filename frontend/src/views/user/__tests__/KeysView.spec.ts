@@ -1291,10 +1291,29 @@ describe('user KeysView column settings', () => {
       let resolveGroups!: (value: typeof availableGroups) => void
       getAvailableGroups.mockReturnValue(new Promise((resolve) => { resolveGroups = resolve }))
       const wrapper = await openCreate()
+      expect(wrapper.get('[data-tour="key-form-provider"]').text()).not.toContain('common.noGroupsAvailable')
       resolveGroups([availableGroups[1]])
       await flushPromises()
       expect(wrapper.get<HTMLInputElement>('input[value="openai"]').element.checked).toBe(true)
       expect(optionIds(wrapper)).toEqual([2])
+      wrapper.unmount()
+    })
+
+    it('classifies expanded domestic and aggregator channel-platform groups accurately', async () => {
+      getAvailableGroups.mockResolvedValue([
+        { id: 101, name: 'Anthropic Direct', platform: 'anthropic', rate_multiplier: 1, subscription_type: 'standard' },
+        { id: 102, name: 'Qianwen', platform: 'qianwen', rate_multiplier: 1, subscription_type: 'standard' },
+        { id: 103, name: 'Volcengine', platform: 'volcengine', rate_multiplier: 1, subscription_type: 'standard' },
+        { id: 104, name: 'Command Code', platform: 'commandcode', rate_multiplier: 1, subscription_type: 'standard' },
+        { id: 105, name: 'OpenRouter', platform: 'openrouter', rate_multiplier: 1, subscription_type: 'standard' },
+      ])
+      const wrapper = await openCreate()
+      expect(optionIds(wrapper)).toEqual([101])
+      await chooseProvider(wrapper, 'domestic')
+      expect(optionIds(wrapper)).toEqual([102, 103])
+      await chooseProvider(wrapper, 'other')
+      expect(optionIds(wrapper)).toEqual([104, 105])
+      wrapper.unmount()
     })
 
     it('resets provider and group when reopening create, and preserves edit options', async () => {
