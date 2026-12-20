@@ -105,6 +105,9 @@ func (s *ModelPlazaService) expandConfiguredCatalog(ctx context.Context, groups 
 			if !accept(platform) || model == "" || strings.TrimSpace(model) != model || strings.ContainsAny(model, "*?") {
 				return nil
 			}
+			if group.Platform == PlatformComposite && group.ModelAllowlist.Enabled && !group.ModelAllowlist.Allows(model) {
+				return nil
+			}
 			if selection != nil && selection.SelectedKey && !visibleModelPolicyAllows(ctx, model) {
 				return nil
 			}
