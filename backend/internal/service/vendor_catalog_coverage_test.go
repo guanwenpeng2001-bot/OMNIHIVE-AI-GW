@@ -188,3 +188,15 @@ func TestCompiledCatalogAllowlistMatchesAdmission(t *testing.T) {
 		}
 	}
 }
+
+func TestInvalidWorkBuddySessionCannotBeRestoredBySelection(t *testing.T) {
+	a := &Account{ID: 45, Platform: PlatformWorkBuddy, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true, Extra: map[string]any{
+		UpstreamModelAllowlistExtraKey:    AccountModelAllowlist{Enabled: true, Models: []string{"glm-5.4"}},
+		UpstreamModelCatalogStateExtraKey: AccountModelCatalogState{Result: "credentials_invalid"},
+		UpstreamModelCatalogExtraKey:      &AccountModelCatalogSnapshot{Complete: true, SourceKind: "live", DiscoveredModels: []string{"glm-5.4"}, EligibleModels: []AccountCatalogModel{{ID: "glm-5.4", EvidenceKind: "native_account_catalog", Endpoints: []string{"chat_completions"}}}},
+	}}
+	require.NotNil(t, routingInventory(a))
+	require.False(t, ResolveAccountModelBinding(t.Context(), a, "glm-5.4", AccountModelBindingOptions{Endpoint: "chat_completions"}).Supported)
+	a.Extra[UpstreamModelCatalogStateExtraKey] = AccountModelCatalogState{Result: "succeeded"}
+	require.True(t, catalogAccountEnabled(a))
+}

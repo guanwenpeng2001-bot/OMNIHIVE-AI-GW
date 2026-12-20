@@ -21,7 +21,7 @@ describe('Cursor monitor dimension option', () => {
     mocks.updateConfig.mockImplementation(async (config) => ({ ...JSON.parse(JSON.stringify(config)), version: 12 }))
     const wrapper = mount(MonitorSettingsPanel, { global: { stubs: { Icon: true, RouterLink: true } } })
     await flushPromises()
-    const cursorLabel = wrapper.findAll('strong').find((node) => node.text() === 'Cursor')!
+    const cursorLabel = wrapper.findAll('strong').find((node) => node.text() === 'Cursor (Grok Build)')!
     const cursorRow = cursorLabel.element.parentElement!
     const cursorSwitch = wrapper.findAll('[role="switch"]').find((node) => node.element.parentElement === cursorRow)!
     expect(cursorSwitch.attributes('aria-checked')).toBe('false')
@@ -40,7 +40,7 @@ describe('Cursor monitor dimension option', () => {
     mocks.getConfig.mockResolvedValue({ version: 2, enabled: true, refresh_interval_seconds: 60, group_ids: [], platforms: existing ? [{ platform: 'cursor', enabled: true, models: ['chosen'] }] : [{ platform: 'openai', enabled: true, models: [] }] })
     const wrapper = mount(MonitorSettingsPanel, { global: { stubs: { Icon: true, RouterLink: true } } })
     await flushPromises()
-    const label = wrapper.findAll('strong').find((node) => node.text() === 'Cursor')!
+    const label = wrapper.findAll('strong').find((node) => node.text() === 'Cursor (Grok Build)')!
     expect(label).toBeDefined()
     const row = label.element.parentElement!
     expect(row.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe(String(existing))

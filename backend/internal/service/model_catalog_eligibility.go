@@ -562,6 +562,11 @@ func AccountSupportsResolvedModel(ctx context.Context, account *Account, publicM
 }
 
 func catalogAccountEnabled(account *Account) bool {
+	// WorkBuddy's authenticated discovery rejects the same session as Chat.
+	// Retain historical selections for reconciliation, never for live admission.
+	if account != nil && account.Platform == PlatformWorkBuddy && account.ModelCatalogState().Result == "credentials_invalid" {
+		return false
+	}
 	return account != nil && account.IsActive() && account.Schedulable && (account.ExpiresAt == nil || time.Now().Before(*account.ExpiresAt))
 }
 
