@@ -3,22 +3,9 @@ package service
 import (
 	"context"
 	"strings"
-)
 
-// Official API short names and channel coding-plan aliases that map to the same
-// canonical model. DeepSeek API documents `deepseek-flash` as DeepSeek-V4.1-Flash-1214;
-// Kimi Code Plan documents `k3` / `k3.1-pro` for `kimi-k3` / `kimi-k3.1-pro`.
-var compositeKnownModelFamilies = map[string]string{
-	"deepseek-flash":     "deepseek-v4.1-flash",
-	"k3":                 "kimi-k3",
-	"k3.1-pro":           "kimi-k3.1-pro",
-	"kimi-k3-1":          "kimi-k3.1-pro",
-	"k3.1-pro-highspeed": "kimi-k3.1-pro-highspeed",
-	"glm-5p3":            "glm-5.3",
-	"glm-5p3-flash":      "glm-5.3-flash",
-	"hy4std":             "hy4",
-	"hy4flash":           "hy4-flash",
-}
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/domain"
+)
 
 var compositePublisherPrefixes = map[string]string{
 	"deepseek":          "deepseek-",
@@ -72,7 +59,7 @@ var compositePublisherPrefixes = map[string]string{
 // identifies the same family. Keep versions, dates, speed and price suffixes.
 func compositeFamilyKey(model string) string {
 	name := strings.ToLower(strings.TrimSpace(model))
-	if canonical, ok := compositeKnownModelFamilies[name]; ok {
+	if canonical, ok := domain.CanonicalPublicAlias(name); ok {
 		return canonical
 	}
 	if publisher, id, qualified := strings.Cut(name, "/"); qualified && !strings.Contains(id, "/") {
@@ -81,7 +68,7 @@ func compositeFamilyKey(model string) string {
 			name = id
 		}
 	}
-	if canonical, ok := compositeKnownModelFamilies[name]; ok {
+	if canonical, ok := domain.CanonicalPublicAlias(name); ok {
 		return canonical
 	}
 	if strings.HasPrefix(name, "claude-") {

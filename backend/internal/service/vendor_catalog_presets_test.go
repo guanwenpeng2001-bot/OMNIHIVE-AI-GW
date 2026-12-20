@@ -28,11 +28,11 @@ func TestVendorCatalogPlatformCandidatesAreSeparateFromAccountEvidence(t *testin
 		{Platform: PlatformKimi, ProviderProfile: "kimi-for-coding"},
 		{Platform: PlatformKimi, ProviderProfile: "moonshotai"},
 	}
-	catalog.SupplementPlatformPresets(presets)
+	presets = catalog.SupplementPlatformPresets(presets)
 	require.Empty(t, presets[0].Models)
 	cfg.Gateway.VendorCatalogSyncEnabled = true
-	catalog.SupplementPlatformPresets(presets)
-	catalog.SupplementPlatformPresets(presets)
+	presets = catalog.SupplementPlatformPresets(presets)
+	presets = catalog.SupplementPlatformPresets(presets)
 	require.Len(t, presets[0].Models, 2)
 	require.Equal(t, "speech", presets[0].Models[0].TaskType)
 	require.Empty(t, presets[0].Models[0].Methods)

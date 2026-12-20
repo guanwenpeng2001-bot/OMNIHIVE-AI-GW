@@ -21,6 +21,28 @@ func PublicModelVendor(id, platform string) string {
 	return publicVendorFallback
 }
 
+// Official API short names and channel coding-plan aliases that map to the same
+// canonical model. DeepSeek API documents `deepseek-flash` as DeepSeek-V4.1-Flash-1214;
+// Kimi Code Plan documents `k3` / `k3.1-pro` for `kimi-k3` / `kimi-k3.1-pro`.
+var publicModelAliases = map[string]string{
+	"deepseek-flash":     "deepseek-v4.1-flash",
+	"k3":                 "kimi-k3",
+	"k3.1-pro":           "kimi-k3.1-pro",
+	"kimi-k3-1":          "kimi-k3.1-pro",
+	"k3.1-pro-highspeed": "kimi-k3.1-pro-highspeed",
+	"glm-5p3":            "glm-5.3",
+	"glm-5p3-flash":      "glm-5.3-flash",
+	"hy4std":             "hy4",
+	"hy4flash":           "hy4-flash",
+}
+
+// CanonicalPublicAlias recognizes reviewed alternative names, not context,
+// price, release or speed variants. Both catalog cards and routing use it.
+func CanonicalPublicAlias(name string) (string, bool) {
+	canonical, ok := publicModelAliases[strings.ToLower(strings.TrimSpace(name))]
+	return canonical, ok
+}
+
 // PublicVendorModelKey identifies equivalent display names within one vendor.
 // Keep unrelated namespaces and service variants distinct.
 func PublicVendorModelKey(id, vendor string) string {
@@ -31,8 +53,8 @@ func PublicVendorModelKey(id, vendor string) string {
 			name = bare
 		}
 	}
-	if vendor == "deepseek" && name == "deepseek-flash" {
-		return "deepseek-v4.1-flash"
+	if canonical, known := CanonicalPublicAlias(name); known && PublicModelVendor(canonical, "") == vendor {
+		return canonical
 	}
 	if vendor == "anthropic" && strings.HasPrefix(name, "claude-") {
 		return strings.ReplaceAll(name, ".", "-")

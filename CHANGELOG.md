@@ -4,6 +4,12 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.17 - 2026-12-20
+
+### Fixed
+
+- Keep Kimi Coding, Kimi Coding Highspeed, and Grok Build Fast as distinct selectable routes when refreshing vendor groups.
+
 ## 0.3.16 - 2026-12-20
 
 ### Added

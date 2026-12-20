@@ -320,6 +320,12 @@ func TestVendorCatalogSyncPlanOfficialFilterTargetOrderAndIdempotency(t *testing
 	require.Contains(t, msByModel, "kimi-k2.5")
 	require.Contains(t, msByModel, "kimi-k3")
 	require.Contains(t, msByModel, "kimi-k3.1-pro")
+	// Plan selectors and service tiers are not synonyms for a pinned release.
+	for _, id := range []string{"kimi-for-coding", "kimi-for-coding-highspeed"} {
+		require.Contains(t, msByModel, id)
+		require.Equal(t, PlatformKimi, msByModel[id].TargetPlatform)
+		require.Equal(t, id, msByModel[id].UpstreamModel)
+	}
 	require.NotContains(t, msByModel, "k3")
 	k3Route := msByModel["kimi-k3"]
 	require.Len(t, k3Route.Targets, 2)
@@ -350,6 +356,13 @@ func TestVendorCatalogSyncPlanOfficialFilterTargetOrderAndIdempotency(t *testing
 	require.False(t, oaiByModel["text-embedding-3-large"].Enabled)
 	require.NotContains(t, oaiByModel, "whisper-1") // deprecated in v2 fixture
 	require.Contains(t, bySlug, "xai")
+	var buildFast bool
+	for _, route := range bySlug["xai"].Routes {
+		if route.PublicModel == "grok-4.7-build-fast" {
+			buildFast = route.Enabled && route.TargetPlatform == PlatformGrok && route.UpstreamModel == route.PublicModel
+		}
+	}
+	require.True(t, buildFast)
 	require.Contains(t, bySlug, "klingai")
 	require.Contains(t, bySlug, "black-forest-labs")
 

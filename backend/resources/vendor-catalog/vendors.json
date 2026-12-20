@@ -56,7 +56,8 @@
       "models_dev_providers": ["xai"],
       "openrouter_publishers": ["x-ai"],
       "native_platform": "grok",
-      "openrouter_prefix": "x-ai"
+      "openrouter_prefix": "x-ai",
+      "supplement": ["grok-4.7-build-fast"]
     },
     {
       "slug": "deepseek",
@@ -76,7 +77,8 @@
       "models_dev_labs": ["moonshotai"],
       "openrouter_publishers": ["moonshotai"],
       "native_platform": "kimi",
-      "openrouter_prefix": "moonshotai"
+      "openrouter_prefix": "moonshotai",
+      "supplement": ["kimi-for-coding", "kimi-for-coding-highspeed"]
     },
     {
       "slug": "zhipu",

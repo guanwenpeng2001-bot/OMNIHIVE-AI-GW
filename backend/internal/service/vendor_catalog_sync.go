@@ -72,12 +72,15 @@ type VendorCatalogSyncService struct {
 	labsURL            string
 	v2URL              string
 
-	mu            sync.Mutex
-	lastSnapshot  map[string]vendorModelsDevProvider
-	lastLabs      map[string]vendorModelsDevModel
-	lastV2        map[string]vendorModelsDevV2Provider
-	lastFetchedAt time.Time
-	nextRunAt     time.Time
+	mu             sync.Mutex
+	lastSnapshot   map[string]vendorModelsDevProvider
+	lastLabs       map[string]vendorModelsDevModel
+	lastV2         map[string]vendorModelsDevV2Provider
+	lastFetchedAt  time.Time
+	nextRunAt      time.Time
+	lastGeneration int64
+	retryingAt     time.Time
+	running        bool
 }
 
 func vendorCatalogLabsURL(registryURL string) string {
@@ -321,7 +324,7 @@ func (s *VendorCatalogSyncService) sync(ctx context.Context, opts VendorCatalogS
 	for _, group := range existingGroups {
 		// An account deliberately confined to an exclusive group must not be
 		// published through the shared vendor pool.
-		if !group.IsExclusive && (managedNames[strings.ToLower(strings.TrimSpace(group.Name))] || group.Name == group.Platform+"-default") {
+		if !group.IsExclusive {
 			eligibleGroups[group.ID] = true
 		}
 		if !managedNames[strings.ToLower(strings.TrimSpace(group.Name))] || group.Platform != PlatformComposite {
@@ -451,7 +454,7 @@ func (s *VendorCatalogSyncService) listVendorSyncAccounts(ctx context.Context) (
 	var accounts []Account
 	for page := 1; ; page++ {
 		p := pagination.PaginationParams{Page: page, PageSize: 1000, SortBy: "id", SortOrder: "asc"}
-		batch, pageInfo, err := s.accountRepo.ListWithFilters(ctx, p, "", "", StatusActive, "", 0, "")
+		batch, pageInfo, err := s.accountRepo.ListWithFilters(ctx, p, "", "", "", "", 0, "")
 		if err != nil {
 			return nil, fmt.Errorf("list vendor sync accounts: %w", err)
 		}
@@ -576,14 +579,26 @@ func (s *VendorCatalogSyncService) MaybeRunScheduled(ctx context.Context, now ti
 	if interval <= 0 {
 		interval = defaultModelCatalogRefreshInterval
 	}
+	// Account creation, manual applies and automatic discovery advance the
+	// catalog generation. Reconcile those changes using cached provider data
+	// without waiting an entire provider refresh interval.
+	generation, tracked, readErr := modelCatalogGeneration(ctx, s.accountRepo, "catalog")
 	s.mu.Lock()
-	if now.Before(s.nextRunAt) {
+	due := !now.Before(s.nextRunAt)
+	changed := readErr == nil && tracked && generation != s.lastGeneration
+	if s.running || now.Before(s.retryingAt) || (!due && !changed) {
 		s.mu.Unlock()
 		return
 	}
-	s.nextRunAt = now.Add(min(interval, 5*time.Minute))
+	s.running = true
+	s.retryingAt = now.Add(min(interval, 5*time.Minute))
 	s.mu.Unlock()
-	res, err := s.Sync(ctx, VendorCatalogSyncOptions{ForceRefresh: true})
+	defer func() {
+		s.mu.Lock()
+		s.running = false
+		s.mu.Unlock()
+	}()
+	res, err := s.Sync(ctx, VendorCatalogSyncOptions{ForceRefresh: due})
 	if err != nil {
 		if !errors.Is(err, ErrVendorCatalogSyncConflict) {
 			logger.LegacyPrintf("service.vendor_catalog_sync", "scheduled sync failed: %v", err)
@@ -595,7 +610,11 @@ func (s *VendorCatalogSyncService) MaybeRunScheduled(ctx context.Context, now ti
 		return
 	}
 	s.mu.Lock()
-	s.nextRunAt = now.Add(interval)
+	if due {
+		s.nextRunAt = now.Add(interval)
+	}
+	s.lastGeneration = generation
+	s.retryingAt = time.Time{}
 	s.mu.Unlock()
 	logger.LegacyPrintf("service.vendor_catalog_sync", "scheduled sync completed: groups_created=%d routes_added=%d routes_updated=%d routes_removed=%d", res.GroupsCreated, res.RoutesAdded, res.RoutesUpdated, res.RoutesRemoved)
 }

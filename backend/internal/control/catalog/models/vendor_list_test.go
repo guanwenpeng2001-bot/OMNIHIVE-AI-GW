@@ -9,6 +9,18 @@ import (
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/modules/catalog"
 )
 
+func TestPublicVendorListPrefersCanonicalKimiNameAndAvailableOffer(t *testing.T) {
+	card := func(provider, id, state string) catalog.Detail {
+		return catalog.Detail{Model: catalog.Summary{ID: catalog.StableID(provider, id), Model: id, Provider: provider,
+			Vendor: "moonshot", AvailabilityState: state, Availability: &catalog.Availability{State: "requires_scope"}}}
+	}
+	short := card("kimi", "k3", "live")
+	canonical := card("kimi", "kimi-k3", "live")
+	relay := card("workbuddy", "kimi-k3.1-pro", "live")
+	inventory := card("kimi", "k3.1-pro", "catalog_only")
+	require.Equal(t, []catalog.Detail{canonical, relay}, collapseVendorModels([]catalog.Detail{short, canonical, inventory, relay}))
+}
+
 func TestVendorListFiltersAndPreservesLiveRepresentative(t *testing.T) {
 	card := func(provider, model, state string) catalog.Detail {
 		return catalog.Detail{Model: catalog.Summary{
