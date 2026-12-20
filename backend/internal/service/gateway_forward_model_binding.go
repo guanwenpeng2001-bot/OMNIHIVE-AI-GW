@@ -320,6 +320,9 @@ func doCatalogCheckedGeneration(upstream HTTPUpstream, repo AccountRepository, r
 		if err := validateAccountForwardModel(request.Context(), repo, account, model, "generate_content"); err != nil {
 			return nil, err
 		}
+		if account.Platform == PlatformGemini || account.Platform == PlatformAntigravity {
+			request = request.WithContext(withNativeLaneModel(request.Context(), account, model))
+		}
 	}
 	return generationDo(accountHTTPUpstream(upstream, account), request, proxyURL, account.ID, account.Concurrency)
 }
@@ -473,6 +476,9 @@ func gatewaySelectionCatalogEndpoint(ctx context.Context, account *Account) stri
 		}
 		if account.Platform == PlatformCursor && account.Type != AccountTypeUpstream {
 			return "chat_completions"
+		}
+		if account.IsOpenAICompatible() && GatewayRequestPlanFromContext(ctx) != nil {
+			return openAICompatiblePlanCatalogEndpoint(ctx, account)
 		}
 	}
 	return requestCatalogEndpoint(ctx)

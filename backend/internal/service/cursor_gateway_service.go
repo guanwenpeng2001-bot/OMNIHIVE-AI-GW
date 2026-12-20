@@ -350,6 +350,7 @@ func (gateway *CursorGatewayService) forwardChat(ctx context.Context, requestCon
 				sendBindingError = err
 				return nil, err
 			}
+			request = request.WithContext(withNativeLaneModel(request.Context(), account, selectedModel))
 		}
 		return generationHTTP(request, account.ID, send)
 	})

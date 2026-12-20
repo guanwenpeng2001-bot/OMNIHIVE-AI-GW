@@ -164,3 +164,18 @@ func TestVendorRelaySpellingsAreScopedToObservedPlatform(t *testing.T) {
 	require.Equal(t, []string{"hy4flash-free"}, index["tencent\x00hy4-flash"][PlatformWorkBuddy])
 	require.Equal(t, []string{"recursive/flint-v1.1:free"}, index["recursive\x00flint-v1.1"][PlatformCommandCode])
 }
+
+func TestRelayPriceCandidatesKeepProviderAndFreeTariffs(t *testing.T) {
+	price := 1e-6
+	group := VendorGroupPlan{NativePlatform: PlatformKimi, PricingCandidates: []VendorPricingCandidate{{Platform: PlatformKimi, Model: "kimi-k3.1-pro", InputPrice: &price, OutputPrice: &price}}, Routes: []CompositeRouteInput{{Enabled: true, Notes: vendorCatalogManagedRoute, TargetPlatform: PlatformKimi, UpstreamModel: "kimi-k3.1-pro", Targets: []CompositeRouteTarget{
+		{Enabled: true, TargetPlatform: PlatformWorkBuddy, UpstreamModel: "kimi-k3-1"},
+		{Enabled: true, TargetPlatform: PlatformCommandCode, UpstreamModel: "moonshotai/Kimi-K3.1-Pro"},
+		{Enabled: true, TargetPlatform: PlatformKilo, UpstreamModel: "moonshotai/kimi-k3.1-pro:free"},
+		{Enabled: true, TargetPlatform: PlatformOpenCodeGo, UpstreamModel: "kimi-k3.1-pro-free"},
+	}}}}
+	rows := relayPriceCandidates(group)
+	require.Len(t, rows, 1)
+	require.Equal(t, "kimi-k3-1", rows[0].Model)
+	require.Equal(t, PlatformWorkBuddy, rows[0].Platform)
+	require.Equal(t, price, *rows[0].InputPrice)
+}

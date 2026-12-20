@@ -544,7 +544,7 @@ func (s *GatewayService) resolveVisibleModelIDs(ctx context.Context, groupID *in
 			continue
 		}
 		supported := false
-		for _, endpoint := range []string{CompositeRouteEndpointResponses, CompositeRouteEndpointChatCompletions, CompositeRouteEndpointMessages, CompositeRouteEndpointCountTokens, CompositeRouteEndpointGemini, CompositeRouteEndpointEmbeddings, CompositeRouteEndpointImages, string(OpenAIEndpointCapabilityLive), string(OpenAIEndpointCapabilityAlphaSearch), string(OpenAIEndpointCapabilityGrokMediaGeneration)} {
+		for _, endpoint := range []string{CompositeRouteEndpointResponses, CompositeRouteEndpointChatCompletions, CompositeRouteEndpointMessages, CompositeRouteEndpointCountTokens, CompositeRouteEndpointGemini, CompositeRouteEndpointEmbeddings, CompositeRouteEndpointImages, "speech", "transcriptions", "rerank", string(OpenAIEndpointCapabilityLive), string(OpenAIEndpointCapabilityAlphaSearch), string(OpenAIEndpointCapabilityGrokMediaGeneration)} {
 			routeCtx := ctx
 			var targets []CompositeRouteTarget
 			if platform == PlatformComposite {

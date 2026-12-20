@@ -194,3 +194,24 @@ func TestGatewayInputRequirementsRecheckedBeforeRetry(t *testing.T) {
 	account.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{Models: map[string]UpstreamModelMetadata{"private-model": {ProviderProfile: resolveCapabilityProfile(&account), SupportsVision: &denied}}})
 	require.NoError(t, validateAccountForwardModel(ctx, repo, &account, "private-model", "chat_completions"), "metadata false does not deny an implemented action")
 }
+
+func TestMixedTextDispatchUsesGeneralSchedulerForNativeFallback(t *testing.T) {
+	for _, group := range []int64{2, 19, 730} {
+		for _, action := range []string{"messages", "chat", "responses"} {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Set("api_key", &APIKey{Group: &Group{ID: group, Platform: PlatformComposite}})
+			targets := []CompositeRouteTarget{{Enabled: true, TargetPlatform: PlatformGrok}, {Enabled: true, TargetPlatform: PlatformCursor}}
+			ctx := WithCompositeRouteDecision(t.Context(), CompositeRouteDecision{Matched: true, TargetPlatform: PlatformGrok, PublicModel: "grok-4.7", Targets: targets})
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/"+action, nil).WithContext(ctx)
+			adapter := ""
+			d := NewGatewayActionDispatch(GatewayActionHandlers{
+				"gateway." + action: func(*gin.Context) { adapter = "general" },
+				"openai." + action:  func(*gin.Context) { adapter = "compatible" },
+			})
+			d.Handler(action)(c)
+			require.Equal(t, "general", adapter, action)
+			targets[1].Enabled = false
+			require.False(t, useMixedTextDispatch(action, "openai."+action, targets))
+		}
+	}
+}

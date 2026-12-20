@@ -446,7 +446,28 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		}
 	}
 
-	for scanner.Scan() {
+	// Only send comments once a complete response frame has been released.
+	// Keep writes on the handler goroutine, not in the upstream watchdog.
+	scan := scanner.Scan
+	if s.cfg != nil && s.cfg.Gateway.StreamKeepaliveInterval > 0 {
+		interval := time.Duration(s.cfg.Gateway.StreamKeepaliveInterval) * time.Second
+		reader := newChatIdleReader(scanner, interval)
+		defer reader.stop()
+		scan = func() bool {
+			return reader.next(func() {
+				if !clientOutputStarted || clientDisconnected || c.Request.Context().Err() != nil {
+					return
+				}
+				if _, err := c.Writer.WriteString(": keepalive\n\n"); err != nil {
+					clientDisconnected = true
+					scanner.Disconnected()
+					return
+				}
+				c.Writer.Flush()
+			})
+		}
+	}
+	for scan() {
 		payload := strings.TrimSpace(scanner.frame.Data)
 		line := "data: " + payload
 		if payload != "[DONE]" {

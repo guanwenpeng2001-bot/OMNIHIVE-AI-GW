@@ -960,7 +960,17 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			// 记录 Forward 前已写入字节数，Forward 后若增加则说明 SSE 内容已发，禁止 failover
 			writerSizeBeforeForward := c.Writer.Size()
 			setActualUpstreamEndpoint(c, "")
-			if account.Platform == service.PlatformAntigravity && account.Type != service.AccountTypeAPIKey {
+			var compatibleResult *service.OpenAIForwardResult
+			if compatibleCompositeAdapter(currentAPIKey, account, "messages") {
+				if h.openAIGatewayService == nil {
+					err = errors.New("compatible messages adapter unavailable")
+				} else if !allowOpenAICompatibleMessagesDispatch(c, currentAPIKey) {
+					err = errors.New("messages dispatch is disabled for this target")
+					h.handleStreamingAwareError(c, http.StatusForbidden, "permission_error", err.Error(), streamStarted)
+				} else {
+					compatibleResult, err = h.openAIGatewayService.ForwardAsAnthropic(requestCtx, c, account, attemptBody, "", "")
+				}
+			} else if account.Platform == service.PlatformAntigravity && account.Type != service.AccountTypeAPIKey {
 				result, err = h.forwardAntigravityMessages(requestCtx, c, account, attemptBody, hasBoundSession)
 			} else {
 				if account.IsCursor() {
@@ -989,6 +999,13 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			// 提交 usage 记录。成功路径与"流中断但 Forward 已观测到 usage 的部分结果"
 			// 错误路径共用：后者若不入账，上游已计量的请求会完全漏记漏计费（#5148）。
 			submitForwardUsage := func(result *service.ForwardResult) {
+				if compatibleResult != nil {
+					h.recordCompatibleAttempt(c, compatibleResult, account, currentAPIKey, currentSubscription, pricingAt, channelMapping, reqModel, attemptBody)
+					return
+				}
+				if result == nil {
+					return
+				}
 				// 捕获请求信息（用于异步记录，避免在 goroutine 中访问 gin.Context）
 				userAgent := c.GetHeader("User-Agent")
 				clientIP := ip.GetClientIP(c)
@@ -1150,7 +1167,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				// Forward 与错误一起返回的部分结果：流中断前上游已计量的 usage 照常入账，
 				// 避免上游已产生消耗的请求完全漏记（#5148）。failover 错误恒定 result=nil，
 				// 不会走到这里重复计费。
-				if result != nil {
+				if result != nil || compatibleResult != nil {
 					submitForwardUsage(result)
 					// 上游已接受并计量本次会话（流中断），会话槽保持既有语义
 					upstreamServedSession = true

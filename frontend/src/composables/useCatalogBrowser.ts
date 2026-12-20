@@ -50,7 +50,10 @@ function parseQueryArray(val: unknown): string[] {
 function parseModalityPill(val: string): ModalityFilterKey {
   const normalized = val.trim().toLowerCase()
   if (normalized === 'embeddings') return 'embedding'
-  if (normalized === 'speech') return 'audio'
+  if (normalized === 'speech') return 'speech_synthesis'
+  if (normalized === 'image') return 'image_generation'
+  if (normalized === 'video') return 'video_generation'
+  if (normalized === 'audio') return 'audio_generation'
   return VALID_MODALITY_PILLS.has(normalized as ModalityFilterKey)
     ? (normalized as ModalityFilterKey)
     : 'all'

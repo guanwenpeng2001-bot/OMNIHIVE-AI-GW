@@ -116,3 +116,28 @@ func TestPublicGoogleModelListExposesFirstPartyVendor(t *testing.T) {
 	require.Equal(t, 200, detail.Code, detail.Body.String())
 	require.Contains(t, detail.Body.String(), `"vendor":"google"`)
 }
+
+func TestModelListMediaKindsAndTransport(t *testing.T) {
+	for _, tc := range []struct{ id, endpoint, kind, output string }{
+		{"grok-imagine-video", "grok_media_generation", "video", "video"},
+		{"grok-imagine-image", "grok_media_generation", "image", "image"},
+		{"gpt-image-2", "images", "image", "image"},
+		{"voice", "speech", "speech", "audio"},
+		{"transcribe", "transcriptions", "transcription", "text"},
+		{"reranker", "rerank", "rerank", "score"},
+	} {
+		meta := publicClientModelMetadata{}
+		require.Equal(t, tc.kind, clientModelKind(tc.id, []string{tc.endpoint}, &meta))
+		require.NotNil(t, meta.OutputModalities)
+		require.Equal(t, []string{tc.output}, *meta.OutputModalities)
+	}
+	chat := publicClientModelMetadata{InputModalities: &[]string{"text", "image", "video"}, OutputModalities: &[]string{"text"}}
+	require.Empty(t, clientModelKind("vision-model", []string{"chat_completions"}, &chat))
+	key := &service.APIKey{Group: &service.Group{Platform: service.PlatformComposite}}
+	a := &service.Account{Platform: service.PlatformCommandCode, Type: service.AccountTypeAPIKey}
+	for _, action := range []string{"messages", "responses", "chat"} {
+		require.True(t, compatibleCompositeAdapter(key, a, action), action)
+	}
+	a.Platform = service.PlatformAnthropic
+	require.False(t, compatibleCompositeAdapter(key, a, "messages"))
+}

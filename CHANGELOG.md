@@ -4,6 +4,14 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.20 - 2026-12-21
+
+### Fixed
+
+- Dispatch composite Messages and Responses attempts using the selected provider adapter and its billing path. Allow native Gemini requests to advance to eligible Google-compatible targets.
+- Advertise eligible media kinds and output modalities to model-list clients. Keep hosted media candidates separate from chat discovery and respect account selection and media eligibility.
+- Split generation, understanding, synthesis, transcription and reranking filters in the model browser.
+
 ## 0.3.19 - 2026-12-20
 
 ### Added

@@ -8,6 +8,18 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+// Some transports carry the model in a path or binary envelope. Record the
+// exact model already validated by the native sender, scoped to this attempt.
+type nativeLaneKey struct{}
+type nativeLaneModel struct {
+	accountID       int64
+	platform, model string
+}
+
+func withNativeLaneModel(ctx context.Context, a *Account, model string) context.Context {
+	return context.WithValue(ctx, nativeLaneKey{}, nativeLaneModel{a.ID, a.Platform, strings.TrimSpace(model)})
+}
+
 type requestLanePricing struct {
 	model, provider string
 	resolved        *ResolvedPricing
@@ -50,11 +62,6 @@ func (p *GatewayRequestPlan) admitPublicModelLane(ctx context.Context, accountID
 	if p.catalogRepo == nil || p.billing == nil || p.budgetEstimate == nil {
 		return ErrModelPricingUnavailable
 	}
-	wire, _ := ctx.Value(tpmWireKey{}).(tpmWireRequest)
-	model := strings.TrimSpace(gjson.GetBytes(wire.body, "model").String())
-	if model == "" {
-		return ErrModelPricingUnavailable
-	}
 	account, err := p.catalogRepo.GetByID(ctx, accountID)
 	if err != nil {
 		return err
@@ -64,7 +71,20 @@ func (p *GatewayRequestPlan) admitPublicModelLane(ctx context.Context, accountID
 	}
 	platform = account.Platform
 	ctx = WithResolvedTargetPlatform(ctx, platform)
-	model = strings.TrimSpace(account.GetMappedModel(model))
+	var model string
+	if native, ok := ctx.Value(nativeLaneKey{}).(nativeLaneModel); ok {
+		if native.accountID != accountID || native.platform != platform || (platform != PlatformCursor && platform != PlatformGemini && platform != PlatformAntigravity) {
+			return ErrModelPricingUnavailable
+		}
+		model = native.model
+	} else {
+		wire, _ := ctx.Value(tpmWireKey{}).(tpmWireRequest)
+		model = strings.TrimSpace(gjson.GetBytes(wire.body, "model").String())
+		if model == "" {
+			return ErrModelPricingUnavailable
+		}
+		model = strings.TrimSpace(account.GetMappedModel(model))
+	}
 	if model == "" {
 		return ErrModelPricingUnavailable
 	}

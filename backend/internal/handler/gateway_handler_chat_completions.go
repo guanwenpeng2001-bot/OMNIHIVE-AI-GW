@@ -307,7 +307,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		setActualUpstreamEndpoint(c, "")
 		// Composite failover may cross adapter families after the ingress
 		// handler was chosen. Use the selected target's wire format and meter.
-		if apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite && openAICompatibleTextTargetAllowed(c, apiKey, reqModel) {
+		if compatibleCompositeAdapter(apiKey, account, "chat") {
 			if h.openAIGatewayService == nil {
 				if accountReleaseFunc != nil {
 					accountReleaseFunc()
@@ -365,6 +365,10 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		}
 
 		submitUsage := func() {
+			if compatibleResult != nil {
+				h.recordCompatibleAttempt(c, compatibleResult, account, apiKey, subscription, pricingAt, channelMapping, reqModel, body)
+				return
+			}
 			// Capture metadata before submitting to the worker.
 			userAgent := c.GetHeader("User-Agent")
 			clientIP := ip.GetClientIP(c)
@@ -374,23 +378,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 
 			quotaPlatform := service.QuotaPlatform(c.Request.Context(), apiKey)
 			sessionID := service.ExtractClientSessionID(c)
-			if compatibleResult != nil {
-				stampOpenAIRequestedReasoningEffort(compatibleResult, c)
-				input := &service.OpenAIRecordUsageInput{
-					Result: compatibleResult, APIKey: apiKey, User: apiKey.User, Account: account,
-					Subscription: subscription, APIKeyService: h.apiKeyService, QuotaPlatform: quotaPlatform,
-					PricingAt: pricingAt, InboundEndpoint: inboundEndpoint, SessionID: sessionID,
-					UpstreamEndpoint: resolveOpenAIUpstreamEndpoint(c, account, compatibleResult),
-					UserAgent:        userAgent, IPAddress: clientIP, RequestPayloadHash: requestPayloadHash, CyberBlocked: service.GetOpsCyberPolicy(c) != nil,
-					ChannelUsageFields: clientRequestedUsageFields(c, channelMapping, reqModel, compatibleResult.UpstreamModel),
-				}
-				h.submitMandatoryUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
-					if usageErr := h.openAIGatewayService.RecordUsage(ctx, input); usageErr != nil {
-						reqLog.Error("gateway.cc.record_usage_failed", zap.Int64("account_id", account.ID), zap.Error(usageErr))
-					}
-				})
-				return
-			}
+
 			if result == nil {
 				return
 			}

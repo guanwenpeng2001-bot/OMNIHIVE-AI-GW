@@ -225,3 +225,26 @@ func TestAccountModelCatalogQianwenUnsupportedAndUnknownTasks(t *testing.T) {
 		{ID: "qwen1.5-72b-chat", Reason: CatalogReasonRetired},
 	}, snapshot.ExcludedModels)
 }
+
+func TestHostedMediaCandidatesRequireExplicitSelectionAndEntitlement(t *testing.T) {
+	for _, tc := range []struct{ platform, text, id, output string }{
+		{PlatformGrok, "grok-4.7", "grok-imagine-video", "video"},
+		{PlatformGrok, "grok-4.7", "grok-imagine-image", "image"},
+		{PlatformOpenAI, "gpt-5.4", "gpt-image-2", "image"},
+	} {
+		a := &Account{Platform: tc.platform, Type: AccountTypeOAuth, Extra: map[string]any{GrokMediaEligibleExtraKey: true}}
+		c := &UpstreamModelCatalog{CatalogSource: "live", Models: []string{tc.text}}
+		snapshot := projectAccountModelCatalog(a, c)
+		require.Contains(t, c.CandidateModels, tc.id)
+		require.Equal(t, []string{tc.output}, c.Metadata[tc.id].OutputModalities)
+		require.Equal(t, []string{tc.text}, snapshot.DiscoveredModels)
+		require.False(t, selectedHostedMedia(a, tc.id))
+		a.Extra[UpstreamModelAllowlistExtraKey] = AccountModelAllowlist{Enabled: true, Models: []string{tc.text, tc.id}}
+		require.True(t, selectedHostedMedia(a, tc.id))
+		require.NotContains(t, configuredSelectionEndpoints(a, tc.id), CompositeRouteEndpointChatCompletions)
+		if tc.platform == PlatformGrok {
+			a.Extra[GrokMediaEligibleExtraKey] = false
+			require.False(t, selectedHostedMedia(a, tc.id))
+		}
+	}
+}

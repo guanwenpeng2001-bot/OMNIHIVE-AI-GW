@@ -26,6 +26,7 @@ import (
 )
 
 type publicOpenAIModel struct {
+	Kind string `json:"kind,omitempty"`
 	publicClientModelMetadata
 	ID              string `json:"id"`
 	Name            string `json:"name"`
@@ -320,7 +321,9 @@ func (h *GatewayHandler) publicModels(ctx *gin.Context) {
 			source = ""
 		}
 		vendor := domain.PublicModelVendor(id, platform)
-		entries = append(entries, publicOpenAIModel{publicClientModelMetadata: clientModelMetadata(metadata[id]), ID: id, Name: id, Object: "model", OwnedBy: vendor, Vendor: vendor, Created: stamp, CreatedAtSource: source})
+		clientMetadata := clientModelMetadata(metadata[id])
+		kind := clientModelKind(id, view.ExecutableEndpoints[id], &clientMetadata)
+		entries = append(entries, publicOpenAIModel{Kind: kind, publicClientModelMetadata: clientMetadata, ID: id, Name: id, Object: "model", OwnedBy: vendor, Vendor: vendor, Created: stamp, CreatedAtSource: source})
 	}
 	if ctx.Param("model") != "" {
 		ctx.JSON(200, entries[0])
@@ -544,4 +547,50 @@ func publicGoogleModelEntry(view service.VisibleModelSet, metadata map[string][]
 	}
 	sort.Strings(actions)
 	return publicGoogleModel{Name: "models/" + strings.TrimPrefix(id, "models/"), BaseModelID: strings.TrimPrefix(id, "models/"), DisplayName: id, Version: version, InputTokenLimit: facts.InputContext.Guaranteed, OutputTokenLimit: facts.MaxOutputTokens.Guaranteed, SupportedGenerationMethods: actions}
+}
+
+// Model-list clients route dedicated media separately from chat. An image or
+// video input alone does not imply that a model can generate that media.
+func clientModelKind(id string, endpoints []string, meta *publicClientModelMetadata) string {
+	name := strings.ToLower(id)
+	outputs := []string{}
+	if meta.OutputModalities != nil {
+		outputs = *meta.OutputModalities
+	}
+	if slices.Contains(outputs, "text") && !slices.Contains(endpoints, "transcriptions") {
+		return ""
+	}
+	kind := ""
+	switch {
+	case slices.Contains(endpoints, "embeddings"):
+		kind = "embedding"
+	case slices.Contains(endpoints, "rerank"):
+		kind = "rerank"
+	case slices.Contains(endpoints, "transcriptions"):
+		kind = "transcription"
+	case slices.Contains(endpoints, "speech"):
+		kind = "speech"
+	case slices.Contains(endpoints, "images") || slices.Contains(endpoints, string(service.OpenAIEndpointCapabilityGrokMediaGeneration)):
+		switch {
+		case slices.Contains(outputs, "video") || strings.HasPrefix(name, "grok-imagine-video") || strings.HasPrefix(name, "sora-") || strings.HasPrefix(name, "veo-"):
+			kind = "video"
+		case slices.Contains(outputs, "image") || strings.HasPrefix(name, "grok-imagine-image") || service.IsGPTImageGenerationModel(name):
+			kind = "image"
+		}
+	}
+	if kind != "" && len(outputs) == 0 {
+		output := kind
+		switch kind {
+		case "embedding":
+			output = "embeddings"
+		case "transcription":
+			output = "text"
+		case "speech":
+			output = "audio"
+		case "rerank":
+			output = "score"
+		}
+		meta.OutputModalities = &[]string{output}
+	}
+	return kind
 }

@@ -303,6 +303,17 @@ func mediaTargets(accounts []Account, equivalences map[string]string) map[string
 		if snapshot == nil || !snapshot.Complete || snapshot.SourceKind != "live" || !modelCatalogIdentityMatches(account, account.modelCatalogCredentialAccount, snapshot) {
 			continue
 		}
+		for _, id := range hostedMediaCandidates(account) {
+			if !selectedHostedMedia(account, id) || internalMappedTarget(account, id) {
+				continue
+			}
+			vendor := domain.PublicModelVendor(id, account.Platform)
+			key := generationTask(id) + "\x00" + vendor + "\x00" + canonicalCatalogDedupKey(id, vendor, equivalences)
+			if byTask[key] == nil {
+				byTask[key] = map[string]string{}
+			}
+			byTask[key][account.Platform] = id
+		}
 		for _, model := range snapshot.EligibleModels {
 			if shouldSkipAccountRelayModel(model.ID) || internalMappedTarget(account, model.ID) || !slices.Contains(snapshot.DiscoveredModels, model.ID) {
 				continue
@@ -853,6 +864,10 @@ func BuildVendorCatalogSyncPlan(in vendorCatalogPlanInput) VendorCatalogSyncPlan
 		allowSet := make(map[string]struct{})
 
 		for _, om := range officialModels {
+			if task := generationTask(om.canonical); task != "" && (slug == "openai" || slug == "xai" || slug == "google") {
+				om.task = task
+				om.inventoryOnly = true
+			}
 			if _, dup := claimedNames[om.canonical]; dup {
 				continue
 			}
@@ -1096,7 +1111,7 @@ func BuildVendorCatalogSyncPlan(in vendorCatalogPlanInput) VendorCatalogSyncPlan
 			cloned.Targets = append([]CompositeRouteTarget(nil), r.Targets...)
 			agg.Routes = append(agg.Routes, cloned)
 		}
-		for _, pc := range vp.PricingCandidates {
+		for _, pc := range append(slices.Clone(vp.PricingCandidates), relayPriceCandidates(vp)...) {
 			pkey := strings.ToLower(pc.Platform) + "\x00" + normalizeChannelPricingModelName(pc.Model)
 			if _, ok := pricingSeen[pkey]; ok {
 				continue
@@ -1425,4 +1440,45 @@ func planAccountGroupBindings(
 		})
 	}
 	return changes
+}
+
+// Match only explicitly configured same-model fallback names. A reviewed
+// provider-specific price always wins, including a zero price. Do not infer
+// special service tiers, flat media fees or a paid price for a free lane.
+func relayPriceCandidates(g VendorGroupPlan) []VendorPricingCandidate {
+	if g.NativePlatform == "" {
+		return nil
+	}
+	byName := map[string]VendorPricingCandidate{}
+	for _, p := range g.PricingCandidates {
+		if p.Platform == g.NativePlatform && p.InputPrice != nil && p.OutputPrice != nil {
+			byName[normalizeChannelPricingModelName(p.Model)] = p
+		}
+	}
+	var result []VendorPricingCandidate
+	for _, r := range g.Routes {
+		if !r.Enabled || r.Notes != vendorCatalogManagedRoute || r.TargetPlatform != g.NativePlatform {
+			continue
+		}
+		price, ok := byName[normalizeChannelPricingModelName(r.UpstreamModel)]
+		if !ok {
+			continue
+		}
+		for _, target := range r.Targets {
+			if !target.Enabled || target.TargetPlatform == g.NativePlatform || target.UpstreamModel == "" {
+				continue
+			}
+			switch target.TargetPlatform {
+			case PlatformOpenRouter, PlatformKilo, PlatformOpenCodeGo, PlatformCommandCode:
+				continue
+			}
+			if strings.HasSuffix(target.UpstreamModel, ":free") || strings.HasSuffix(target.UpstreamModel, "-free") {
+				continue
+			}
+			copy := price
+			copy.Platform, copy.Model = target.TargetPlatform, target.UpstreamModel
+			result = append(result, copy)
+		}
+	}
+	return result
 }
