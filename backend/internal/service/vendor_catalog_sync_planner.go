@@ -379,6 +379,23 @@ func verifiedLaneBase(account *Account, model string, eligible bool) string {
 	return model
 }
 
+func observedRelayName(platform, spelling string) string {
+	switch platform {
+	case PlatformWorkBuddy:
+		switch spelling {
+		case "deepseek-v4.1-flash-sg":
+			return "deepseek-v4.1-flash"
+		case "hy4flash-free":
+			return "hy4-flash"
+		}
+	case PlatformCommandCode:
+		if strings.HasPrefix(spelling, "recursive/flint-") || strings.HasPrefix(spelling, "reflection/beam-") {
+			return strings.TrimSuffix(spelling, ":free")
+		}
+	}
+	return spelling
+}
+
 func buildServedRelayIndex(accounts []Account, equivalences map[string]string) servedRelayIndex {
 	idx := servedRelayIndex{}
 	for i := range accounts {
@@ -408,6 +425,11 @@ func buildServedRelayIndex(accounts []Account, equivalences map[string]string) s
 				continue
 			}
 			base := verifiedLaneBase(acc, spelling, eligible[spelling])
+			// Provider-specific spellings identify the same published model. This
+			// never grants the zero tariff or changes the outbound billing ID.
+			if eligible[spelling] {
+				base = observedRelayName(acc.Platform, base)
+			}
 			vendor := domain.PublicModelVendor(base, acc.Platform)
 			if equivalent := equivalences[strings.ToLower(base)]; equivalent != "" {
 				vendor = domain.PublicModelVendor(equivalent, acc.Platform)

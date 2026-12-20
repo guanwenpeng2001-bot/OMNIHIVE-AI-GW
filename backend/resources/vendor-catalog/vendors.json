@@ -328,7 +328,7 @@
     {"slug": "prism-ml", "display_name": "Prism ML", "openrouter_publishers": ["prism-ml"]},
     {"slug": "radixark", "display_name": "RadixArk", "openrouter_publishers": ["radixark"]},
     {"slug": "recraft", "display_name": "Recraft", "openrouter_publishers": ["recraft"]},
-    {"slug": "reflection", "display_name": "Reflection AI", "openrouter_publishers": ["reflection"]},
+    {"slug": "reflection", "display_name": "Reflection AI", "openrouter_publishers": ["reflection"], "supplement": ["reflection/beam-contributor"]},
     {"slug": "reka", "display_name": "Reka", "openrouter_publishers": ["rekaai"]},
     {"slug": "relace", "display_name": "Relace", "openrouter_publishers": ["relace"]},
     {"slug": "ricursiveai", "display_name": "Ricursive Intelligence", "openrouter_publishers": ["ricursiveai"]},
