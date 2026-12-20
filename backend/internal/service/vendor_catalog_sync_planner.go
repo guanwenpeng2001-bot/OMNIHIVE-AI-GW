@@ -227,14 +227,9 @@ type vendorCatalogPlanInput struct {
 	AggregateChannel   *Channel
 }
 
-type servedRelayIndex struct {
-	// matchKey -> platform -> best upstream model spelling
-	byKey map[string]map[string]string
-	// familyKey -> platform -> best upstream model spelling
-	byFamily map[string]map[string]string
-	// canonicalDedupKey -> platform -> best upstream model spelling
-	byCanonical map[string]map[string]string
-}
+// Each model can be served under several distinct wire names on one platform.
+// Never discard a working account just because another has a shorter spelling.
+type servedRelayIndex map[string]map[string][]string
 
 func shouldSkipAccountRelayModel(raw string) bool {
 	lower := strings.ToLower(strings.TrimSpace(raw))
@@ -322,51 +317,60 @@ func mediaTargets(accounts []Account, equivalences map[string]string) map[string
 	return byTask
 }
 
+// verifiedLaneBase removes a transport-specific tariff suffix for internal
+// matching only. Keep the original wire ID for authorization and billing.
+func verifiedLaneBase(account *Account, model string, eligible map[string]bool) string {
+	if !eligible[model] {
+		return model
+	}
+	switch {
+	case account.IsOpenRouterFreeModel(model) && verifiedOpenRouterFreeTariff(account, model):
+		return strings.TrimSuffix(model, ":free")
+	case account.IsKiloFree() && strings.HasSuffix(model, ":free") && verifiedKiloFreeTariff(account, model):
+		return strings.TrimSuffix(model, ":free")
+	case account.IsOpenCodeZenFree() && strings.HasSuffix(model, "-free") && zenFreeModelAllowed(account, model):
+		return strings.TrimSuffix(model, "-free")
+	}
+	return model
+}
+
 func buildServedRelayIndex(accounts []Account, equivalences map[string]string) servedRelayIndex {
-	idx := servedRelayIndex{
-		byKey:       make(map[string]map[string]string),
-		byFamily:    make(map[string]map[string]string),
-		byCanonical: make(map[string]map[string]string),
-	}
-	record := func(store map[string]map[string]string, key, platform, spelling string) {
-		if key == "" || platform == "" || spelling == "" {
-			return
-		}
-		perPlatform := store[key]
-		if perPlatform == nil {
-			perPlatform = make(map[string]string)
-			store[key] = perPlatform
-		}
-		prev, exists := perPlatform[platform]
-		if !exists || preferRelaySpelling(spelling, prev) {
-			perPlatform[platform] = spelling
-		}
-	}
+	idx := servedRelayIndex{}
 	for i := range accounts {
 		acc := &accounts[i]
 		if !acc.IsActive() || acc.IsShadow() || acc.ModelCatalogState().Result == "credentials_invalid" || !isAcceptedVendorTargetPlatform(acc.Platform) {
 			continue
 		}
-		models := effectiveAccountSyncModels(acc)
-		for _, raw := range models {
-			spelling := strings.TrimSpace(raw)
+		names, _ := acc.ConfiguredPublicModelNames()
+		eligible := make(map[string]bool)
+		if snapshot := acc.EffectiveUpstreamModelCatalogForCredentialAccount(acc.modelCatalogCredentialAccount); snapshot != nil {
+			for _, member := range snapshot.EligibleModels {
+				if internalMappedTarget(acc, member.ID) {
+					continue
+				}
+				names = append(names, member.ID)
+				if snapshot.Complete && snapshot.SourceKind == "live" && slices.Contains(snapshot.DiscoveredModels, member.ID) &&
+					(slices.Contains(member.Endpoints, CompositeRouteEndpointChatCompletions) || slices.Contains(member.Endpoints, CompositeRouteEndpointMessages) || slices.Contains(member.Endpoints, CompositeRouteEndpointResponses)) {
+					eligible[member.ID] = true
+				}
+			}
+		}
+		for _, spelling := range names {
 			if shouldSkipAccountRelayModel(spelling) {
 				continue
 			}
-			vendor := domain.PublicModelVendor(spelling, acc.Platform)
-			if equivalent, ok := equivalences[strings.ToLower(spelling)]; ok {
+			base := verifiedLaneBase(acc, spelling, eligible)
+			vendor := domain.PublicModelVendor(base, acc.Platform)
+			if equivalent := equivalences[strings.ToLower(base)]; equivalent != "" {
 				vendor = domain.PublicModelVendor(equivalent, acc.Platform)
 			}
-			prefix := vendor + "\x00"
-			key := normalizeRelayMatchKey(spelling, equivalences)
-			record(idx.byKey, prefix+key, acc.Platform, spelling)
-			record(idx.byFamily, prefix+compositeFamilyKey(spelling), acc.Platform, spelling)
-			if key != "" {
-				record(idx.byFamily, prefix+compositeFamilyKey(key), acc.Platform, spelling)
+			key := vendor + "\x00" + canonicalCatalogDedupKey(base, vendor, equivalences)
+			if idx[key] == nil {
+				idx[key] = make(map[string][]string)
 			}
-			dedup := canonicalCatalogDedupKey(spelling, vendor, equivalences)
-			if dedup != "" {
-				record(idx.byCanonical, prefix+dedup, acc.Platform, spelling)
+			names := idx[key][acc.Platform]
+			if !slices.Contains(names, spelling) {
+				idx[key][acc.Platform] = append(names, spelling)
 			}
 		}
 	}
@@ -383,52 +387,6 @@ func preferRelaySpelling(candidate, existing string) bool {
 		return len(candidate) < len(existing)
 	}
 	return candidate < existing
-}
-
-func effectiveAccountSyncModels(acc *Account) []string {
-	if acc == nil {
-		return nil
-	}
-	names, authoritative := acc.ConfiguredPublicModelNames()
-	if authoritative {
-		out := make([]string, 0, len(names))
-		for _, n := range names {
-			n = strings.TrimSpace(n)
-			if n != "" && !strings.ContainsAny(n, "*?") {
-				out = append(out, n)
-			}
-		}
-		return out
-	}
-	snapshot := acc.EffectiveUpstreamModelCatalogForCredentialAccount(acc.modelCatalogCredentialAccount)
-	if snapshot == nil {
-		return nil
-	}
-	if len(snapshot.EligibleModels) > 0 {
-		out := make([]string, 0, len(snapshot.EligibleModels))
-		for _, item := range snapshot.EligibleModels {
-			if id := strings.TrimSpace(item.ID); id != "" {
-				out = append(out, id)
-			}
-		}
-		return out
-	}
-	return nil
-}
-
-func normalizeRelayMatchKey(model string, equivalences map[string]string) string {
-	lower := strings.ToLower(strings.TrimSpace(model))
-	lower = strings.TrimPrefix(lower, "models/")
-	if slash := strings.IndexByte(lower, '/'); slash > 0 && slash < len(lower)-1 {
-		lower = lower[slash+1:]
-	}
-	if eq, ok := equivalences[lower]; ok && eq != "" {
-		lower = strings.ToLower(strings.TrimSpace(eq))
-	}
-	if canonical, ok := compositeKnownModelFamilies[lower]; ok {
-		return canonical
-	}
-	return lower
 }
 
 func stripPublisherPrefixForVendor(rawID, vendorSlug string) (bare string, hadPrefix bool) {
@@ -532,8 +490,10 @@ func collectVendorOfficialModels(
 	}
 
 	// 2. First-party lab catalog from models.dev/models.json (canonical official model roster).
-	if len(labs) > 0 && len(vendor.ModelsDevLabs) > 0 {
-		labSet := make(map[string]struct{}, len(vendor.ModelsDevLabs))
+	if len(labs) > 0 && vendor.Slug != "deepseek" {
+		// Most lab IDs match the vendor slug. Only special names need an
+		// explicit mapping. Keep DeepSeek limited to its current API roster.
+		labSet := map[string]struct{}{vendor.Slug: {}}
 		for _, lab := range vendor.ModelsDevLabs {
 			labSet[strings.ToLower(strings.TrimSpace(lab))] = struct{}{}
 		}
@@ -842,62 +802,40 @@ func BuildVendorCatalogSyncPlan(in vendorCatalogPlanInput) VendorCatalogSyncPlan
 					}
 				}
 
-				// 2. Active platforms (native alternate spellings and relays) that serve this model.
-				relayMatches := make(map[string]string)
-				matchKey := normalizeRelayMatchKey(om.canonical, in.Spec.RelayEquivalences)
-				for plat, spelling := range relayIdx.byKey[slug+"\x00"+matchKey] {
-					relayMatches[plat] = spelling
+				// Give each observed platform one slot before adding additional wire IDs.
+				matches := relayIdx[slug+"\x00"+om.dedupKey]
+				platforms := make([]string, 0, len(matches))
+				for platform, names := range matches {
+					platforms = append(platforms, platform)
+					sort.Slice(names, func(i, j int) bool { return preferRelaySpelling(names[i], names[j]) })
 				}
-				for plat, spelling := range relayIdx.byFamily[slug+"\x00"+om.familyKey] {
-					if _, ok := relayMatches[plat]; !ok {
-						relayMatches[plat] = spelling
-					}
-				}
-				if om.dedupKey != "" {
-					for plat, spelling := range relayIdx.byCanonical[slug+"\x00"+om.dedupKey] {
-						if _, ok := relayMatches[plat]; !ok {
-							relayMatches[plat] = spelling
+				platforms = relayPriorityOrder(platforms, append([]string{nativePlatform}, in.Spec.RelayPriority...))
+				var alternates []CompositeRouteTarget
+				for _, platform := range platforms {
+					first := true
+					for _, spelling := range matches[platform] {
+						if platform == nativePlatform && spelling == nativeUpstream {
+							continue
 						}
-					}
-				}
-				// If an active native account serves this model under a coding-plan or
-				// alternate spelling (e.g. Kimi Coding Plan `k3` for `kimi-k3`), append it
-				// right after the canonical native target before falling back to relays.
-				if nativePlatform != "" {
-					if altSpelling, ok := relayMatches[nativePlatform]; ok && altSpelling != "" && !strings.EqualFold(altSpelling, nativeUpstream) && len(targets) < CompositeTargetMaxCount {
-						targets = append(targets, CompositeRouteTarget{
-							Position:       len(targets),
-							Enabled:        true,
-							TargetPlatform: nativePlatform,
-							UpstreamModel:  altSpelling,
-						})
-						seenPlatform[nativePlatform] = struct{}{}
-						gp.TargetPlatforms[nativePlatform] = struct{}{}
-						servedSpellings = append(servedSpellings, altSpelling)
-					}
-				}
-				if len(relayMatches) > 0 {
-					plats := make([]string, 0, len(relayMatches))
-					for plat := range relayMatches {
-						if _, exists := seenPlatform[plat]; !exists {
-							plats = append(plats, plat)
+						target := CompositeRouteTarget{Enabled: true, TargetPlatform: platform, UpstreamModel: spelling}
+						if !first || len(targets) == CompositeTargetMaxCount {
+							alternates = append(alternates, target)
+							continue
 						}
-					}
-					for _, plat := range relayPriorityOrder(plats, in.Spec.RelayPriority) {
-						if len(targets) >= CompositeTargetMaxCount {
-							break
-						}
-						spelling := relayMatches[plat]
-						targets = append(targets, CompositeRouteTarget{
-							Position:       len(targets),
-							Enabled:        true,
-							TargetPlatform: plat,
-							UpstreamModel:  spelling,
-						})
-						seenPlatform[plat] = struct{}{}
-						gp.TargetPlatforms[plat] = struct{}{}
+						first = false
+						targets = append(targets, target)
+						seenPlatform[platform] = struct{}{}
+						gp.TargetPlatforms[platform] = struct{}{}
 						servedSpellings = append(servedSpellings, spelling)
 					}
+				}
+				for _, target := range alternates {
+					if len(targets) == CompositeTargetMaxCount {
+						plan.Warnings = append(plan.Warnings, fmt.Sprintf("%s: reached the %d-target limit", om.canonical, CompositeTargetMaxCount))
+						break
+					}
+					targets = append(targets, target)
+					servedSpellings = append(servedSpellings, target.UpstreamModel)
 				}
 
 				// Catalog evidence supplies OpenRouter's exact spelling before an
