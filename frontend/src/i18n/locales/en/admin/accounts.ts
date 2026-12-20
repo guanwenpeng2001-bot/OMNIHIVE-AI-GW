@@ -650,6 +650,24 @@ export default {
           extraCredits: 'Extra',
           totalRemaining: 'Remaining',
           plan: 'Plan'
+        },
+        checkin: {
+          title: 'Daily Check-in',
+          hint: 'Run check-in directly on the server using this OAuth account without running a separate local client.',
+          autoLabel: 'Enable daily automatic server check-in',
+          autoHint: 'Runs daily between 00:10 and 00:29 Asia/Shanghai with restart catch-up; disabled by default.',
+          checkInNow: 'Check In Now',
+          running: 'Checking in...',
+          creditUnit: 'credits',
+          streakDays: '{count}-day streak',
+          requestFailed: 'WorkBuddy check-in request failed. Please try again.',
+          outcomes: {
+            claimed: 'Checked in today',
+            done: 'Already checked in today',
+            inactive: 'No active check-in campaign',
+            ineligible: 'Account ineligible for check-in',
+            failed: 'Check-in failed'
+          }
         }
       },
       accountSchedulingThresholdOverride: 'Account Auto-Pause Threshold Override',

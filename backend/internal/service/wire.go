@@ -922,6 +922,7 @@ var ProviderSet = wire.NewSet(
 	ProvideOAuthServiceWithEgress,
 	ProvideOpenAIOAuthService,
 	NewWorkBuddyOAuthService,
+	NewWorkBuddyCheckinService,
 	ProvideGrokOAuthService,
 	wire.Bind(new(GrokOAuthTokenService), new(*GrokOAuthService)),
 	ProvideGeminiOAuthServiceWithEgress,

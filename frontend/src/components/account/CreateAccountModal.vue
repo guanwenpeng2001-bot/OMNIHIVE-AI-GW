@@ -800,6 +800,7 @@
         :proxy-id="form.proxy_id"
         :proxy-group-id="form.proxy_group_id"
         v-model:site="workbuddySite"
+        v-model:auto-checkin="workbuddyAutoCheckin"
         v-model:oauth-credentials="workbuddyOAuthCredentials"
         v-model:api-key="apiKeyValue"
         v-model:base-url="apiKeyBaseUrl"
@@ -4659,6 +4660,7 @@ const cursorAutoCredentials = ref<Record<string, string>>({})
 const cursorAuthorizing = ref(false)
 const cursorClientVersion = ref('')
 const workbuddySite = ref<WorkBuddySite>('cn')
+const workbuddyAutoCheckin = ref(false)
 const workbuddyAuthorizing = ref(false)
 const workbuddyOAuthCredentials = ref<WorkBuddyOAuthDraft>(extractWorkBuddyOAuthDraft(undefined, 'cn'))
 const onWorkBuddySuggestedName = (suggestedName: string) => {
@@ -4852,6 +4854,7 @@ watch(
     if (newPlatform === 'workbuddy') {
       accountCategory.value = 'oauth-based'
       workbuddySite.value = 'cn'
+      workbuddyAutoCheckin.value = false
       workbuddyAuthorizing.value = false
       workbuddyOAuthCredentials.value = extractWorkBuddyOAuthDraft(undefined, 'cn')
       apiKeyValue.value = ''
@@ -5716,7 +5719,9 @@ const handleSubmit = async () => {
       }
       applyHeaderOverride(credentials, headerOverrideEnabled.value, headerOverrideRows.value, 'create')
     }
-    await createAccountAndFinish('workbuddy', mode as AccountType, credentials)
+    const workbuddyExtra =
+      mode === 'oauth' && workbuddyAutoCheckin.value ? { workbuddy_auto_checkin: true } : undefined
+    await createAccountAndFinish('workbuddy', mode as AccountType, credentials, workbuddyExtra)
     return
   }
   // For OAuth-based type, handle OAuth flow (goes to step 2)

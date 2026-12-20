@@ -53,6 +53,7 @@ func ProvideAdminHandlers(
 	credentialSecretHandler *admin.CredentialSecretHandler,
 	upstreamBillingProbe *service.UpstreamBillingProbeService,
 	ollamaCloudUsage *service.OllamaCloudUsageService,
+	workBuddyCheckin *service.WorkBuddyCheckinService,
 	authService *service.AuthService,
 	egressRuntime *service.ProxyGroupRuntime,
 	stagedImports *service.StagedAccountImportService,
@@ -73,6 +74,7 @@ func ProvideAdminHandlers(
 	accountHandler.SetUpstreamBillingProbeService(upstreamBillingProbe)
 	accountHandler.SetOllamaCloudUsageService(ollamaCloudUsage)
 	accountHandler.SetWorkBuddyOAuthService(workBuddyOAuthHandler.Service())
+	accountHandler.SetWorkBuddyCheckinService(workBuddyCheckin)
 	accountHandler.SetDefaultWorkspaceResolver(workspaceService.DefaultWorkspaceID)
 	return &AdminHandlers{
 		Dashboard:              dashboardHandler,

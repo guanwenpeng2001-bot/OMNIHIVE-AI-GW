@@ -5,6 +5,8 @@ import {
   WORKBUDDY_SITES,
   defaultWorkBuddyBaseUrl,
   defaultWorkBuddyDomain,
+  triggerCheckin,
+  type WorkBuddyCheckinState,
   type WorkBuddyOAuthCredentials,
   type WorkBuddySite
 } from '@/api/admin/workbuddy'
@@ -18,6 +20,8 @@ const props = withDefaults(
   defineProps<{
     mode: 'oauth' | 'apikey'
     editing?: boolean
+    accountId?: number | null
+    checkinState?: WorkBuddyCheckinState | null
     proxyId?: number | null
     proxyGroupId?: number | null
     hideSiteSelector?: boolean
@@ -26,6 +30,8 @@ const props = withDefaults(
   }>(),
   {
     editing: false,
+    accountId: null,
+    checkinState: null,
     proxyId: null,
     proxyGroupId: null,
     hideSiteSelector: false,
@@ -37,10 +43,12 @@ const props = withDefaults(
 const emit = defineEmits<{
   'suggested-name': [name: string]
   'oauth-completed': [payload: { site: WorkBuddySite; accountName?: string; credentials: WorkBuddyOAuthCredentials }]
+  'checkin-updated': [state: WorkBuddyCheckinState]
   busy: [value: boolean]
 }>()
 
 const site = defineModel<WorkBuddySite>('site', { default: 'cn' })
+const autoCheckin = defineModel<boolean>('autoCheckin', { default: false })
 const oauthCredentials = defineModel<WorkBuddyOAuthDraft>('oauthCredentials', {
   default: () => ({
     access_token: '',
@@ -56,6 +64,43 @@ const baseUrl = defineModel<string>('baseUrl', { default: '' })
 const { t } = useI18n()
 const oauth = useWorkBuddyOAuth()
 const copied = ref(false)
+const checkingIn = ref(false)
+const checkinError = ref('')
+const localCheckinState = ref<WorkBuddyCheckinState | null>(props.checkinState ?? null)
+
+watch(
+  () => props.checkinState,
+  (next) => {
+    localCheckinState.value = next ?? null
+  }
+)
+
+const handleManualCheckin = async () => {
+  if (!props.accountId || checkingIn.value) return
+  checkingIn.value = true
+  checkinError.value = ''
+  try {
+    const result = await triggerCheckin(props.accountId)
+    localCheckinState.value = result
+    emit('checkin-updated', result)
+  } catch (err: unknown) {
+    checkinError.value = err instanceof Error ? err.message : t('admin.accounts.workbuddy.checkin.requestFailed')
+  } finally {
+    checkingIn.value = false
+  }
+}
+
+const checkinBadgeClass = computed(() => {
+  switch (localCheckinState.value?.outcome) {
+    case 'claimed':
+    case 'done':
+      return 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+    case 'failed':
+      return 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300'
+    default:
+      return 'border-[var(--border)] bg-[var(--surface-2)] text-[var(--muted-foreground)]'
+  }
+})
 
 const siteOptions = computed(() =>
   (['cn', 'global'] as const).map((value) => ({
@@ -297,6 +342,61 @@ const statusClass = computed(() => {
         >
           {{ statusMessage }}
         </div>
+      </div>
+
+      <!-- Daily Check-in -->
+      <div class="space-y-3 rounded-lg border border-[var(--border)] bg-[var(--card)] p-3.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h4 class="text-sm font-semibold text-[var(--foreground)]">
+              {{ t('admin.accounts.workbuddy.checkin.title') }}
+            </h4>
+            <p class="input-hint mt-0.5">{{ t('admin.accounts.workbuddy.checkin.hint') }}</p>
+          </div>
+          <button
+            v-if="editing && accountId"
+            type="button"
+            class="btn btn-secondary btn-sm"
+            data-testid="workbuddy-checkin-now"
+            :disabled="checkingIn || oauth.loading.value"
+            @click="handleManualCheckin"
+          >
+            {{ checkingIn ? t('admin.accounts.workbuddy.checkin.running') : t('admin.accounts.workbuddy.checkin.checkInNow') }}
+          </button>
+        </div>
+
+        <label class="flex cursor-pointer items-start gap-2.5">
+          <input
+            v-model="autoCheckin"
+            type="checkbox"
+            data-testid="workbuddy-auto-checkin"
+            class="mt-0.5 h-4 w-4 rounded border-[var(--border)] text-emerald-600 focus:ring-emerald-500"
+          />
+          <span class="text-xs leading-5 text-[var(--foreground)]">
+            <span class="font-medium">{{ t('admin.accounts.workbuddy.checkin.autoLabel') }}</span>
+            <span class="block text-[var(--muted-foreground)]">
+              {{ t('admin.accounts.workbuddy.checkin.autoHint') }}
+            </span>
+          </span>
+        </label>
+
+        <div
+          v-if="localCheckinState"
+          data-testid="workbuddy-checkin-state"
+          :class="['rounded-md border px-3 py-2 text-xs', checkinBadgeClass]"
+        >
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1 font-medium">
+            <span>{{ t(`admin.accounts.workbuddy.checkin.outcomes.${localCheckinState.outcome}`) }}</span>
+            <span v-if="localCheckinState.date" class="font-mono opacity-80">{{ localCheckinState.date }}</span>
+            <span v-if="localCheckinState.credit">+{{ localCheckinState.credit }} {{ t('admin.accounts.workbuddy.checkin.creditUnit') }}</span>
+            <span v-if="localCheckinState.streak">{{ t('admin.accounts.workbuddy.checkin.streakDays', { count: localCheckinState.streak }) }}</span>
+          </div>
+          <p v-if="localCheckinState.message" class="mt-1 opacity-90">{{ localCheckinState.message }}</p>
+        </div>
+
+        <p v-if="checkinError" class="text-xs text-red-600 dark:text-red-400">
+          {{ checkinError }}
+        </p>
       </div>
 
       <!-- Manual OAuth token import fields -->

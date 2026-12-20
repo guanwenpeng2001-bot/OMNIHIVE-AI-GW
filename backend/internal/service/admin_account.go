@@ -485,6 +485,9 @@ func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]an
 	}
 	// 预计算固定时间重置的下次重置时间
 	if account.Extra != nil {
+		if err := normalizeWorkBuddyAutoCheckinExtra(account.Platform, account.Type, account.Extra); err != nil {
+			return nil, err
+		}
 		if err := ValidateQuotaResetConfig(account.Extra); err != nil {
 			return nil, err
 		}
@@ -834,10 +837,15 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 			OllamaCloudUsageAutoRefreshExtraKey,
 			OllamaCloudUsageSnapshotExtraKey,
 			OpenAIAutoResetCreditStateExtraKey,
+			WorkBuddyCheckinStateExtraKey,
+			WorkBuddyUsageSnapshotExtraKey,
 		} {
 			if v, ok := account.Extra[key]; ok {
 				normalizedExtra[key] = v
 			}
+		}
+		if err := normalizeWorkBuddyAutoCheckinExtra(account.Platform, account.Type, normalizedExtra); err != nil {
+			return nil, err
 		}
 		normalizedExtra = prepareCodexFingerprintExtraForUpdate(account, normalizedExtra)
 		account.Extra = normalizedExtra

@@ -437,3 +437,22 @@ func provideOllamaCloudUsageService(s *process.Supervisor, accountRepo service.A
 	}
 	return service.NewOllamaCloudUsageService(accountRepo, httpUpstream, settingService, encryptor, cfg.Totp.EncryptionKeyConfigured)
 }
+
+func provideWorkBuddyCheckinService(
+	s *process.Supervisor,
+	accountRepo service.AccountRepository,
+	oauth *service.WorkBuddyOAuthService,
+	refreshAPI *service.OAuthRefreshAPI,
+	lockCache service.LeaderLockCache,
+	db *sql.DB,
+) *service.WorkBuddyCheckinService {
+	svc := service.NewWorkBuddyCheckinService(accountRepo, oauth, refreshAPI, lockCache, db)
+	if s.Mode.Workers() {
+		s.Add(func(ctx context.Context) {
+			svc.Start()
+			<-ctx.Done()
+			svc.Stop()
+		})
+	}
+	return svc
+}

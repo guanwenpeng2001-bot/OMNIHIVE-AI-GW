@@ -167,7 +167,14 @@ func authenticateKey(c *gin.Context, secret string, keys *service.APIKeyService,
 			key, err = keys.GetByKey(ctx, secret)
 		}
 	}
+	isClientCanceled := func(err error) bool {
+		return errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled)
+	}
 	if err != nil || key == nil {
+		if err != nil && isClientCanceled(err) {
+			c.AbortWithStatus(499)
+			return
+		}
 		switch {
 		case errors.Is(err, identity.ErrKeyAttribution):
 			SetAuditExtra(c, map[string]any{"reason": identity.ErrKeyAttribution.Reason})
@@ -208,6 +215,10 @@ func authenticateKey(c *gin.Context, secret string, keys *service.APIKeyService,
 				return
 			}
 			if err != nil {
+				if isClientCanceled(err) {
+					c.AbortWithStatus(499)
+					return
+				}
 				abort(503, "SCOPE_UNAVAILABLE", "Access policy unavailable")
 				return
 			}
@@ -243,6 +254,10 @@ func authenticateKey(c *gin.Context, secret string, keys *service.APIKeyService,
 	}
 	ctx, err = keys.AttachModelAccessPolicy(ctx, key.ID)
 	if err != nil {
+		if isClientCanceled(err) {
+			c.AbortWithStatus(499)
+			return
+		}
 		if errors.Is(err, service.ErrModelAccessNotFound) {
 			abort(401, "INVALID_API_KEY", "Invalid API key")
 			return

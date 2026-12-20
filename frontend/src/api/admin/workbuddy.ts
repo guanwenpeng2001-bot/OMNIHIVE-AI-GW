@@ -123,9 +123,29 @@ export async function pollOAuth(
   return data
 }
 
+export type WorkBuddyCheckinOutcome = 'claimed' | 'done' | 'inactive' | 'ineligible' | 'failed'
+
+export interface WorkBuddyCheckinState {
+  date: string
+  outcome: WorkBuddyCheckinOutcome
+  credit?: number
+  streak?: number
+  message?: string
+  checked_at: string
+  trigger?: string
+}
+
+export async function triggerCheckin(accountId: number): Promise<WorkBuddyCheckinState> {
+  const { data } = await apiClient.post<WorkBuddyCheckinState>(
+    `/admin/accounts/${accountId}/workbuddy-checkin`
+  )
+  return data
+}
+
 export const workbuddyAPI = {
   startOAuth,
-  pollOAuth
+  pollOAuth,
+  triggerCheckin
 }
 
 export default workbuddyAPI

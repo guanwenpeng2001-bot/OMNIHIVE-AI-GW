@@ -856,6 +856,24 @@ export default {
           extraCredits: '加量包',
           totalRemaining: '总剩余',
           plan: '套餐'
+        },
+        checkin: {
+          title: '每日签到',
+          hint: '服务端直接使用当前账号的 OAuth 凭据执行签到，无需在本地运行额外客户端。',
+          autoLabel: '开启服务端每日自动签到',
+          autoHint: '按北京时间每日 00:10–00:29 错峰自动签到，重启后自动补签；默认关闭。',
+          checkInNow: '立即签到',
+          running: '签到中...',
+          creditUnit: '积分',
+          streakDays: '连续 {count} 天',
+          requestFailed: 'WorkBuddy 签到请求失败，请稍后重试。',
+          outcomes: {
+            claimed: '今日签到成功',
+            done: '今日已签到',
+            inactive: '当前无签到活动',
+            ineligible: '账号暂不支持签到',
+            failed: '签到失败'
+          }
         }
       },
       accountSchedulingThresholdOverride: '账号自动停调阈值覆盖',

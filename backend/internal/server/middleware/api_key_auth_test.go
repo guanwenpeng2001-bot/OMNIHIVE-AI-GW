@@ -651,6 +651,13 @@ func TestAPIKeyAuthMarksOnlyExpectedIngressRejections(t *testing.T) {
 			wantCode:   "API_KEY_AUTH_OVERLOADED",
 			wantReason: IngressRejectAPIKeyAuthOverloaded,
 		},
+		{
+			name:       "client disconnect during auth lookup returns 499 instead of 503",
+			path:       "/t",
+			key:        "valid-shape",
+			repoErr:    context.Canceled,
+			wantStatus: 499,
+		},
 	}
 
 	for _, tt := range tests {

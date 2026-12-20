@@ -771,6 +771,7 @@ var runtimeServiceProviders = wire.NewSet(
 	service.ProvideAccountTestService,
 	provideUpstreamBillingProbeService,
 	provideOllamaCloudUsageService,
+	provideWorkBuddyCheckinService,
 	service.ProvideSettingService,
 	provideBackupService,
 	service.ProvideOpsSystemLogSink,

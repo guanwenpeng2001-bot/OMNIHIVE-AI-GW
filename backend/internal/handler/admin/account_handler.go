@@ -218,6 +218,7 @@ type AccountHandler struct {
 	upstreamBillingProbe    *service.UpstreamBillingProbeService
 	ollamaCloudUsage        *service.OllamaCloudUsageService
 	workBuddyOAuthService   *service.WorkBuddyOAuthService
+	workBuddyCheckin        *service.WorkBuddyCheckinService
 	cfg                     *config.Config
 }
 
