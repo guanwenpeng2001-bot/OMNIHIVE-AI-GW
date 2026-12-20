@@ -7,16 +7,11 @@ import {
 } from '@/api/catalog'
 import type { CatalogModelSummary } from '@/features/catalog/contract'
 import type { ModalityFilterKey } from '@/features/catalog/statusPresentation'
+import { normalizeVendorSlug, resolveCatalogModelVendor } from '@/features/catalog/vendors'
 import { toCatalogModelVM, type CatalogModelVM } from '@/features/catalog/viewModel'
 
-export type BrowserAvailabilityFilter = 'all' | 'live' | 'unavailable' | 'catalog_only'
-export type BrowserBillingFilter = 'all' | 'priced' | 'free' | 'varies' | 'unpriced'
-export type BrowserOriginFilter =
-  | 'all'
-  | 'channel_published'
-  | 'reviewed_registry'
-  | 'pi_supplement'
-  | 'account_discovery'
+export type BrowserAvailabilityFilter = 'all' | 'live' | 'catalog_only'
+export type BrowserBillingFilter = 'all' | 'free'
 export type CatalogSortKey = 'name' | 'price_input' | 'context' | 'ttft' | 'availability'
 export type CatalogViewMode = 'table' | 'cards'
 
@@ -31,6 +26,17 @@ export interface UseCatalogBrowserOptions {
 const FAVORITES_STORAGE_KEY = 'omnihive:public:favorite-models'
 const COMPARE_STORAGE_KEY = 'omnihive:public:compare-models'
 const MAX_SNAPSHOT_RESET_ATTEMPTS = 3
+
+const VALID_MODALITY_PILLS = new Set<ModalityFilterKey>([
+  'all',
+  'text',
+  'image',
+  'video',
+  'audio',
+  'embedding',
+  'realtime',
+  'pdf'
+])
 
 function parseQueryString(val: unknown): string {
   if (Array.isArray(val)) return String(val[0] ?? '').trim()
@@ -50,39 +56,20 @@ function parseQueryArray(val: unknown): string[] {
   return []
 }
 
-function modelSupportsInputModality(entry: CatalogModelSummary, wanted: string): boolean {
-  const normalized = wanted.trim().toLowerCase()
-  const mods = (entry.modalities ?? []).map((item) => item.trim().toLowerCase())
-  if (normalized === 'embedding') {
-    return (
-      mods.includes('embedding') ||
-      mods.includes('embeddings') ||
-      (entry.actions ?? []).some((act) => act.toLowerCase().includes('embedding'))
-    )
-  }
-  if (normalized === 'audio') {
-    return mods.includes('audio') || mods.includes('speech')
-  }
-  return mods.includes(normalized)
+function parseModalityPill(val: string): ModalityFilterKey {
+  const normalized = val.trim().toLowerCase()
+  if (normalized === 'embeddings') return 'embedding'
+  if (normalized === 'speech') return 'audio'
+  return VALID_MODALITY_PILLS.has(normalized as ModalityFilterKey)
+    ? (normalized as ModalityFilterKey)
+    : 'all'
 }
 
 function matchesBillingFilter(vm: CatalogModelVM, filter: BrowserBillingFilter): boolean {
-  switch (filter) {
-    case 'all':
-      return true
-    case 'priced':
-      return (
-        vm.billing.state === 'priced' ||
-        vm.billing.state === 'conditional' ||
-        vm.billing.state === 'partial'
-      )
-    case 'free':
-      return vm.billing.state === 'free'
-    case 'varies':
-      return vm.billing.isGroupVarying
-    case 'unpriced':
-      return vm.billing.state === 'unpriced'
+  if (filter === 'free') {
+    return vm.billing.state === 'free'
   }
+  return true
 }
 
 function matchesAvailabilityFilter(
@@ -96,17 +83,7 @@ function matchesAvailabilityFilter(
       return vm.availability.state === 'live'
     case 'catalog_only':
       return vm.availability.state === 'catalog_only'
-    case 'unavailable':
-      return (
-        vm.availability.state === 'unavailable' ||
-        vm.availability.state === 'listed_unrouted'
-      )
   }
-}
-
-function matchesOriginFilter(vm: CatalogModelVM, filter: BrowserOriginFilter): boolean {
-  if (filter === 'all') return true
-  return vm.origin.kinds.includes(filter)
 }
 
 export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
@@ -117,43 +94,23 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
   const pageLimit = options.pageLimit ?? 100
   const syncQuery = options.syncQuery ?? true
 
-  const initialAvailabilityRaw = parseQueryString(route.query.availability_state || route.query.availability)
+  const initialAvailabilityRaw = parseQueryString(
+    route.query.availability_state || route.query.availability
+  )
   const initialAvailability: BrowserAvailabilityFilter =
     initialAvailabilityRaw === 'all' ||
     initialAvailabilityRaw === 'live' ||
-    initialAvailabilityRaw === 'unavailable' ||
     initialAvailabilityRaw === 'catalog_only'
       ? initialAvailabilityRaw
       : defaultAvailability
 
   const initialBillingRaw = parseQueryString(route.query.billing)
-  const initialBilling: BrowserBillingFilter =
-    initialBillingRaw === 'priced' ||
-    initialBillingRaw === 'free' ||
-    initialBillingRaw === 'varies' ||
-    initialBillingRaw === 'unpriced'
-      ? initialBillingRaw
-      : 'all'
+  const initialBilling: BrowserBillingFilter = initialBillingRaw === 'free' ? 'free' : 'all'
 
-  const initialOriginRaw = parseQueryString(route.query.origin)
-  const initialOrigin: BrowserOriginFilter =
-    initialOriginRaw === 'channel_published' ||
-    initialOriginRaw === 'reviewed_registry' ||
-    initialOriginRaw === 'pi_supplement' ||
-    initialOriginRaw === 'account_discovery'
-      ? initialOriginRaw
-      : 'all'
-
-  const initialModalityRaw = parseQueryString(route.query.channel || route.query.modality_pill)
+  const initialChannelRaw = parseQueryString(route.query.channel || route.query.modality_pill)
+  const initialModalityRaw = parseQueryString(route.query.modality)
   const initialModalityPill: ModalityFilterKey =
-    initialModalityRaw === 'text' ||
-    initialModalityRaw === 'image' ||
-    initialModalityRaw === 'video' ||
-    initialModalityRaw === 'audio' ||
-    initialModalityRaw === 'embedding' ||
-    initialModalityRaw === 'realtime'
-      ? initialModalityRaw
-      : 'all'
+    parseModalityPill(initialModalityRaw || initialChannelRaw)
 
   const initialSortRaw = parseQueryString(route.query.sort)
   const initialSort: CatalogSortKey =
@@ -182,16 +139,26 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
   const sort = ref<CatalogSortKey>(initialSort)
   const availabilityState = ref<BrowserAvailabilityFilter>(initialAvailability)
   const billingFilter = ref<BrowserBillingFilter>(initialBilling)
-  const originFilter = ref<BrowserOriginFilter>(initialOrigin)
   const activeModalityPill = ref<ModalityFilterKey>(initialModalityPill)
   const selectedActions = ref<string[]>(parseQueryArray(route.query.action))
-  const selectedModalities = ref<string[]>(parseQueryArray(route.query.modality))
   const selectedProtocols = ref<string[]>(parseQueryArray(route.query.protocol))
   const selectedRegions = ref<string[]>(parseQueryArray(route.query.region))
-  const selectedRetentions = ref<string[]>(parseQueryArray(route.query.retention))
-  const providers = ref<string[]>(parseQueryArray(route.query.provider))
-  const providerOptions = ref<string[]>([])
+  const selectedRetentions = ref<string[]>(
+    parseQueryArray(route.query.retention).filter((item) => item === 'zero')
+  )
+  const initialVendors = [
+    ...new Set(parseQueryArray(route.query.vendor).map(normalizeVendorSlug).filter(Boolean))
+  ]
+  const vendors = ref<string[]>(initialVendors)
+  const vendorOptions = ref<string[]>([...initialVendors].sort())
   const discoveredRegions = ref<string[]>([])
+
+  // Deprecated compatibility refs for un-migrated public views (never read/write URL or API).
+  const originFilter = ref<string>('all')
+  const providers = ref<string[]>([])
+  const selectedModalities = computed<string[]>(() =>
+    activeModalityPill.value === 'all' ? [] : [activeModalityPill.value]
+  )
 
   const favoriteIds = ref<string[]>([])
   const onlyFavorites = ref(false)
@@ -254,13 +221,11 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
       nextQuery.availability_state = availabilityState.value
     }
     if (billingFilter.value !== 'all') nextQuery.billing = billingFilter.value
-    if (originFilter.value !== 'all') nextQuery.origin = originFilter.value
-    if (activeModalityPill.value !== 'all') nextQuery.channel = activeModalityPill.value
-    if (selectedModalities.value.length) nextQuery.modality = selectedModalities.value
+    if (activeModalityPill.value !== 'all') nextQuery.modality = activeModalityPill.value
     if (selectedProtocols.value.length) nextQuery.protocol = selectedProtocols.value
     if (selectedRegions.value.length) nextQuery.region = selectedRegions.value
     if (selectedRetentions.value.length) nextQuery.retention = selectedRetentions.value
-    if (providers.value.length) nextQuery.provider = providers.value
+    if (vendors.value.length) nextQuery.vendor = vendors.value
     if (sort.value !== defaultSort) nextQuery.sort = sort.value
     if (viewMode.value !== 'table') nextQuery.view = viewMode.value
     void Promise.resolve(router.replace({ query: nextQuery })).catch(() => {})
@@ -268,6 +233,10 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
 
   const favoriteSet = computed(() => new Set(favoriteIds.value))
   const compareSet = computed(() => new Set(compareIds.value))
+
+  const includeComingSoon = computed(() => availabilityState.value !== 'live')
+  const freeOnly = computed(() => billingFilter.value === 'free')
+  const zeroRetentionOnly = computed(() => selectedRetentions.value.includes('zero'))
 
   function toggleFavorite(id: string): void {
     if (favoriteSet.value.has(id)) {
@@ -318,48 +287,31 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
       const filteredByAvail = list.filter((vm) =>
         matchesAvailabilityFilter(vm, availabilityState.value)
       )
-      // When talking to a legacy fixture/mock that already filtered server-side
-      // without returning availability fields on items, keep items only if none had availability.
       const anyHasExplicitAvailability = list.some((vm) => vm.availability.state !== 'unknown')
-      if (anyHasExplicitAvailability || availabilityState.value === 'unavailable') {
+      if (anyHasExplicitAvailability) {
         list = filteredByAvail
       }
     }
     if (billingFilter.value !== 'all') {
       list = list.filter((vm) => matchesBillingFilter(vm, billingFilter.value))
     }
-    if (originFilter.value !== 'all') {
-      list = list.filter((vm) => matchesOriginFilter(vm, originFilter.value))
-    }
     if (onlyFavorites.value) {
       list = list.filter((vm) => favoriteSet.value.has(vm.id))
-    }
-    if (activeModalityPill.value !== 'all' && selectedModalities.value.length > 0) {
-      list = list.filter((vm) =>
-        selectedModalities.value.some((mod) => modelSupportsInputModality(vm.raw, mod))
-      )
     }
     return list
   })
 
   const hasClientSideFilter = computed(
-    () =>
-      onlyFavorites.value ||
-      billingFilter.value !== 'all' ||
-      originFilter.value !== 'all' ||
-      availabilityState.value === 'unavailable' ||
-      (activeModalityPill.value !== 'all' && selectedModalities.value.length > 0)
+    () => onlyFavorites.value || billingFilter.value !== 'all'
   )
 
   const activeFilters = computed(
     () =>
       availabilityState.value !== defaultAvailability ||
       billingFilter.value !== 'all' ||
-      originFilter.value !== 'all' ||
       activeModalityPill.value !== 'all' ||
-      providers.value.length > 0 ||
+      vendors.value.length > 0 ||
       selectedActions.value.length > 0 ||
-      selectedModalities.value.length > 0 ||
       selectedProtocols.value.length > 0 ||
       selectedRegions.value.length > 0 ||
       selectedRetentions.value.length > 0 ||
@@ -367,7 +319,10 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
       query.value.trim().length > 0
   )
 
-  async function load(reset = true): Promise<void> {
+  async function load(
+    reset = true,
+    loadOptions: { preserveSnapshotAttempts?: boolean } = {}
+  ): Promise<void> {
     if (!reset && (loading.value || loadingMore.value || !nextCursor.value)) return
     const currentRequest = ++requestSeq
     if (reset) {
@@ -388,15 +343,11 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
     }
     try {
       const backendModalities =
-        activeModalityPill.value !== 'all'
-          ? [activeModalityPill.value]
-          : selectedModalities.value.length
-            ? [...selectedModalities.value]
-            : undefined
+        activeModalityPill.value !== 'all' ? [activeModalityPill.value] : undefined
       const page = await listPublicModels(
         {
           q: appliedQuery || undefined,
-          provider: providers.value.length ? providers.value : undefined,
+          vendor: vendors.value.length ? vendors.value : undefined,
           action: selectedActions.value.length ? selectedActions.value : undefined,
           modality: backendModalities,
           protocol: selectedProtocols.value.length ? selectedProtocols.value : undefined,
@@ -406,13 +357,7 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
             availabilityState.value === 'live' || availabilityState.value === 'catalog_only'
               ? availabilityState.value
               : undefined,
-          availability: availabilityState.value === 'unavailable' ? 'unavailable' : undefined,
-          billing:
-            billingFilter.value === 'all'
-              ? undefined
-              : billingFilter.value === 'varies'
-                ? 'conflict'
-                : billingFilter.value,
+          billing: billingFilter.value === 'free' ? 'free' : undefined,
           sort: sort.value,
           cursor: reset ? undefined : nextCursor.value ?? undefined,
           limit: pageLimit
@@ -422,28 +367,36 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
       if (currentRequest !== requestSeq) return
 
       const incoming = page.items ?? []
-      if (
-        !appliedQuery &&
-        activeModalityPill.value === 'all' &&
-        !providers.value.length &&
-        !selectedActions.value.length &&
-        !selectedModalities.value.length &&
-        !selectedProtocols.value.length &&
-        !selectedRegions.value.length &&
-        !selectedRetentions.value.length
-      ) {
-        const seen = new Set(providerOptions.value)
+      if (page.vendors) {
+        vendorOptions.value = [
+          ...new Set([...page.vendors.map(normalizeVendorSlug).filter(Boolean), ...vendors.value])
+        ].sort()
+      }
+      if (selectedRegions.value.length === 0) {
         const seenRegions = new Set(discoveredRegions.value)
         for (const model of incoming) {
-          const provider = model.provider?.trim()
-          if (provider && provider !== 'unknown') seen.add(provider)
           for (const reg of model.regions ?? []) {
             const cleaned = reg?.trim().toLowerCase()
             if (cleaned && cleaned !== 'unknown') seenRegions.add(cleaned)
           }
         }
-        providerOptions.value = [...seen].sort()
         discoveredRegions.value = [...seenRegions].sort()
+      }
+      if (
+        !appliedQuery &&
+        activeModalityPill.value === 'all' &&
+        !vendors.value.length &&
+        !selectedActions.value.length &&
+        !selectedProtocols.value.length &&
+        !selectedRegions.value.length &&
+        !selectedRetentions.value.length
+      ) {
+        const seenVendors = new Set(vendorOptions.value)
+        for (const model of incoming) {
+          const vendor = resolveCatalogModelVendor(model)
+          if (vendor) seenVendors.add(vendor)
+        }
+        vendorOptions.value = [...seenVendors].sort()
       }
 
       if (incoming.length) {
@@ -456,19 +409,24 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
       models.value = reset ? incoming : [...models.value, ...incoming]
       nextCursor.value = page.next_cursor ?? null
       asOf.value = page.as_of ?? null
-      if (reset) {
+      if (reset && !loadOptions.preserveSnapshotAttempts) {
         snapshotResetAttempts.value = 0
       }
     } catch (err) {
       if (currentRequest === requestSeq && !isCatalogAbortError(err)) {
         if (reset) {
           error.value = err
+        } else if (isSnapshotExpiredError(err)) {
+          nextCursor.value = null
+          if (snapshotResetAttempts.value < 1) {
+            snapshotResetAttempts.value += 1
+            void load(true, { preserveSnapshotAttempts: true })
+            return
+          }
+          paginationError.value = err
+          paginationSnapshotExpired.value = true
         } else {
           paginationError.value = err
-          if (isSnapshotExpiredError(err)) {
-            paginationSnapshotExpired.value = true
-            nextCursor.value = null
-          }
         }
       }
     } finally {
@@ -483,29 +441,39 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
     if (paginationSnapshotExpired.value) {
       if (snapshotResetAttempts.value >= MAX_SNAPSHOT_RESET_ATTEMPTS) return
       snapshotResetAttempts.value += 1
-      void load(true)
+      void load(true, { preserveSnapshotAttempts: true })
       return
     }
     void load(false)
   }
 
   function toggleFilterByKey(
-    kind: 'action' | 'modality' | 'protocol' | 'provider' | 'region' | 'retention',
+    kind: 'action' | 'modality' | 'protocol' | 'provider' | 'vendor' | 'region' | 'retention',
     item: string
   ): void {
+    if (kind === 'provider') return
     snapshotResetAttempts.value = 0
+    if (kind === 'modality') {
+      const pill = parseModalityPill(item)
+      activeModalityPill.value = activeModalityPill.value === pill ? 'all' : pill
+      syncUrlQuery()
+      void load(true)
+      return
+    }
     const map = {
       action: selectedActions,
-      modality: selectedModalities,
       protocol: selectedProtocols,
-      provider: providers,
+      vendor: vendors,
       region: selectedRegions,
       retention: selectedRetentions
     }
     const target = map[kind]
-    target.value = target.value.includes(item)
-      ? target.value.filter((entry) => entry !== item)
-      : [...target.value, item]
+    const value = kind === 'vendor' ? normalizeVendorSlug(item) : item
+    if (!value) return
+    if (kind === 'retention' && value !== 'zero') return
+    target.value = target.value.includes(value)
+      ? target.value.filter((entry) => entry !== value)
+      : [...target.value, value]
     syncUrlQuery()
     void load(true)
   }
@@ -517,18 +485,31 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
     void load(true)
   }
 
+  function setIncludeComingSoon(enabled: boolean): void {
+    selectAvailabilityState(enabled ? 'all' : 'live')
+  }
+
   function selectBillingFilter(next: BrowserBillingFilter): void {
     snapshotResetAttempts.value = 0
-    billingFilter.value = next
+    billingFilter.value = next === 'free' ? 'free' : 'all'
     syncUrlQuery()
     void load(true)
   }
 
-  function selectOriginFilter(next: BrowserOriginFilter): void {
+  function setFreeOnly(enabled: boolean): void {
+    selectBillingFilter(enabled ? 'free' : 'all')
+  }
+
+  function setZeroRetentionOnly(enabled: boolean): void {
     snapshotResetAttempts.value = 0
-    originFilter.value = next
+    selectedRetentions.value = enabled ? ['zero'] : []
     syncUrlQuery()
     void load(true)
+  }
+
+  /** @deprecated Origin filtering is removed from customer UI. */
+  function selectOriginFilter(_next?: string): void {
+    // No-op retained temporarily for un-migrated public views.
   }
 
   function selectModalityPill(next: ModalityFilterKey): void {
@@ -550,6 +531,7 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
   }
 
   function submitSearch(): void {
+    snapshotResetAttempts.value = 0
     syncUrlQuery()
     void load(true)
   }
@@ -559,11 +541,9 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
     query.value = ''
     availabilityState.value = defaultAvailability
     billingFilter.value = 'all'
-    originFilter.value = 'all'
     activeModalityPill.value = 'all'
-    providers.value = []
+    vendors.value = []
     selectedActions.value = []
-    selectedModalities.value = []
     selectedProtocols.value = []
     selectedRegions.value = []
     selectedRetentions.value = []
@@ -578,11 +558,9 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
     query.value = ''
     availabilityState.value = 'all'
     billingFilter.value = 'all'
-    originFilter.value = 'all'
     activeModalityPill.value = 'all'
-    providers.value = []
+    vendors.value = []
     selectedActions.value = []
-    selectedModalities.value = []
     selectedProtocols.value = []
     selectedRegions.value = []
     selectedRetentions.value = []
@@ -618,13 +596,17 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
     originFilter,
     activeModalityPill,
     viewMode,
+    includeComingSoon,
+    freeOnly,
+    zeroRetentionOnly,
     selectedActions,
     selectedModalities,
     selectedProtocols,
     selectedRegions,
     selectedRetentions,
     providers,
-    providerOptions,
+    vendors,
+    vendorOptions,
     discoveredRegions,
     favoriteIds,
     favoriteSet,
@@ -638,7 +620,10 @@ export function useCatalogBrowser(options: UseCatalogBrowserOptions) {
     retryPagination,
     toggleFilterByKey,
     selectAvailabilityState,
+    setIncludeComingSoon,
     selectBillingFilter,
+    setFreeOnly,
+    setZeroRetentionOnly,
     selectOriginFilter,
     selectModalityPill,
     setSort,

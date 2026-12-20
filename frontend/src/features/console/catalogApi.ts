@@ -77,7 +77,7 @@ export function normalizeCatalogModel(raw: CatalogModelSummary): CatalogModelIte
     catalogVersion: raw.catalog_version ?? null,
     billingState: vm.billing.state,
     billingReason: vm.billing.reason,
-    sourceKinds: vm.origin.kinds
+    sourceKinds: Array.isArray(raw.source?.kinds) ? raw.source.kinds : []
   }
 }
 

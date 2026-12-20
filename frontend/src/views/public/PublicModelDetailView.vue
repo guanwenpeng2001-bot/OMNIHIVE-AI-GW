@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { extractApiErrorMessage } from '@/utils/apiError'
 import { sanitizeUrl } from '@/utils/url'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { applyRouteSeo } from '@/features/public/seo'
@@ -12,35 +11,25 @@ import CopyButton from '@/components/ui/CopyButton.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ErrorState from '@/components/ui/ErrorState.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
-import Tooltip from '@/components/ui/Tooltip.vue'
-import ModelOriginBadge from '@/components/catalog/ModelOriginBadge.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import ModelPriceCell from '@/components/catalog/ModelPriceCell.vue'
 import ModelStatusBadge from '@/components/catalog/ModelStatusBadge.vue'
+import VendorIcon from '@/components/common/VendorIcon.vue'
 import type { UiTone } from '@/components/ui/types'
 import { useAppStore } from '@/stores'
 import { getCatalogCopy } from '@/features/catalog/copy'
+import { toCatalogModelVM } from '@/features/catalog/viewModel'
 import {
-  resolveDetailProvenanceMap,
-  toCatalogModelVM
-} from '@/features/catalog/viewModel'
-import {
-  evidenceStateLabel,
   extractDisplayModalities,
-  formatCatalogOriginLabel,
   formatContextTokens,
-  formatMetricsSource,
   formatMetricsWindow,
-  formatPriceSourceLabel,
-  formatPublicTimestamp,
+  formatProtocolLabel,
   formatRateBandKind,
   formatRateBandPrice,
-  formatShortVersion,
   maturityLabel,
   maturityTone,
-  metricsStateReason,
   modalityLabel,
-  modalityTone,
-  publicValue
+  modalityTone
 } from '@/features/public/format'
 import { getPublicModel, type PublicModelDetail } from '@/features/public/api'
 
@@ -50,8 +39,16 @@ interface FactRow {
   value?: string
   badge?: string
   badgeTone?: UiTone
-  sourceNote?: string
-  undeclared?: boolean
+  tooltip?: string
+}
+
+interface SupportedApiEndpoint {
+  key: string
+  name: string
+  path: string
+  protocolLabel?: string
+  streaming: boolean
+  tools: boolean
 }
 
 const { locale } = useI18n()
@@ -74,14 +71,12 @@ const modelVm = computed(() =>
       })
     : null
 )
-const provenanceMap = computed(() => resolveDetailProvenanceMap(detail.value, isZh.value))
 let request = 0
 let activeAbortController: AbortController | null = null
 const loading = ref(true)
 const error = ref<unknown>(null)
 const snippetTab = ref<'curl' | 'ts' | 'python'>('curl')
 const quickstartExpanded = ref(true)
-const showUndeclaredDetails = ref(false)
 
 const siteName = computed(() => {
   const configured = appStore?.brandConfig?.siteName || appStore?.siteName
@@ -127,6 +122,70 @@ const gatewayOrigin = computed(() => {
 })
 
 const invocationModelName = computed(() => model.value?.model || model.value?.id || modelId.value)
+
+const detailModalities = computed(() => {
+  const consensusMods = commonFact.value?.modalities?.length ? commonFact.value.modalities : null
+  const factMods = primaryFact.value?.modalities?.length ? primaryFact.value.modalities : null
+  return extractDisplayModalities({
+    modalities: consensusMods ?? factMods ?? model.value?.modalities ?? [],
+    actions: model.value?.actions ?? []
+  })
+})
+
+const visibleDetailModalities = computed(() =>
+  detailModalities.value
+    .map((mod) => ({ key: mod, label: modalityLabel(mod, isZh.value) }))
+    .filter((entry) => Boolean(entry.label))
+)
+
+const visibleMaturity = computed(() => {
+  const resolved =
+    (model.value?.maturity && String(model.value.maturity) !== 'unknown' ? model.value.maturity : null) ||
+    (primaryFact.value?.maturity && String(primaryFact.value.maturity) !== 'unknown'
+      ? primaryFact.value.maturity
+      : null) ||
+    detail.value?.compatibility?.find((c) => c.maturity && String(c.maturity) !== 'unknown')?.maturity ||
+    null
+  if (!resolved) return null
+  const normalized = String(resolved).trim().toLowerCase()
+  if (
+    normalized === 'experimental' ||
+    normalized === 'candidate' ||
+    normalized === 'deprecated' ||
+    normalized === 'closed'
+  ) {
+    return normalized
+  }
+  return null
+})
+
+const visibleAliases = computed(() =>
+  (detail.value?.aliases ?? [])
+    .map((entry) => String(entry ?? '').trim())
+    .filter(Boolean)
+)
+
+const displayBillingReason = computed(() => {
+  const billing = modelVm.value?.billing
+  if (!billing?.reasonLabel) return null
+  const rawReason = String(billing.reason ?? '').trim().toLowerCase()
+  if (
+    rawReason === 'offers_disagree' ||
+    rawReason === 'conflicting_prices' ||
+    billing.isError
+  ) {
+    return null
+  }
+  if (
+    billing.state === 'unpriced' &&
+    (rawReason === 'no_sale_tariff' ||
+      rawReason === 'missing_price' ||
+      rawReason === 'billing_provider_undetermined')
+  ) {
+    return null
+  }
+  return billing.reasonLabel
+})
 
 type SnippetKind = 'chat' | 'embedding' | 'image' | 'audio_stt' | 'audio_tts' | 'video'
 
@@ -383,14 +442,19 @@ print(resp.choices[0].message.content)`
   }'`
 })
 
-function boolFactRow(key: string, label: string, val?: boolean | null, source?: string): FactRow {
+function boolFactRow(
+  key: string,
+  label: string,
+  val?: boolean | null,
+  tooltip?: string
+): FactRow | null {
   if (val === true) {
     return {
       key,
       label,
       badge: isZh.value ? '支持' : 'Supported',
       badgeTone: 'success',
-      sourceNote: source
+      tooltip
     }
   }
   if (val === false) {
@@ -399,16 +463,24 @@ function boolFactRow(key: string, label: string, val?: boolean | null, source?: 
       label,
       badge: isZh.value ? '不支持' : 'Unsupported',
       badgeTone: 'neutral',
-      sourceNote: source
+      tooltip
     }
   }
-  return {
-    key,
-    label,
-    badge: isZh.value ? '未声明' : 'Undeclared',
-    badgeTone: 'unknown',
-    undeclared: true,
-    sourceNote: isZh.value ? '模型目录与上游观测尚未声明此能力' : 'Not declared by the model catalog or upstream verification'
+  return null
+}
+
+function formatRegionLabel(raw: string): string {
+  switch (raw.trim().toLowerCase()) {
+    case 'us':
+      return copy.value.filters.regionUs
+    case 'eu':
+      return copy.value.filters.regionEu
+    case 'apac':
+      return copy.value.filters.regionApac
+    case 'global':
+      return copy.value.filters.regionGlobal
+    default:
+      return ''
   }
 }
 
@@ -423,90 +495,33 @@ const NO_TRAIN_EXACT = new Set([
   'not_trained',
   'never_trained',
   'zero_training',
-  'opt_out',
-  'opted_out',
-  'excluded',
-  'zero_data_retention',
-  'zdr'
+  'prohibited'
 ])
-const NEGATED_OPT_OUT_PATTERN =
-  /(?:^|[\s,;_-])(?:can[\s_-]*not|cannot|unable[\s_-]+to|no)[\s_-]+opt[\s_-]+out(?:$|[\s,;_-])/
-const NO_TRAIN_PATTERNS = [
-  /(?:^|[\s,;_-])(never|none|false)(?:$|[\s,;_-])/,
-  /(?:^|[\s,;_-])no(?:[\s_-]+(?:training|train|data[\s_-]+training))?(?:$|[\s,;_-])/,
-  /(?:^|[\s,;_-])not[\s_-]+(?:used[\s_-]+for[\s_-]+)?train(?:ed|ing)?(?:$|[\s,;_-])/,
-  /(?:^|[\s,;_-])(?:opted|opt)[\s_-]+out(?:$|[\s,;_-])/
-]
 
 function isNoTrainingDeclaration(raw: string): boolean {
-  const normalized = raw.trim().toLowerCase()
+  const normalized = raw.trim().toLowerCase().replace(/[\s-]+/g, '_')
   if (!normalized) return false
-  if (NEGATED_OPT_OUT_PATTERN.test(normalized)) return false
-  if (NO_TRAIN_EXACT.has(normalized)) return true
-  return NO_TRAIN_PATTERNS.some((pattern) => pattern.test(normalized))
+  return NO_TRAIN_EXACT.has(normalized)
 }
 
-const trainingGovernance = computed<FactRow>(() => {
+const privacyFactRow = computed<FactRow | null>(() => {
   const endpoints = detail.value?.endpoints ?? []
-  const declared = endpoints.find((ep) => ep.training && ep.training !== 'unknown')
-  if (declared) {
-    const noTrain = isNoTrainingDeclaration(declared.training)
-    const privacySourceLabel = declared.privacy_evidence?.source
-      ? formatCatalogOriginLabel(declared.privacy_evidence.source, isZh.value)
-      : null
-    return {
-      key: 'training',
-      label: isZh.value ? '请求数据用于训练' : 'Training on data',
-      badge: noTrain
-        ? (isZh.value ? `不用于训练 (${declared.training})` : `Not trained (${declared.training})`)
-        : declared.training,
-      badgeTone: noTrain ? 'success' : 'warning',
-      sourceNote: privacySourceLabel
-        ? (isZh.value ? `证据来源：${privacySourceLabel}` : `Source: ${privacySourceLabel}`)
-        : (isZh.value ? `来自上游端点 (${declared.provider})` : `Declared on endpoint (${declared.provider})`)
-    }
+  if (endpoints.length === 0) return null
+  if (
+    !endpoints.every(
+      (ep) =>
+        ep.privacy_evidence?.state === 'fresh' &&
+        Boolean(ep.training) &&
+        isNoTrainingDeclaration(ep.training)
+    )
+  ) {
+    return null
   }
   return {
-    key: 'training',
-    label: isZh.value ? '请求数据用于训练' : 'Training on data',
-    badge: isZh.value ? '未声明' : 'Undeclared',
-    badgeTone: 'unknown',
-    undeclared: true,
-    sourceNote: isZh.value
-      ? '上游供应商尚未发布经核验的数据留存与训练隐私声明'
-      : 'No verified training/privacy declaration published for active endpoints'
-  }
-})
-
-const stabilityGovernance = computed<FactRow>(() => {
-  const rawMaturity =
-    (model.value?.maturity && String(model.value.maturity) !== 'unknown' ? model.value.maturity : null) ||
-    (primaryFact.value?.maturity && String(primaryFact.value.maturity) !== 'unknown' ? primaryFact.value.maturity : null) ||
-    detail.value?.compatibility?.find((c) => c.maturity && String(c.maturity) !== 'unknown')?.maturity ||
-    null
-
-  if (rawMaturity) {
-    const rawSrc = primaryFact.value?.source || detail.value?.compatibility?.[0]?.adapter_version
-    const src = rawSrc ? formatCatalogOriginLabel(rawSrc, isZh.value) : null
-    return {
-      key: 'stability',
-      label: isZh.value ? '稳定性与生命周期' : 'Stability & Maturity',
-      badge: maturityLabel(rawMaturity, isZh.value),
-      badgeTone: maturityTone(rawMaturity),
-      sourceNote: src
-        ? (isZh.value ? `核验来源：${src}` : `Verified via ${src}`)
-        : undefined
-    }
-  }
-
-  const metricsState = detail.value?.metrics?.state
-  return {
-    key: 'stability',
-    label: isZh.value ? '稳定性与生命周期' : 'Stability & Maturity',
-    badge: isZh.value ? '未声明 / 未观测' : 'Undeclared / Unobserved',
-    badgeTone: 'unknown',
-    undeclared: true,
-    sourceNote: metricsStateReason(metricsState, isZh.value)
+    key: 'privacy',
+    label: isZh.value ? '数据隐私' : 'Data privacy',
+    badge: isZh.value ? '不用于模型训练' : 'Not used for training',
+    badgeTone: 'success'
   }
 })
 
@@ -515,97 +530,263 @@ const facts = computed<FactRow[]>(() => {
   const consensus = commonFact.value
   const ctxTokens = consensus?.context_tokens ?? fact?.context_tokens ?? model.value?.context_tokens
   const maxOutputTokens = consensus?.max_output_tokens ?? fact?.max_output_tokens
-  const modalities = consensus?.modalities?.length
+  const rawModalities: string[] = consensus?.modalities?.length
     ? consensus.modalities
     : fact?.modalities?.length
       ? fact.modalities
       : (model.value?.modalities ?? [])
-  const contextKind = consensus?.context_kind || fact?.context_kind
-  const toolsSupport = consensus?.tools ?? fact?.tools
-  const reasoningSupport = consensus?.reasoning ?? fact?.reasoning
-  const visionSupport = consensus?.vision ?? fact?.vision
-  const cachingSupport = consensus?.prompt_caching ?? fact?.prompt_caching
-  const formattedFactSource = fact?.source
-    ? formatCatalogOriginLabel(fact.source, isZh.value)
-    : null
-  const factObserved = fact?.observed_at ? formatPublicTimestamp(fact.observed_at) : null
-  const sourceHint = formattedFactSource
-    ? isZh.value
-      ? `来源：${formattedFactSource} (${evidenceStateLabel(fact?.state, true)})${factObserved && factObserved !== '—' ? ` · 观测于 ${factObserved}` : ''}`
-      : `Source: ${formattedFactSource} (${evidenceStateLabel(fact?.state, false)})${factObserved && factObserved !== '—' ? ` · Observed ${factObserved}` : ''}`
-    : undefined
+  const formattedModalities = Array.from(
+    new Set(
+      rawModalities
+        .map((m: string) => modalityLabel(m, isZh.value))
+        .filter(Boolean)
+    )
+  )
+  const formattedRegions = Array.from(
+    new Set(
+      (modelVm.value?.regions ?? [])
+        .map((region) => formatRegionLabel(region))
+        .filter(Boolean)
+    )
+  )
 
-  function provHint(field: string, fallbackNote?: string): string | undefined {
-    const prov = provenanceMap.value[field]
-    if (prov) {
-      const datePart = prov.observedAt ? formatPublicTimestamp(prov.observedAt) : null
-      const stateSuffix =
-        prov.state === 'stale'
-          ? (isZh.value ? ' · 资料较旧' : ' · Stale')
-          : prov.state === 'conflict'
-            ? (isZh.value ? ' · 多源差异' : ' · Conflict')
-            : ''
-      const base = isZh.value
-        ? `来源：${prov.sourceLabel}${datePart && datePart !== '—' ? ` · 观测于 ${datePart}` : ''}${stateSuffix}`
-        : `Source: ${prov.sourceLabel}${datePart && datePart !== '—' ? ` · Observed ${datePart}` : ''}${stateSuffix}`
-      return fallbackNote ? `${base} · ${fallbackNote}` : base
-    }
-    return fallbackNote ?? sourceHint
-  }
+  const parsedCtx = ctxTokens ? Number(ctxTokens) : NaN
+  const ctxDisplay =
+    Number.isFinite(parsedCtx) && parsedCtx > 0
+      ? isZh.value
+        ? `${parsedCtx.toLocaleString()} Token (${formatContextTokens(parsedCtx)})`
+        : `${parsedCtx.toLocaleString()} tokens (${formatContextTokens(parsedCtx)})`
+      : '—'
 
-  return [
+  const rows: FactRow[] = [
     {
       key: 'context',
-      label: isZh.value ? '上下文窗口' : 'Context window',
-      value: ctxTokens ? `${Number(ctxTokens).toLocaleString()} tokens (${formatContextTokens(ctxTokens)})` : undefined,
-      badge: ctxTokens ? undefined : (isZh.value ? '未声明' : 'Undeclared'),
-      badgeTone: 'unknown',
-      undeclared: !ctxTokens,
-      sourceNote: provHint(
-        'context_tokens',
-        detail.value?.context_basis || (contextKind ? `basis: ${contextKind}` : undefined)
-      )
-    },
-    {
+      label: isZh.value ? '上下文长度' : 'Context window',
+      value: ctxDisplay,
+      tooltip: isZh.value
+        ? '单次请求支持的最大输入与输出总长度（按 Token 计算）。'
+        : 'Maximum total tokens (input + output) supported in a single request.'
+    }
+  ]
+
+  const parsedMaxOut = maxOutputTokens ? Number(maxOutputTokens) : NaN
+  if (Number.isFinite(parsedMaxOut) && parsedMaxOut > 0) {
+    rows.push({
       key: 'max_output',
-      label: isZh.value ? '最大输出长度' : 'Max output tokens',
-      value: maxOutputTokens ? `${Number(maxOutputTokens).toLocaleString()} tokens` : undefined,
-      badge: maxOutputTokens ? undefined : (isZh.value ? '未声明' : 'Undeclared'),
-      badgeTone: 'unknown',
-      undeclared: !maxOutputTokens,
-      sourceNote: provHint('max_output_tokens')
-    },
-    {
+      label: isZh.value ? '最大输出' : 'Max output',
+      value: isZh.value
+        ? `${parsedMaxOut.toLocaleString()} Token`
+        : `${parsedMaxOut.toLocaleString()} tokens`
+    })
+  }
+
+  if (formattedModalities.length > 0) {
+    rows.push({
       key: 'modalities',
       label: isZh.value ? '支持模态' : 'Modalities',
-      value: modalities.length ? modalities.join(', ') : undefined,
-      badge: modalities.length ? undefined : (isZh.value ? '未声明' : 'Undeclared'),
-      badgeTone: 'unknown',
-      undeclared: modalities.length === 0,
-      sourceNote: provHint('modalities')
-    },
-    boolFactRow('tools', isZh.value ? '工具 / 函数调用 (Tools)' : 'Tool / Function Calling', toolsSupport, provHint('tools')),
-    boolFactRow('reasoning', isZh.value ? '深度推理 (Reasoning)' : 'Reasoning / Thinking', reasoningSupport, provHint('reasoning')),
-    boolFactRow('vision', isZh.value ? '视觉输入 (Vision)' : 'Vision Input', visionSupport, provHint('vision')),
-    boolFactRow('caching', isZh.value ? '提示词缓存 (Prompt Caching)' : 'Prompt Caching', cachingSupport, provHint('prompt_caching')),
-    trainingGovernance.value,
-    stabilityGovernance.value
-  ]
+      value: formattedModalities.join(isZh.value ? '、' : ', ')
+    })
+  }
+
+  const toolsRow = boolFactRow(
+    'tools',
+    isZh.value ? '工具调用' : 'Tool calling',
+    consensus?.tools ?? fact?.tools
+  )
+  if (toolsRow) rows.push(toolsRow)
+
+  const reasoningRow = boolFactRow(
+    'reasoning',
+    isZh.value ? '深度推理' : 'Reasoning',
+    consensus?.reasoning ?? fact?.reasoning
+  )
+  if (reasoningRow) rows.push(reasoningRow)
+
+  const visionRow = boolFactRow(
+    'vision',
+    isZh.value ? '视觉理解' : 'Vision',
+    consensus?.vision ?? fact?.vision
+  )
+  if (visionRow) rows.push(visionRow)
+
+  const cachingRow = boolFactRow(
+    'caching',
+    isZh.value ? '提示词缓存' : 'Prompt caching',
+    consensus?.prompt_caching ?? fact?.prompt_caching,
+    isZh.value
+      ? '自动复用重复的提示词前缀，降低响应延迟和输入费用。'
+      : 'Reuses repeated prompt prefixes across requests to lower latency and input costs.'
+  )
+  if (cachingRow) rows.push(cachingRow)
+
+  if (formattedRegions.length > 0) {
+    rows.push({
+      key: 'regions',
+      label: isZh.value ? '部署区域' : 'Regions',
+      value: formattedRegions.join(isZh.value ? '、' : ', ')
+    })
+  }
+
+  if (privacyFactRow.value) {
+    rows.push(privacyFactRow.value)
+  }
+
+  return rows
 })
 
-const declaredFacts = computed(() => facts.value.filter((entry) => !entry.undeclared))
-const undeclaredFacts = computed(() => facts.value.filter((entry) => entry.undeclared))
-const shouldCompactUndeclared = computed(() => undeclaredFacts.value.length >= 2)
-const visibleFacts = computed(() => (shouldCompactUndeclared.value ? declaredFacts.value : facts.value))
+function resolveApiEndpoint(
+  protocol?: string | null,
+  action?: string | null
+): Omit<SupportedApiEndpoint, 'streaming' | 'tools'> | null {
+  const p = String(protocol ?? '').trim().toLowerCase()
+  const a = String(action ?? '').trim().toLowerCase()
 
-const detailModalities = computed(() => {
-  const consensusMods = commonFact.value?.modalities?.length ? commonFact.value.modalities : null
-  const factMods = primaryFact.value?.modalities?.length ? primaryFact.value.modalities : null
-  return extractDisplayModalities({
-    modalities: consensusMods ?? factMods ?? model.value?.modalities ?? [],
-    actions: model.value?.actions ?? []
-  })
+  if (p === 'openai_responses' || p.includes('responses')) {
+    return {
+      key: '/v1/responses',
+      name: 'Responses',
+      path: '/v1/responses',
+      protocolLabel: formatProtocolLabel('openai_responses')
+    }
+  }
+  if (p === 'anthropic_messages' || p.includes('anthropic')) {
+    return {
+      key: '/v1/messages',
+      name: 'Anthropic Messages',
+      path: '/v1/messages',
+      protocolLabel: formatProtocolLabel('anthropic_messages')
+    }
+  }
+  if (p === 'gemini_generate' || p.includes('gemini')) {
+    return {
+      key: '/v1beta/models/{model}:generateContent',
+      name: 'Gemini',
+      path: '/v1beta/models/{model}:generateContent',
+      protocolLabel: formatProtocolLabel('gemini_generate')
+    }
+  }
+  if (p === 'openai_images' || a.startsWith('image')) {
+    return {
+      key: '/v1/images/generations',
+      name: isZh.value ? '图像生成' : 'Images',
+      path: '/v1/images/generations',
+      protocolLabel: formatProtocolLabel('openai_images')
+    }
+  }
+  if (p === 'openai_embeddings' || a.includes('embedding')) {
+    return {
+      key: '/v1/embeddings',
+      name: isZh.value ? '向量嵌入' : 'Embeddings',
+      path: '/v1/embeddings',
+      protocolLabel: formatProtocolLabel('openai_embeddings')
+    }
+  }
+  if (a.includes('stt') || a.includes('transcri')) {
+    return {
+      key: '/v1/audio/transcriptions',
+      name: isZh.value ? '语音转文字' : 'Audio Transcriptions',
+      path: '/v1/audio/transcriptions'
+    }
+  }
+  if (a.startsWith('audio') || a.includes('speech') || a.includes('tts')) {
+    return {
+      key: '/v1/audio/speech',
+      name: isZh.value ? '文字转语音' : 'Text to Speech',
+      path: '/v1/audio/speech'
+    }
+  }
+  if (a.startsWith('video')) {
+    return {
+      key: '/v1/videos/generations',
+      name: isZh.value ? '视频生成' : 'Video Generations',
+      path: '/v1/videos/generations'
+    }
+  }
+  if (p === 'openai_chat' || a === 'chat' || a === 'text.chat' || a === 'text.completion') {
+    return {
+      key: '/v1/chat/completions',
+      name: isZh.value ? '对话补全' : 'Chat Completions',
+      path: '/v1/chat/completions',
+      protocolLabel: formatProtocolLabel('openai_chat')
+    }
+  }
+  return null
+}
+
+const supportedApiEndpoints = computed<SupportedApiEndpoint[]>(() => {
+  const merged = new Map<string, SupportedApiEndpoint>()
+  const upsert = (
+    spec: Omit<SupportedApiEndpoint, 'streaming' | 'tools'> | null,
+    streaming = false,
+    tools = false
+  ) => {
+    if (!spec) return
+    const existing = merged.get(spec.key)
+    if (existing) {
+      existing.streaming = existing.streaming || streaming
+      existing.tools = existing.tools || tools
+      return
+    }
+    merged.set(spec.key, {
+      ...spec,
+      streaming,
+      tools
+    })
+  }
+
+  for (const cap of detail.value?.capabilities ?? []) {
+    upsert(
+      resolveApiEndpoint(cap.protocol, cap.action),
+      cap.stream === 'supported',
+      cap.tools === 'supported'
+    )
+  }
+
+  if (merged.size === 0) {
+    for (const proto of model.value?.protocols ?? []) {
+      upsert(resolveApiEndpoint(proto, null))
+    }
+  }
+
+  if (merged.size === 0) {
+    switch (snippetKind.value) {
+      case 'embedding':
+        upsert(resolveApiEndpoint('openai_embeddings', null))
+        break
+      case 'image':
+        upsert(resolveApiEndpoint('openai_images', null))
+        break
+      case 'audio_stt':
+        upsert(resolveApiEndpoint(null, 'audio.stt'))
+        break
+      case 'audio_tts':
+        upsert(resolveApiEndpoint(null, 'audio.tts'))
+        break
+      case 'video':
+        upsert(resolveApiEndpoint(null, 'video.generate'))
+        break
+      default:
+        upsert(resolveApiEndpoint('openai_chat', null))
+        break
+    }
+  }
+
+  return Array.from(merged.values())
 })
+
+const hasLiveMetrics = computed(() => {
+  const m = detail.value?.metrics
+  if (!m) return false
+  return (
+    m.ttft_p50_ms != null ||
+    m.output_tokens_per_second != null ||
+    m.success_rate != null
+  )
+})
+
+const metricsWindowLabel = computed(
+  () => formatMetricsWindow(detail.value?.metrics, isZh.value) || (isZh.value ? '近 24 小时' : 'Last 24h')
+)
 
 function syncDetailSeo(): void {
   const loaded = detail.value?.model
@@ -616,9 +797,9 @@ function syncDetailSeo(): void {
   applyRouteSeo({
     title: `${modelTitle} - ${activeSiteName}`,
     description: isZh.value
-      ? `${modelTitle} 的上下文窗口、支持能力、定价与实时延迟指标。`
-      : `Context window, capabilities, pricing, and live latency telemetry for ${modelTitle}.`,
-    canonicalPath: `/model-plaza/${encodeURIComponent(loaded.model || loaded.id)}`,
+      ? `${modelTitle} 的能力规格、上下文长度、调用价格与快速接入示例。`
+      : `Capabilities, context window, API pricing, and quickstart examples for ${modelTitle}.`,
+    canonicalPath: `/model-plaza/${encodeURIComponent(loaded.id || loaded.model)}`,
     siteName: activeSiteName
   })
 }
@@ -632,7 +813,6 @@ async function load(): Promise<void> {
   setDynamicRouteTitle('PublicModelDetail', '', null)
   loading.value = true
   error.value = null
-  showUndeclaredDetails.value = false
   try {
     const response = await getPublicModel(modelId.value, undefined, { signal: controller.signal })
     if (currentRequest === request) {
@@ -680,42 +860,46 @@ onBeforeUnmount(() => {
     <Skeleton v-if="loading" class="py-4" :lines="10" :label="isZh ? '正在加载模型详情' : 'Loading model details'" />
     <ErrorState
       v-else-if="error"
-      :title="isZh ? '无法加载该模型详情' : 'Model unavailable'"
-      :message="extractApiErrorMessage(error, '')"
-      :retry-label="isZh ? '重试加载' : 'Retry'"
+      :title="isZh ? '无法加载模型详情' : 'Failed to load model details'"
+      :message="isZh ? '请稍后重试。' : 'Please try again in a moment.'"
+      :retry-label="isZh ? '重试' : 'Retry'"
       @retry="load()"
     />
 
     <template v-else-if="model && modelVm">
-      <!-- 1. Header + Plain-Language Availability Summary -->
+      <!-- 1. Header -->
       <header class="flex flex-wrap items-start justify-between gap-4 border-b border-oh-default pb-6">
         <div class="min-w-0 max-w-full space-y-2">
           <div class="flex flex-wrap items-center gap-2">
-            <span class="break-all font-mono text-xs uppercase tracking-[0.18em] text-oh-muted">
-              {{ publicValue(model.provider, isZh ? '未声明供应商' : 'Undeclared Provider') }}
+            <span
+              class="inline-flex items-center gap-1.5 break-all font-mono text-xs tracking-[0.12em] text-oh-muted"
+              data-testid="detail-vendor-eyebrow"
+            >
+              <VendorIcon v-if="modelVm.vendor" :vendor="modelVm.vendor" size="xs" />
+              <span>{{ modelVm.vendorLabel }}</span>
             </span>
             <ModelStatusBadge
               :badge="modelVm.availability.badge"
               size="xs"
               test-id-prefix="detail-availability-badge"
             />
-            <ModelOriginBadge
-              :badges="modelVm.origin.badges"
-              show-all
+            <Badge
+              v-if="visibleMaturity && maturityLabel(visibleMaturity, isZh)"
+              :tone="maturityTone(visibleMaturity)"
               size="xs"
-            />
-            <Badge :tone="maturityTone(model.maturity)" size="xs" variant="outline">
-              {{ maturityLabel(model.maturity, isZh) }}
+              variant="outline"
+            >
+              {{ maturityLabel(visibleMaturity, isZh) }}
             </Badge>
             <Badge
-              v-for="mod in detailModalities"
-              :key="mod"
-              :tone="modalityTone(mod)"
+              v-for="mod in visibleDetailModalities"
+              :key="mod.key"
+              :tone="modalityTone(mod.key)"
               size="xs"
               variant="subtle"
-              :data-testid="`detail-modality-badge-${mod}`"
+              :data-testid="`detail-modality-badge-${mod.key}`"
             >
-              {{ modalityLabel(mod, isZh) }}
+              {{ mod.label }}
             </Badge>
           </div>
           <h1 class="max-w-full break-words [overflow-wrap:anywhere] text-3xl font-semibold tracking-tight text-oh-primary">
@@ -725,20 +909,38 @@ onBeforeUnmount(() => {
             {{ modelVm.availability.summarySentence }}
           </p>
           <div class="flex flex-wrap items-center gap-2">
+            <span class="text-xs text-oh-muted">
+              {{ isZh ? '模型 ID' : 'Model ID' }}
+            </span>
             <code
-              v-if="model.display_name && model.display_name !== model.model"
               class="min-w-0 max-w-full break-all rounded-oh-xs border border-oh-subtle bg-oh-subtle px-2 py-0.5 font-mono text-xs text-oh-primary"
             >
               {{ model.model }}
             </code>
-            <span v-else class="font-mono text-xs text-oh-muted">
-              {{ isZh ? '调用模型标识' : 'Model Slug' }}
-            </span>
             <CopyButton
               :value="model.model"
               variant="secondary"
-              :aria-label="isZh ? '复制调用模型名' : 'Copy model identifier'"
+              :aria-label="isZh ? '复制模型 ID' : 'Copy model ID'"
             />
+          </div>
+          <div v-if="visibleAliases.length" class="flex flex-wrap items-center gap-1.5 pt-0.5">
+            <span class="inline-flex items-center text-xs text-oh-muted">
+              <span>{{ isZh ? '兼容别名' : 'Aliases' }}</span>
+              <HelpTooltip
+                :content="
+                  isZh
+                    ? '在 API 请求的 model 参数中，也可直接使用以上任意别名。'
+                    : 'Any of these model IDs can also be passed in the model parameter of your API requests.'
+                "
+              />
+            </span>
+            <span
+              v-for="alias in visibleAliases"
+              :key="alias"
+              class="max-w-full break-all rounded-oh-xs border border-oh-subtle bg-oh-surface px-1.5 py-0.5 font-mono text-[11px] text-oh-secondary"
+            >
+              {{ alias }}
+            </span>
           </div>
         </div>
         <div class="flex flex-wrap items-center gap-2">
@@ -749,7 +951,7 @@ onBeforeUnmount(() => {
             rel="noopener noreferrer"
             class="oh-focus-ring inline-flex h-9 items-center rounded-oh-md border border-oh-default bg-oh-surface px-3.5 text-xs font-medium text-oh-secondary hover:border-oh-strong hover:text-oh-primary"
           >
-            {{ isZh ? '官方文档 ↗' : 'Provider Docs ↗' }}
+            {{ isZh ? '官方文档 ↗' : 'Model Docs ↗' }}
           </a>
           <RouterLink
             :to="compareRouteTarget"
@@ -760,29 +962,19 @@ onBeforeUnmount(() => {
         </div>
       </header>
 
-      <!-- 2. Pricing Section (Sale Rate primary vs Reference Price secondary) -->
+      <!-- 2. Pricing Section -->
       <section data-testid="detail-section-pricing" class="space-y-4 py-6">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <h2 class="text-sm font-semibold text-oh-primary">
-            {{ isZh ? '销售价与参考价（非结算价）' : 'Sale Rate & Reference Price (Non-settlement)' }}
-          </h2>
-          <div class="flex flex-wrap items-center gap-3 font-mono text-[11px] text-oh-muted">
-            <span v-if="detail?.price_source">
-              {{ isZh ? `定价源：${formatPriceSourceLabel(detail.price_source, true)}` : `Source: ${formatPriceSourceLabel(detail.price_source, false)}` }}
-            </span>
-            <span v-if="detail?.price_version" :title="detail.price_version">
-              {{ isZh ? `费率快照 ${formatShortVersion(detail.price_version)}` : `Snapshot ${formatShortVersion(detail.price_version)}` }}
-            </span>
-          </div>
-        </div>
+        <h2 class="text-sm font-semibold text-oh-primary">
+          {{ isZh ? '调用价格' : 'Pricing' }}
+        </h2>
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div class="flex min-w-0 flex-wrap items-start justify-between gap-4 rounded-oh-md border border-oh-default bg-oh-surface p-4">
             <div class="min-w-0">
-              <p class="font-mono text-[11px] uppercase tracking-wider text-oh-muted">
-                {{ isZh ? '输入单价 / 1M Tokens' : 'Input / 1M' }}
+              <p class="font-mono text-xs text-oh-muted">
+                {{ isZh ? '输入 / 1M Tokens' : 'Input / 1M tokens' }}
               </p>
-              <p v-if="modelVm.billing.reasonLabel" class="mt-1.5 break-words text-xs text-oh-muted">
-                {{ modelVm.billing.reasonLabel }}
+              <p v-if="displayBillingReason" class="mt-1.5 break-words text-xs text-oh-muted">
+                {{ displayBillingReason }}
               </p>
             </div>
             <ModelPriceCell
@@ -794,10 +986,10 @@ onBeforeUnmount(() => {
           </div>
           <div class="flex min-w-0 flex-wrap items-start justify-between gap-4 rounded-oh-md border border-oh-default bg-oh-surface p-4">
             <div class="min-w-0">
-              <p class="font-mono text-[11px] uppercase tracking-wider text-oh-muted">
-                {{ isZh ? '输出单价 / 1M Tokens' : 'Output / 1M' }}
+              <p class="font-mono text-xs text-oh-muted">
+                {{ isZh ? '输出 / 1M Tokens' : 'Output / 1M tokens' }}
               </p>
-              <p v-if="modelVm.billing.state === 'unpriced' && !modelVm.billing.reasonLabel" class="mt-1.5 break-words text-xs text-oh-muted">
+              <p v-if="modelVm.billing.state === 'unpriced' && !displayBillingReason" class="mt-1.5 break-words text-xs text-oh-muted">
                 {{ copy.billing.unpricedHint }}
               </p>
             </div>
@@ -811,8 +1003,8 @@ onBeforeUnmount(() => {
         </div>
         <div v-if="detail?.additional_rates?.length || detail?.time_bands?.length" class="rounded-oh-md border border-oh-default bg-oh-surface">
           <div class="border-b border-oh-subtle px-4 py-2.5">
-            <h3 class="font-mono text-[11px] font-semibold uppercase tracking-wider text-oh-secondary">
-              {{ isZh ? '阶梯费率与分时折扣' : 'Additional Rate Bands & Time Multipliers' }}
+            <h3 class="text-xs font-semibold text-oh-secondary">
+              {{ isZh ? '缓存与附加费率' : 'Caching & Additional Rates' }}
             </h3>
           </div>
           <div class="divide-y divide-oh-subtle">
@@ -822,7 +1014,7 @@ onBeforeUnmount(() => {
               class="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs"
             >
               <div>
-                <span class="font-medium text-oh-primary">{{ formatRateBandKind(band.label || band.kind, isZh) }}</span>
+                <span class="font-medium text-oh-primary">{{ formatRateBandKind(band.kind, isZh) }}</span>
                 <span v-if="band.min_tokens || band.max_tokens" class="ml-2 font-mono text-[11px] text-oh-muted">
                   [{{ formatContextTokens(band.min_tokens) }} – {{ band.max_tokens ? formatContextTokens(band.max_tokens) : '∞' }}]
                 </span>
@@ -834,82 +1026,47 @@ onBeforeUnmount(() => {
               :key="`tb-${idx}`"
               class="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs"
             >
-              <span class="font-mono text-oh-secondary">
-                {{ tb.start_time }}–{{ tb.end_time }} ({{ tb.timezone }})
-                <template v-if="tb.weekdays_only"> · {{ isZh ? '仅工作日' : 'Weekdays' }}</template>
-              </span>
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="inline-flex items-center font-medium text-oh-primary">
+                  <span>{{ isZh ? '分时费率' : 'Time-of-day rate' }}</span>
+                  <HelpTooltip
+                    :content="
+                      isZh
+                        ? '在该时段内，调用费用按标准单价乘以对应倍率计费（如 ×0.5 表示 5 折）。'
+                        : 'During this window, standard token rates are multiplied by the factor shown (e.g., ×0.5 means 50% off).'
+                    "
+                  />
+                </span>
+                <span class="font-mono text-oh-secondary">
+                  {{ tb.start_time }}–{{ tb.end_time }} ({{ tb.timezone }})
+                  <template v-if="tb.weekdays_only"> · {{ isZh ? '仅工作日' : 'Weekdays' }}</template>
+                </span>
+              </div>
               <Badge tone="accent" size="xs" variant="subtle" mono>×{{ tb.multiplier }}</Badge>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- 3. Capabilities & Specs Section -->
+      <!-- 3. Specifications & Supported APIs Section -->
       <section data-testid="detail-section-capabilities" class="grid grid-cols-1 gap-6 py-2 lg:grid-cols-2">
         <div class="min-w-0">
-          <div class="flex items-center justify-between gap-2">
-            <h2 class="text-sm font-semibold text-oh-primary">
-              {{ isZh ? '模型规格与数据治理声明' : 'Capabilities & Data Governance' }}
-            </h2>
-            <span v-if="primaryFact?.observed_at" class="font-mono text-[11px] text-oh-muted">
-              {{ isZh ? `核验于 ${formatPublicTimestamp(primaryFact.observed_at)}` : `Verified ${formatPublicTimestamp(primaryFact.observed_at)}` }}
-            </span>
-          </div>
+          <h2 class="text-sm font-semibold text-oh-primary">
+            {{ isZh ? '规格与能力' : 'Specifications & Capabilities' }}
+          </h2>
           <dl class="mt-3 divide-y divide-oh-subtle rounded-oh-md border border-oh-default bg-oh-surface">
-            <div v-for="fact in visibleFacts" :key="fact.key" class="px-4 py-3">
+            <div v-for="fact in facts" :key="fact.key" class="px-4 py-3">
               <div class="flex flex-wrap items-center justify-between gap-3">
-                <dt class="text-xs font-medium text-oh-secondary">{{ fact.label }}</dt>
+                <dt class="inline-flex items-center text-xs font-medium text-oh-secondary">
+                  <span>{{ fact.label }}</span>
+                  <HelpTooltip v-if="fact.tooltip" :content="fact.tooltip" />
+                </dt>
                 <dd class="min-w-0 break-words text-right font-mono text-xs tabular-nums text-oh-primary">
                   <Badge v-if="fact.badge" :tone="fact.badgeTone ?? 'neutral'" size="xs" variant="subtle">
                     {{ fact.badge }}
                   </Badge>
                   <span v-else>{{ fact.value }}</span>
                 </dd>
-              </div>
-              <p v-if="fact.sourceNote" class="mt-1 text-[11px] text-oh-muted">
-                {{ fact.sourceNote }}
-              </p>
-            </div>
-            <div v-if="shouldCompactUndeclared" class="bg-oh-subtle/40 px-4 py-3">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <span class="font-mono text-[11px] font-medium text-oh-muted">
-                  {{
-                    isZh
-                      ? `其余 ${undeclaredFacts.length} 项能力/治理字段暂未声明`
-                      : `${undeclaredFacts.length} additional fields not yet declared`
-                  }}
-                </span>
-                <button
-                  type="button"
-                  class="oh-focus-ring rounded-oh-xs font-mono text-[11px] text-oh-accent-text hover:underline"
-                  :aria-expanded="showUndeclaredDetails"
-                  @click="showUndeclaredDetails = !showUndeclaredDetails"
-                >
-                  {{
-                    showUndeclaredDetails
-                      ? (isZh ? '收起说明' : 'Hide details')
-                      : (isZh ? '查看说明' : 'Show details')
-                  }}
-                </button>
-              </div>
-              <div class="mt-2 flex flex-wrap gap-1.5">
-                <span
-                  v-for="item in undeclaredFacts"
-                  :key="item.key"
-                  class="inline-flex items-center gap-1 rounded-full border border-oh-subtle bg-oh-surface px-2.5 py-0.5 text-[11px] text-oh-muted"
-                >
-                  <span>{{ item.label }}</span>
-                  <span class="font-mono text-[10px] opacity-75">· —</span>
-                </span>
-              </div>
-              <div v-if="showUndeclaredDetails" class="mt-3 space-y-2 border-t border-oh-subtle pt-2.5">
-                <div v-for="item in undeclaredFacts" :key="`${item.key}-note`" class="text-[11px] text-oh-muted">
-                  <span class="font-medium text-oh-secondary">{{ item.label }}:</span>
-                  {{
-                    item.sourceNote ||
-                    (isZh ? '模型目录与上游探测尚未提供该字段的核验声明。' : 'Not yet declared by the model catalog or upstream verification.')
-                  }}
-                </div>
               </div>
             </div>
           </dl>
@@ -918,87 +1075,35 @@ onBeforeUnmount(() => {
         <div class="min-w-0 space-y-6">
           <div>
             <h2 class="text-sm font-semibold text-oh-primary">
-              {{ isZh ? '已验证协议与能力矩阵' : 'Verified Protocols & Endpoints' }}
+              {{ isZh ? '支持的接口' : 'Supported APIs' }}
             </h2>
-            <div
-              v-if="detail?.capabilities?.length"
-              class="mt-3 divide-y divide-oh-subtle rounded-oh-md border border-oh-default bg-oh-surface"
-            >
+            <div class="mt-3 divide-y divide-oh-subtle rounded-oh-md border border-oh-default bg-oh-surface">
               <div
-                v-for="(cap, index) in detail.capabilities"
-                :key="index"
-                class="space-y-1.5 px-4 py-3"
+                v-for="ep in supportedApiEndpoints"
+                :key="ep.key"
+                class="flex flex-wrap items-center justify-between gap-2 px-4 py-3"
               >
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                  <div class="flex min-w-0 flex-wrap items-center gap-2 font-mono text-xs">
-                    <span class="break-all font-semibold text-oh-primary">{{ publicValue(cap.action) }}</span>
-                    <span class="text-oh-muted">·</span>
-                    <span class="break-all text-oh-secondary">{{ publicValue(cap.protocol) }}</span>
-                  </div>
-                  <div class="flex items-center gap-1.5">
-                    <Badge v-if="cap.mode && cap.mode !== 'unknown'" tone="info" size="xs" variant="subtle">
-                      {{ cap.mode }}
-                    </Badge>
-                    <Badge :tone="cap.state === 'fresh' ? 'success' : 'neutral'" size="xs" variant="outline">
-                      {{ evidenceStateLabel(cap.state, isZh) }}
-                    </Badge>
+                <div class="min-w-0">
+                  <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                    <span class="font-medium text-oh-primary">{{ ep.name }}</span>
+                    <code class="break-all font-mono text-[11px] text-oh-muted">({{ ep.path }})</code>
                   </div>
                 </div>
-                <div class="flex flex-wrap gap-3 font-mono text-[11px] text-oh-muted">
-                  <span>Tools: {{ cap.tools || 'unknown' }}</span>
-                  <span>Stream: {{ cap.stream || 'unknown' }}</span>
-                  <span v-if="cap.verified_at">
-                    {{ isZh ? `验证时间 ${formatPublicTimestamp(cap.verified_at)}` : `Verified ${formatPublicTimestamp(cap.verified_at)}` }}
-                  </span>
+                <div v-if="ep.streaming || ep.tools" class="flex flex-wrap items-center gap-1.5">
+                  <Badge v-if="ep.streaming" tone="success" size="xs" variant="subtle">
+                    {{ isZh ? '流式输出' : 'Streaming' }}
+                  </Badge>
+                  <Badge v-if="ep.tools" tone="info" size="xs" variant="subtle">
+                    {{ isZh ? '工具调用' : 'Tool calling' }}
+                  </Badge>
                 </div>
-                <p v-if="cap.limitations?.length" class="text-[11px] text-oh-secondary">
-                  {{ isZh ? '已知限制：' : 'Limitations: ' }}{{ cap.limitations.join('; ') }}
-                </p>
               </div>
-            </div>
-            <div
-              v-else
-              class="mt-3 rounded-oh-md border border-dashed border-oh-default bg-oh-subtle/40 px-4 py-6 text-sm text-oh-secondary"
-            >
-              {{
-                isZh
-                  ? '当前模型尚未发布经网关探测核验的协议矩阵快照；仍可按标准兼容协议调用。'
-                  : 'No verified protocol compatibility evidence published yet; standard compatible calls remain available.'
-              }}
             </div>
           </div>
 
-          <div v-if="detail?.endpoints?.length">
-            <h2 class="text-sm font-semibold text-oh-primary">
-              {{ isZh ? '上游区域与留存策略' : 'Provider Regions & Retention' }}
-            </h2>
-            <div class="mt-3 divide-y divide-oh-subtle rounded-oh-md border border-oh-default bg-oh-surface">
-              <div v-for="ep in detail.endpoints" :key="ep.id" class="space-y-1 px-4 py-3 text-xs">
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                  <span class="break-all font-mono font-semibold text-oh-primary">{{ ep.provider }}</span>
-                  <span v-if="ep.regions?.length" class="font-mono text-[11px] text-oh-muted">
-                    {{ ep.regions.join(', ') }}
-                  </span>
-                </div>
-                <div class="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-oh-secondary">
-                  <span>
-                    {{ isZh ? '训练策略：' : 'Training: ' }}
-                    <code class="font-mono text-oh-primary">{{ publicValue(ep.training, isZh ? '未声明' : 'Undeclared') }}</code>
-                  </span>
-                  <span>
-                    {{ isZh ? '内容留存：' : 'Retention: ' }}
-                    <code class="font-mono text-oh-primary">{{ publicValue(ep.content_retention, isZh ? '未声明' : 'Undeclared') }}</code>
-                  </span>
-                  <span v-if="ep.safety_retention_days">
-                    {{ isZh ? `安全审计留存 ${ep.safety_retention_days} 天` : `Safety retention: ${ep.safety_retention_days}d` }}
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
           <div v-if="detail?.benchmarks?.length">
             <h2 class="text-sm font-semibold text-oh-primary">
-              {{ isZh ? '公开基准评测 (Benchmarks)' : 'Published Benchmarks' }}
+              {{ isZh ? '基准评测' : 'Benchmarks' }}
             </h2>
             <div class="mt-3 divide-y divide-oh-subtle rounded-oh-md border border-oh-default bg-oh-surface">
               <div
@@ -1006,10 +1111,7 @@ onBeforeUnmount(() => {
                 :key="bm.benchmark_id"
                 class="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs"
               >
-                <div class="min-w-0">
-                  <span class="break-all font-mono font-medium text-oh-primary">{{ bm.benchmark_id }}</span>
-                  <span class="ml-2 text-[11px] text-oh-muted">{{ formatCatalogOriginLabel(bm.source, isZh) }}</span>
-                </div>
+                <span class="min-w-0 break-all font-mono font-medium text-oh-primary">{{ bm.benchmark_id }}</span>
                 <span class="font-mono font-semibold tabular-nums text-oh-primary">
                   {{ bm.value }} {{ bm.unit }}
                 </span>
@@ -1019,7 +1121,7 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <!-- 4. Quickstart Integration Section (Collapsed by default when not live) -->
+      <!-- 4. Quickstart Section -->
       <section
         data-testid="detail-section-quickstart"
         class="mt-6 min-w-0 max-w-full overflow-x-auto rounded-oh-md border border-oh-default bg-oh-surface"
@@ -1030,24 +1132,28 @@ onBeforeUnmount(() => {
           role="note"
           class="border-b border-oh-default bg-oh-subtle/60 px-4 py-2.5 text-xs text-oh-secondary"
         >
-          {{ copy.empty.catalogOnlyQuickstartBanner }}
+          {{
+            modelVm.availability.state === 'catalog_only'
+              ? copy.empty.catalogOnlyQuickstartBanner
+              : modelVm.availability.summarySentence
+          }}
         </div>
         <div class="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-oh-default px-4 py-2.5">
           <div class="flex min-w-0 flex-wrap items-center gap-2">
             <h2 class="text-xs font-semibold uppercase tracking-wider text-oh-secondary">
-              {{ isZh ? '快速调用示例' : 'Quickstart Integration' }}
+              {{ isZh ? '快速开始' : 'Quickstart' }}
             </h2>
             <div
               v-show="quickstartExpanded"
               class="flex min-w-0 flex-wrap items-center gap-1"
               role="tablist"
-              :aria-label="isZh ? 'SDK 语言切换' : 'SDK language tabs'"
+              :aria-label="isZh ? '语言切换' : 'Language tabs'"
             >
               <button
                 v-for="tab in [
                   { id: 'curl', label: 'cURL' },
-                  { id: 'ts', label: 'OpenAI SDK (TS)' },
-                  { id: 'python', label: 'OpenAI SDK (Python)' }
+                  { id: 'ts', label: 'TypeScript' },
+                  { id: 'python', label: 'Python' }
                 ]"
                 :key="tab.id"
                 type="button"
@@ -1075,15 +1181,15 @@ onBeforeUnmount(() => {
             >
               {{
                 quickstartExpanded
-                  ? (isZh ? '收起示例' : 'Collapse snippet')
-                  : (isZh ? '展开参考示例' : 'Expand reference snippet')
+                  ? (isZh ? '收起代码' : 'Hide code')
+                  : (isZh ? '展开代码' : 'Show code')
               }}
             </button>
             <CopyButton
               v-show="quickstartExpanded"
               :value="integrationSnippet"
               variant="secondary"
-              :aria-label="isZh ? '复制接入代码' : 'Copy snippet'"
+              :aria-label="isZh ? '复制代码' : 'Copy snippet'"
             />
           </div>
         </div>
@@ -1096,129 +1202,83 @@ onBeforeUnmount(() => {
         ><code>{{ integrationSnippet }}</code></pre>
       </section>
 
-      <!-- 5. Lifecycle & Aliases Section -->
-      <section data-testid="detail-section-lifecycle" class="mt-6 rounded-oh-md border border-oh-default bg-oh-surface p-4">
-        <h2 class="text-sm font-semibold text-oh-primary">
-          {{ isZh ? '生命周期与别名映射' : 'Lifecycle & Aliases' }}
-        </h2>
-        <dl class="mt-3 grid grid-cols-1 gap-4 text-xs sm:grid-cols-3">
-          <div class="min-w-0">
-            <dt class="font-mono text-[11px] uppercase text-oh-muted">{{ isZh ? '成熟度 / 状态' : 'Maturity' }}</dt>
-            <dd class="mt-1">
-              <Badge :tone="maturityTone(model.maturity)" size="xs" variant="outline">
-                {{ maturityLabel(model.maturity, isZh) }}
-              </Badge>
-            </dd>
-          </div>
-          <div class="min-w-0">
-            <dt class="font-mono text-[11px] uppercase text-oh-muted">{{ isZh ? '规范模型 ID' : 'Canonical ID' }}</dt>
-            <dd class="mt-1 break-all font-mono text-oh-primary">{{ modelVm.canonicalId || modelVm.id }}</dd>
-          </div>
-          <div class="min-w-0">
-            <dt class="font-mono text-[11px] uppercase text-oh-muted">{{ isZh ? '支持别名' : 'Aliases' }}</dt>
-            <dd v-if="detail?.aliases?.length" class="mt-1 flex flex-wrap gap-1">
-              <span
-                v-for="alias in detail.aliases"
-                :key="alias"
-                class="max-w-full break-all rounded-oh-xs border border-oh-subtle px-1.5 py-0.5 font-mono text-[11px] text-oh-secondary"
-              >
-                {{ alias }}
-              </span>
-            </dd>
-            <dd v-else class="mt-1 font-mono text-oh-muted">—</dd>
-          </div>
-        </dl>
-      </section>
-
-      <!-- 6. Telemetry Section -->
-      <section data-testid="detail-section-telemetry" class="mt-6 rounded-oh-md border border-oh-default bg-oh-surface p-4">
+      <!-- 5. Live Performance Section (Hidden when no live metrics exist) -->
+      <section
+        v-if="hasLiveMetrics"
+        data-testid="detail-section-telemetry"
+        class="mt-6 rounded-oh-md border border-oh-default bg-oh-surface p-4"
+      >
         <div class="flex flex-wrap items-center justify-between gap-2">
           <h2 class="text-sm font-semibold text-oh-primary">
-            {{ isZh ? '实测网关遥测指标' : 'Observed Gateway Telemetry' }}
+            {{ isZh ? '实时性能' : 'Live Performance' }}
           </h2>
           <span class="font-mono text-[11px] text-oh-muted">
-            {{ formatMetricsWindow(detail?.metrics, isZh) }} · {{ formatMetricsSource(detail?.metrics?.source, isZh) }}
+            {{ metricsWindowLabel }}
           </span>
         </div>
         <div class="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
           <div class="min-w-0">
-            <p class="font-mono text-[11px] uppercase tracking-wider text-oh-muted">
-              {{ isZh ? '实测中位首字延迟 (P50 TTFT)' : 'Observed TTFT (P50)' }}
+            <p class="inline-flex items-center text-xs text-oh-muted">
+              <span>{{ isZh ? '首字延迟 (TTFT)' : 'Time to First Token (TTFT)' }}</span>
+              <HelpTooltip
+                :content="
+                  isZh
+                    ? '从发出请求到收到首个返回 Token 的中位耗时（P50），数值越低响应越快。'
+                    : 'Median (P50) time from sending a request to receiving the first token. Lower is faster.'
+                "
+              />
             </p>
-            <div class="mt-1.5 flex items-center gap-2">
-              <span
-                v-if="detail?.metrics?.ttft_p50_ms != null"
-                class="font-mono text-lg font-semibold tabular-nums text-oh-primary"
-              >
-                {{ detail.metrics.ttft_p50_ms }} ms
-              </span>
-              <Tooltip v-else :content="metricsStateReason(detail?.metrics?.state, isZh)">
-                <Badge tone="unknown" variant="subtle">
-                  {{ isZh ? '未观测' : 'Unobserved' }}
-                </Badge>
-              </Tooltip>
+            <div class="mt-1.5 font-mono text-lg font-semibold tabular-nums text-oh-primary">
+              {{ detail?.metrics?.ttft_p50_ms != null ? `${detail.metrics.ttft_p50_ms} ms` : '—' }}
             </div>
-            <p class="mt-1 font-mono text-[11px] text-oh-muted">
-              {{
-                detail?.metrics?.ttft_samples
-                  ? (isZh ? `${detail.metrics.ttft_samples} 次有效采样` : `${detail.metrics.ttft_samples} samples`)
-                  : metricsStateReason(detail?.metrics?.state, isZh)
-              }}
-            </p>
           </div>
           <div class="min-w-0">
-            <p class="font-mono text-[11px] uppercase tracking-wider text-oh-muted">
-              {{ isZh ? '输出吞吐速率' : 'Output Throughput' }}
+            <p class="inline-flex items-center text-xs text-oh-muted">
+              <span>{{ isZh ? '输出速度' : 'Output Speed' }}</span>
+              <HelpTooltip
+                :content="
+                  isZh
+                    ? '模型生成回复的平均速度（每秒输出的 Token 数）。'
+                    : 'Average output generation speed in tokens per second (tokens/s).'
+                "
+              />
             </p>
-            <div class="mt-1.5 flex items-center gap-2 font-mono tabular-nums">
-              <span
-                v-if="detail?.metrics?.output_tokens_per_second != null"
-                class="text-lg font-semibold text-oh-primary"
-              >
-                {{ detail.metrics.output_tokens_per_second.toFixed(1) }} t/s
-              </span>
-              <Badge v-else tone="unknown" variant="subtle">
-                {{ isZh ? '未观测' : 'Unobserved' }}
-              </Badge>
-            </div>
-            <p class="mt-1 font-mono text-[11px] text-oh-muted">
+            <div class="mt-1.5 font-mono text-lg font-semibold tabular-nums text-oh-primary">
               {{
-                detail?.metrics?.speed_samples
-                  ? (isZh ? `${detail.metrics.speed_samples} 次吞吐采样` : `${detail.metrics.speed_samples} speed samples`)
-                  : (isZh ? '基于网关真实流量被动观测' : 'Passive gateway traffic observation')
+                detail?.metrics?.output_tokens_per_second != null
+                  ? `${detail.metrics.output_tokens_per_second.toFixed(1)} t/s`
+                  : '—'
               }}
-            </p>
+            </div>
           </div>
           <div class="min-w-0">
-            <p class="font-mono text-[11px] uppercase tracking-wider text-oh-muted">
-              {{ isZh ? '窗口成功率与请求量' : 'Success Rate & Volume' }}
+            <p class="text-xs text-oh-muted">
+              {{ isZh ? '请求成功率' : 'Success Rate' }}
             </p>
-            <div class="mt-1.5 flex items-center gap-2 font-mono tabular-nums">
-              <span
-                v-if="detail?.metrics?.success_rate != null"
-                class="text-lg font-semibold text-oh-primary"
-              >
-                {{ (detail.metrics.success_rate * 100).toFixed(2) }}%
-              </span>
-              <Badge v-else tone="unknown" variant="subtle">
-                {{ isZh ? '未观测' : 'Unobserved' }}
-              </Badge>
-            </div>
-            <p class="mt-1 font-mono text-[11px] text-oh-muted">
+            <div class="mt-1.5 font-mono text-lg font-semibold tabular-nums text-oh-primary">
               {{
-                detail?.metrics?.requests
-                  ? (isZh ? `统计窗口请求数：${detail.metrics.requests}` : `Window requests: ${detail.metrics.requests}`)
-                  : (isZh ? '样本不足或未观测' : 'Insufficient or unobserved samples')
+                detail?.metrics?.success_rate != null
+                  ? `${(detail.metrics.success_rate * 100).toFixed(2)}%`
+                  : '—'
               }}
-            </p>
+            </div>
           </div>
         </div>
       </section>
     </template>
     <EmptyState
       v-else
-      :title="isZh ? '未找到该模型的公开详情' : 'No model details published'"
-      :description="isZh ? '该模型可能尚未上架或已从公开目录移除。' : 'This model has not been published to the public catalog.'"
-    />
+      :title="isZh ? '未找到该模型' : 'Model not found'"
+      :description="isZh ? '该模型暂未上架或已下线。' : 'This model is unavailable or no longer listed.'"
+    >
+      <template #actions>
+        <RouterLink
+          to="/model-plaza"
+          class="oh-focus-ring inline-flex h-8 items-center rounded-oh-md border border-oh-default bg-oh-surface px-3.5 text-xs font-medium text-oh-primary hover:border-oh-strong hover:bg-oh-hover"
+        >
+          {{ isZh ? '返回模型广场' : 'Back to Models' }}
+        </RouterLink>
+      </template>
+    </EmptyState>
   </PublicShell>
 </template>

@@ -208,6 +208,7 @@ type AccountHandler struct {
 	rateLimitService        *service.RateLimitService
 	accountUsageService     *service.AccountUsageService
 	accountTestService      *service.AccountTestService
+	vendorCatalogSync       *service.VendorCatalogSyncService
 	concurrencyService      *service.ConcurrencyService
 	crsSyncService          *service.CRSSyncService
 	sessionLimitCache       service.SessionLimitCache
@@ -3832,11 +3833,18 @@ func modelCatalogSnapshotResponse(snapshot *service.AccountModelCatalogSnapshot)
 	return result
 }
 
+func (h *AccountHandler) SetVendorCatalogSyncService(svc *service.VendorCatalogSyncService) {
+	h.vendorCatalogSync = svc
+}
+
 func (h *AccountHandler) GetPlatformModelPresets(c *gin.Context) {
 	presets, err := service.PlatformModelPresets()
 	if err != nil {
 		response.InternalError(c, "Platform presets unavailable")
 		return
+	}
+	if h.vendorCatalogSync != nil {
+		h.vendorCatalogSync.SupplementPlatformPresets(presets)
 	}
 	response.Success(c, presets)
 }

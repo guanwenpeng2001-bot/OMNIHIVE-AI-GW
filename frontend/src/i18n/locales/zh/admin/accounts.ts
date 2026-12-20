@@ -1152,6 +1152,8 @@ export default {
       oauthSetupToken: 'OAuth / Setup Token',
       addMethod: '添加方式',
       setupTokenLongLived: 'Setup Token（长期有效）',
+      compatibleEndpoint: 'OpenAI 兼容服务',
+      customEndpoint: '自定义地址',
       baseUrl: 'Base URL',
       baseUrlRequired: '请填写 Base URL。',
       baseUrlHint: '留空使用官方 Anthropic API',

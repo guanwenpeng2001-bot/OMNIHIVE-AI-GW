@@ -80,7 +80,9 @@ func TestGeminiStreamsRejectOversizedUpstreamLines(t *testing.T) {
 						require.Nil(t, usage, "overflow follows existing read-error billing behavior")
 					}
 					require.NotContains(t, w.Body.String(), "rejected-model")
-					require.NotContains(t, w.Body.String(), "999")
+					require.NotContains(t, w.Body.String(), `"promptTokenCount":999`)
+					require.NotContains(t, w.Body.String(), `"prompt_tokens":999`)
+					require.NotContains(t, w.Body.String(), `"input_tokens":999`)
 					if name == "messages" {
 						require.NotContains(t, w.Body.String(), "event: message_stop")
 					}

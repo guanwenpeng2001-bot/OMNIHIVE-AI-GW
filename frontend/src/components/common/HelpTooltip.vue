@@ -1,16 +1,41 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-const { t } = useI18n()
-import { onBeforeUnmount, ref, useTemplateRef, nextTick, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, useTemplateRef, nextTick, watch } from 'vue'
 
 const props = withDefaults(defineProps<{
   content?: string
   trigger?: 'hover' | 'click'
   widthClass?: string
+  ariaLabel?: string
+  closeLabel?: string
 }>(), {
   trigger: 'hover',
   widthClass: 'w-64',
 })
+
+function resolveI18nTranslator(): ((key: string) => string) | null {
+  try {
+    const i18n = useI18n()
+    return typeof i18n?.t === 'function' ? (key: string) => String(i18n.t(key)) : null
+  } catch {
+    return null
+  }
+}
+
+const translate = resolveI18nTranslator()
+
+function safeT(key: string, fallback: string): string {
+  if (!translate) return fallback
+  try {
+    const translated = translate(key)
+    return translated && translated !== key ? translated : fallback
+  } catch {
+    return fallback
+  }
+}
+
+const helpAriaLabel = computed(() => props.ariaLabel || safeT('common.help', 'Help'))
+const closeAriaLabel = computed(() => props.closeLabel || safeT('common.close', 'Close'))
 
 const show = ref(false)
 const tooltipId = `help-${Math.random().toString(36).slice(2, 10)}`
@@ -129,7 +154,7 @@ onBeforeUnmount(() => {
     class="group relative ml-1 inline-flex items-center align-middle"
     role="button"
     tabindex="0"
-    :aria-label="t('common.help')"
+    :aria-label="helpAriaLabel"
     :aria-expanded="show ? 'true' : 'false'"
     :aria-describedby="show ? tooltipId : undefined"
     @focus="openTooltip"
@@ -148,12 +173,15 @@ onBeforeUnmount(() => {
         viewBox="0 0 24 24"
         stroke="currentColor"
         stroke-width="2"
+        aria-hidden="true"
       >
+        <circle cx="12" cy="12" r="9" />
         <path
           stroke-linecap="round"
           stroke-linejoin="round"
-          d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
+          d="M9.75 9.25a2.25 2.25 0 113.5 1.87c-.66.44-1.25.95-1.25 1.88v.5"
         />
+        <path stroke-linecap="round" stroke-linejoin="round" d="M12 16.75h.01" />
       </svg>
     </slot>
 
@@ -176,7 +204,7 @@ onBeforeUnmount(() => {
           v-if="props.trigger === 'click'"
           type="button"
           class="absolute right-1.5 top-1.5 rounded p-1 text-[var(--muted-foreground)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--foreground)]"
-          :aria-label="t('common.close')"
+          :aria-label="closeAriaLabel"
           @click.stop="closeTooltip"
         >
           <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">

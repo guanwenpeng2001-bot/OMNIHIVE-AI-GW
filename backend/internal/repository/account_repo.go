@@ -1254,8 +1254,8 @@ func (r *accountRepository) List(ctx context.Context, params pagination.Paginati
 	return r.ListWithFilters(ctx, params, "", "", "", "", 0, "")
 }
 
-func (r *accountRepository) accountListFilteredQuery(platform, accountType, status, search string, groupID int64, privacyMode string) *dbent.AccountQuery {
-	q := r.client.Account.Query()
+func (r *accountRepository) accountListFilteredQuery(ctx context.Context, platform, accountType, status, search string, groupID int64, privacyMode string) *dbent.AccountQuery {
+	q := clientFromContext(ctx, r.client).Account.Query()
 
 	if platform != "" {
 		q = q.Where(accountPlatformPredicate(platform))
@@ -1351,7 +1351,7 @@ func (r *accountRepository) accountListFilteredQuery(platform, accountType, stat
 }
 
 func (r *accountRepository) ListWithFilters(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, groupID int64, privacyMode string) ([]service.Account, *pagination.PaginationResult, error) {
-	q := r.accountListFilteredQuery(platform, accountType, status, search, groupID, privacyMode)
+	q := r.accountListFilteredQuery(ctx, platform, accountType, status, search, groupID, privacyMode)
 	// Clone before Count so interceptor-appended predicates (SoftDeleteMixin's
 	// deleted_at IS NULL) don't accumulate on the shared builder and pollute the
 	// subsequent list query. Same pattern used in group_repo/promo_code_repo/user_repo
@@ -1385,7 +1385,7 @@ func (r *accountRepository) ListAllWithFilters(ctx context.Context, platform, ac
 	// Keep the legacy all-in-one API bounded until it can be replaced by cursor
 	// pagination; normal installations remain unaffected while a pathological
 	// account table cannot trigger unbounded hydration/decryption.
-	accounts, err := r.accountListFilteredQuery(platform, accountType, status, search, groupID, privacyMode).
+	accounts, err := r.accountListFilteredQuery(ctx, platform, accountType, status, search, groupID, privacyMode).
 		Limit(schedulerScoreAccountLimit).
 		All(ctx)
 	if err != nil {

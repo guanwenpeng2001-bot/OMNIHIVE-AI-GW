@@ -823,6 +823,7 @@ var runtimeServiceProviders = wire.NewSet(
 	service.ProvideScheduledTestService,
 	provideScheduledTestRunnerService,
 	service.NewGroupCapacityService,
+	service.NewVendorCatalogSyncService,
 	service.NewChannelService,
 	wire.Bind(new(service.ChannelCacheInvalidator), new(*service.ChannelService)),
 	service.NewModelPricingResolver,

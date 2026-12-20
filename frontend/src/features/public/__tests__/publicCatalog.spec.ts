@@ -3,9 +3,9 @@ import {
   formatContextTokens,
   formatMetricsSource,
   formatMetricsWindow,
+  formatProtocolLabel,
   maturityLabel,
   publicTokenPrice,
-  routeStateLabel,
   statusReasonLabel,
   statusStateLabel
 } from '../format'
@@ -50,12 +50,18 @@ describe('public catalog formatters & API wiring', () => {
     expect(formatContextTokens('1000000')).toBe('1M')
   })
 
-  it('formats honest unobserved and undeclared governance labels', () => {
-    expect(routeStateLabel('eligible', true)).toBe('可路由')
-    expect(maturityLabel('unknown', true)).toBe('未声明')
-    expect(statusStateLabel('unknown', true)).toBe('未观测 / 样本不足')
-    expect(statusReasonLabel('INSUFFICIENT_SAMPLES', true)).toBe('样本数未达阈值')
-    expect(formatMetricsWindow({ window: '24h' }, false)).toBe('24h')
+  it('formats customer-facing status, maturity, protocol, and window labels without internal jargon', () => {
+    expect(maturityLabel('unknown', true)).toBe('')
+    expect(maturityLabel('unknown', false)).toBe('')
+    expect(maturityLabel('stable', true)).toBe('稳定版')
+    expect(maturityLabel('experimental', false)).toBe('Preview')
+    expect(maturityLabel('deprecated', true)).toBe('已弃用')
+
+    expect(statusStateLabel('unknown', true)).toBe('暂无数据')
+    expect(statusStateLabel('unknown', false)).toBe('No recent data')
+    expect(statusReasonLabel('INSUFFICIENT_SAMPLES', true)).toBe('')
+
+    expect(formatMetricsWindow({ window: '24h' }, false)).toBe('Last 24h')
     expect(
       formatMetricsWindow(
         {
@@ -64,12 +70,17 @@ describe('public catalog formatters & API wiring', () => {
         },
         true
       )
-    ).toContain('24h (')
-    expect(
-      formatMetricsWindow({ window_start: '0001-01-01T00:00:00Z' }, true)
-    ).toBe('未观测')
-    expect(formatMetricsSource('gateway_observations', false)).toBe('Gateway live traffic')
-    expect(formatMetricsSource('unavailable', true)).toBe('未观测')
+    ).toBe('近 24 小时')
+    expect(formatMetricsWindow({ window_start: '0001-01-01T00:00:00Z' }, true)).toBe('')
+
+    expect(formatMetricsSource('gateway_observations', false)).toBe('')
+    expect(formatMetricsSource('unavailable', true)).toBe('')
+
+    expect(formatProtocolLabel('openai_chat')).toBe('OpenAI Chat')
+    expect(formatProtocolLabel('openai_responses')).toBe('OpenAI Responses')
+    expect(formatProtocolLabel('anthropic_messages')).toBe('Anthropic')
+    expect(formatProtocolLabel('gemini_generate')).toBe('Gemini')
+    expect(formatProtocolLabel('unknown_internal_proto')).toBe('')
   })
 
   it('wires v2 public models, detail, status, and incident endpoints', async () => {

@@ -679,6 +679,7 @@ func ProvideScheduledTestRunnerService(
 	scheduledSvc *ScheduledTestService,
 	accountTestSvc *AccountTestService,
 	rateLimitSvc *RateLimitService,
+	vendorCatalogSyncSvc *VendorCatalogSyncService,
 	cfg *config.Config,
 ) *ScheduledTestRunnerService {
 	svc := NewScheduledTestRunnerService(planRepo, scheduledSvc, accountTestSvc, rateLimitSvc, cfg)
@@ -686,6 +687,7 @@ func ProvideScheduledTestRunnerService(
 	if cfg != nil && cfg.ModelCatalogRefreshIntervalMinutes > 0 {
 		svc.SetModelCatalogRefreshInterval(time.Duration(cfg.ModelCatalogRefreshIntervalMinutes) * time.Minute)
 	}
+	svc.SetVendorCatalogSyncService(vendorCatalogSyncSvc)
 	svc.SetBoundedModelProbesEnabled(cfg != nil && cfg.BoundedModelProbesEnabled)
 	svc.Start()
 	return svc
@@ -998,6 +1000,7 @@ var ProviderSet = wire.NewSet(
 	ProvideScheduledTestService,
 	ProvideScheduledTestRunnerService,
 	NewGroupCapacityService,
+	NewVendorCatalogSyncService,
 	NewChannelService,
 	wire.Bind(new(ChannelCacheInvalidator), new(*ChannelService)),
 	NewModelPricingResolver,

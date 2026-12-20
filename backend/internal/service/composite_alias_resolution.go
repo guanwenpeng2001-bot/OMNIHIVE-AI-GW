@@ -5,31 +5,67 @@ import (
 	"strings"
 )
 
-// Official API short names that the vendor documents as the same model as a
-// versioned id. DeepSeek API: model `deepseek-flash` is DeepSeek-V4.1-Flash-1214.
+// Official API short names and channel coding-plan aliases that map to the same
+// canonical model. DeepSeek API documents `deepseek-flash` as DeepSeek-V4.1-Flash-1214;
+// Kimi Code Plan documents `k3` / `k3.1-pro` for `kimi-k3` / `kimi-k3.1-pro`.
 var compositeKnownModelFamilies = map[string]string{
-	"deepseek-flash": "deepseek-v4.1-flash",
+	"deepseek-flash":     "deepseek-v4.1-flash",
+	"k3":                 "kimi-k3",
+	"k3.1-pro":           "kimi-k3.1-pro",
+	"kimi-k3-1":          "kimi-k3.1-pro",
+	"k3.1-pro-highspeed": "kimi-k3.1-pro-highspeed",
+	"glm-5p3":            "glm-5.3",
+	"glm-5p3-flash":      "glm-5.3-flash",
+	"hy4std":             "hy4",
+	"hy4flash":           "hy4-flash",
 }
 
 var compositePublisherPrefixes = map[string]string{
-	"deepseek":   "deepseek-",
-	"qwen":       "qwen",
-	"alibaba":    "qwen",
-	"moonshotai": "kimi-",
-	"moonshot":   "kimi-",
-	"zai-org":    "glm-",
-	"z-ai":       "glm-",
-	"zhipu":      "glm-",
-	"minimaxai":  "minimax-",
-	"minimax":    "minimax-",
-	"anthropic":  "claude-",
-	"openai":     "gpt-",
-	"google":     "gemini-",
-	"x-ai":       "grok-",
-	"xai":        "grok-",
-	"tencent":    "hy",
-	"xiaomi":     "mimo-",
-	"stepfun":    "step-",
+	"deepseek":          "deepseek-",
+	"qwen":              "qwen",
+	"alibaba":           "qwen",
+	"moonshotai":        "kimi-",
+	"moonshot":          "kimi-",
+	"kimi":              "kimi-",
+	"zai-org":           "glm-",
+	"z-ai":              "glm-",
+	"zhipu":             "glm-",
+	"minimaxai":         "minimax-",
+	"minimax":           "minimax-",
+	"anthropic":         "claude-",
+	"openai":            "gpt-",
+	"google":            "gemini-",
+	"x-ai":              "grok-",
+	"xai":               "grok-",
+	"tencent":           "hy",
+	"xiaomi":            "mimo-",
+	"stepfun":           "step-",
+	"stepfun-ai":        "step-",
+	"bytedance":         "doubao-",
+	"bytedance-seed":    "seed-",
+	"nvidia":            "nemotron-",
+	"inclusionai":       "ling-",
+	"antdigital":        "ling-",
+	"bailing":           "ling-",
+	"meituan":           "longcat-",
+	"amazon":            "nova-",
+	"baidu":             "ernie-",
+	"meta-llama":        "llama-",
+	"meta":              "muse-",
+	"mistralai":         "mistral-",
+	"mistral":           "mistral-",
+	"cohere":            "command-",
+	"perplexity":        "sonar",
+	"upstage":           "solar-",
+	"inception":         "mercury",
+	"liquid":            "lfm-",
+	"sakana":            "fugu-",
+	"black-forest-labs": "flux",
+	"klingai":           "kling-",
+	"elevenlabs":        "eleven",
+	"recraft":           "recraft-",
+	"assemblyai":        "assemblyai-",
+	"baai":              "bge-",
 }
 
 // Only remove a known publisher prefix when the model name independently
@@ -39,16 +75,17 @@ func compositeFamilyKey(model string) string {
 	if canonical, ok := compositeKnownModelFamilies[name]; ok {
 		return canonical
 	}
-	publisher, id, qualified := strings.Cut(name, "/")
-	if !qualified {
-		return name
+	if publisher, id, qualified := strings.Cut(name, "/"); qualified && !strings.Contains(id, "/") {
+		family := compositePublisherPrefixes[publisher]
+		if family != "" && (id == family || (strings.HasPrefix(id, family) && len(id) > len(family))) {
+			name = id
+		}
 	}
-	if strings.Contains(id, "/") {
-		return name
+	if canonical, ok := compositeKnownModelFamilies[name]; ok {
+		return canonical
 	}
-	family := compositePublisherPrefixes[publisher]
-	if family != "" && strings.HasPrefix(id, family) && len(id) > len(family) {
-		return id
+	if strings.HasPrefix(name, "claude-") {
+		name = strings.ReplaceAll(name, ".", "-")
 	}
 	return name
 }

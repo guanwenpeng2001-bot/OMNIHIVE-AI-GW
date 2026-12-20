@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { cn } from './utils'
 
 export interface SkeletonProps {
@@ -10,16 +11,18 @@ export interface SkeletonProps {
   label?: string
 }
 
-withDefaults(defineProps<SkeletonProps>(), {
+const props = withDefaults(defineProps<SkeletonProps>(), {
   variant: 'line',
   lines: 1,
   columns: 4,
   label: 'Loading content'
 })
+
+const resolvedLabel = computed(() => props.label?.trim() || 'Loading content')
 </script>
 
 <template>
-  <div role="status" :aria-label="label" aria-busy="true">
+  <div role="status" :aria-label="resolvedLabel" aria-busy="true">
     <div v-if="variant === 'stat'" class="space-y-2">
       <div class="oh-skeleton-pulse h-3 w-24 rounded-oh-xs bg-oh-inset" />
       <div class="oh-skeleton-pulse h-7 w-32 rounded-oh-sm bg-oh-inset" />
@@ -72,6 +75,6 @@ withDefaults(defineProps<SkeletonProps>(), {
       />
     </div>
 
-    <span class="sr-only">{{ label }}</span>
+    <span class="sr-only">{{ resolvedLabel }}</span>
   </div>
 </template>

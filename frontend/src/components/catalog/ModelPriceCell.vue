@@ -13,6 +13,7 @@ const props = withDefaults(
     isZh?: boolean
     detailTo?: string
     seeDetailTestId?: string
+    /** @deprecated Reference price lines are removed from customer views. */
     referenceTestId?: string
     compact?: boolean
   }>(),
@@ -32,18 +33,22 @@ const emit = defineEmits<{
 
 const copy = computed(() => getCatalogCopy(props.isZh))
 
-const primarySaleRateText = computed(() => {
-  if (props.kind === 'output') return props.billing.outputDisplay
-  if (props.kind === 'pair') {
-    if (props.billing.isFree) return copy.value.billing.free
-    if (props.billing.isError) return copy.value.billing.error
-    if (props.billing.state === 'conflict') return copy.value.billing.varies
-    if (props.billing.state === 'unpriced' || props.billing.state === 'unknown') {
-      return '—'
-    }
-    return `${props.billing.inputDisplay} / ${props.billing.outputDisplay}`
-  }
-  return props.billing.inputDisplay
+const isUnpricedOrUnknown = computed(
+  () => props.billing.state === 'unpriced' || props.billing.state === 'unknown'
+)
+
+const isTieredOrPerRequestOrPartial = computed(() => {
+  const rawState = String(props.billing.state)
+  return (
+    rawState === 'tiered' ||
+    rawState === 'per_request' ||
+    rawState === 'conditional' ||
+    rawState === 'partial' ||
+    props.billing.pricingMode === 'tiered' ||
+    props.billing.pricingMode === 'per_request' ||
+    props.billing.pricingMode === 'conditional' ||
+    props.billing.pricingMode === 'partial'
+  )
 })
 
 const hasRateForKind = computed(() => {
@@ -52,32 +57,60 @@ const hasRateForKind = computed(() => {
   return Boolean(props.billing.inputRate)
 })
 
-const showSeeDetailLink = computed(() => {
-  if (!props.detailTo || !props.seeDetailTestId) return false
+const variesLabel = computed(() => {
+  if (props.kind === 'output' && props.billing.outputRate) {
+    return props.billing.outputDisplay
+  }
+  if (props.kind === 'input' && props.billing.inputRate) {
+    return props.billing.inputDisplay
+  }
+  return props.billing.modeBadge?.label ?? copy.value.billing.varies
+})
+
+const detailBadgeLabel = computed(() => {
+  const rawState = String(props.billing.state)
+  if (
+    rawState === 'tiered' ||
+    rawState === 'conditional' ||
+    props.billing.pricingMode === 'tiered' ||
+    props.billing.pricingMode === 'conditional'
+  ) {
+    return copy.value.billing.tiered
+  }
+  if (rawState === 'per_request' || props.billing.pricingMode === 'per_request') {
+    return copy.value.billing.perRequest
+  }
+  return copy.value.billing.seeDetail
+})
+
+const showDetailPricingBadge = computed(() => {
   if (props.billing.isFree || props.billing.isError || props.billing.isGroupVarying) return false
-  return !hasRateForKind.value
+  if (isUnpricedOrUnknown.value) return false
+  return !hasRateForKind.value && isTieredOrPerRequestOrPartial.value
 })
 
-const referenceLineText = computed(() => {
-  const ref = props.billing.reference
-  if (!ref) return null
-  if (props.kind === 'output') {
-    if (!ref.outputDisplay) return null
-    return `${copy.value.billing.referencePrefix} ${ref.outputDisplay} · ${ref.sourceLabel} · ${ref.disclaimer}`
+const primarySaleRateText = computed(() => {
+  if (isUnpricedOrUnknown.value) {
+    return props.compact ? '—' : copy.value.billing.unpriced
   }
+  if (props.kind === 'output') return props.billing.outputDisplay
   if (props.kind === 'pair') {
-    if (!ref.inputDisplay && !ref.outputDisplay) return null
-    const ratePart = `${ref.inputDisplay ?? '—'} / ${ref.outputDisplay ?? '—'}`
-    return `${copy.value.billing.referencePrefix} ${ratePart} · ${ref.sourceLabel} · ${ref.disclaimer}`
+    if (props.billing.isFree) return copy.value.billing.free
+    if (props.billing.isError) return copy.value.billing.error
+    if (props.billing.state === 'conflict') return copy.value.billing.varies
+    return `${props.billing.inputDisplay} / ${props.billing.outputDisplay}`
   }
-  if (!ref.inputDisplay) return null
-  return `${copy.value.billing.referencePrefix} ${ref.inputDisplay} · ${ref.sourceLabel} · ${ref.disclaimer}`
+  return props.billing.inputDisplay
 })
 
-const resolvedReferenceTestId = computed(
-  () => props.referenceTestId || `reference-price-secondary-${props.kind}`
-)
-
+const showInlineModeBadge = computed(() => {
+  if (props.compact || props.kind === 'output' || !hasRateForKind.value) return false
+  if (!props.billing.modeBadge) return false
+  return (
+    props.billing.pricingMode === 'tiered' ||
+    props.billing.pricingMode === 'per_request'
+  )
+})
 </script>
 
 <template>
@@ -117,33 +150,38 @@ const resolvedReferenceTestId = computed(
           data-testid="price-cell-varies"
           class="oh-focus-ring inline-flex items-center gap-1 rounded-oh-xs"
         >
-          <Badge tone="info" size="xs" variant="subtle">
-            {{ billing.modeBadge?.label ?? copy.billing.varies }}
+          <Badge tone="warning" size="xs" variant="subtle">
+            {{ variesLabel }}
           </Badge>
         </RouterLink>
         <span v-else data-testid="price-cell-varies" class="inline-flex items-center gap-1">
-          <Badge tone="info" size="xs" variant="subtle">
-            {{ billing.modeBadge?.label ?? copy.billing.varies }}
+          <Badge tone="warning" size="xs" variant="subtle">
+            {{ variesLabel }}
           </Badge>
         </span>
       </Tooltip>
     </div>
 
     <div
-      v-else-if="showSeeDetailLink"
+      v-else-if="showDetailPricingBadge"
       class="inline-flex flex-wrap items-center justify-end gap-1.5"
     >
-      <Tooltip :content="copy.billing.seeDetailTooltip" placement="left">
+      <Tooltip v-if="detailTo" :content="copy.billing.seeDetailTooltip" placement="left">
         <RouterLink
           :to="detailTo"
-          :data-testid="seeDetailTestId"
+          :data-testid="seeDetailTestId || undefined"
           class="oh-focus-ring inline-flex rounded-oh-xs"
         >
-          <Badge tone="unknown" size="xs" variant="subtle">
-            {{ billing.state === 'unpriced' ? `${copy.billing.unpriced} · ${copy.billing.seeDetail}` : copy.billing.seeDetail }}
+          <Badge tone="info" size="xs" variant="subtle">
+            {{ detailBadgeLabel }}
           </Badge>
         </RouterLink>
       </Tooltip>
+      <span v-else :data-testid="seeDetailTestId || undefined" class="inline-flex">
+        <Badge tone="info" size="xs" variant="subtle">
+          {{ detailBadgeLabel }}
+        </Badge>
+      </span>
     </div>
 
     <div v-else class="inline-flex flex-wrap items-baseline justify-end gap-1.5">
@@ -151,39 +189,21 @@ const resolvedReferenceTestId = computed(
         data-testid="price-cell-primary"
         class="font-mono tabular-nums"
         :class="
-          hasRateForKind
+          hasRateForKind && !isUnpricedOrUnknown
             ? 'font-medium text-oh-primary'
             : 'text-oh-muted'
         "
       >
-        {{
-          !hasRateForKind && billing.state === 'unpriced' && !compact
-            ? copy.billing.unpriced
-            : primarySaleRateText
-        }}
+        {{ primarySaleRateText }}
       </span>
       <Badge
-        v-if="
-          !compact &&
-          kind !== 'output' &&
-          hasRateForKind &&
-          billing.modeBadge &&
-          billing.pricingMode !== 'per_token'
-        "
+        v-if="showInlineModeBadge"
         tone="info"
         size="xs"
         variant="outline"
       >
-        {{ billing.modeBadge.label }}
+        {{ billing.modeBadge?.label }}
       </Badge>
     </div>
-
-    <p
-      v-if="referenceLineText"
-      :data-testid="resolvedReferenceTestId"
-      class="max-w-full break-words text-[11px] leading-tight text-oh-muted sm:max-w-[22rem]"
-    >
-      {{ referenceLineText }}
-    </p>
   </div>
 </template>

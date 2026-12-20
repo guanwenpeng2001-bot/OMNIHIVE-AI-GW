@@ -1,0 +1,305 @@
+{
+  "relay_priority": [
+    "cursor",
+    "antigravity",
+    "workbuddy",
+    "commandcode",
+    "openrouter",
+    "kilo",
+    "opencode_go"
+  ],
+  "relay_equivalences": {
+    "glm-5p3": "glm-5.3",
+    "glm-5p3-flash": "glm-5.3-flash",
+    "k3": "kimi-k3",
+    "k3.1-pro": "kimi-k3.1-pro",
+    "kimi-k3-1": "kimi-k3.1-pro",
+    "k3.1-pro-highspeed": "kimi-k3.1-pro-highspeed",
+    "hy4std": "hy4",
+    "hy4flash": "hy4-flash",
+    "qwen-2.5-72b-instruct": "qwen2.5-72b-instruct",
+    "qwen-2.5-coder-32b-instruct": "qwen2.5-coder-32b-instruct"
+  },
+  "vendors": [
+    {
+      "slug": "openai",
+      "display_name": "OpenAI",
+      "models_dev_providers": ["openai"],
+      "openrouter_publishers": ["openai"],
+      "native_platform": "openai",
+      "openrouter_prefix": "openai",
+      "supplement": [
+        "codex-auto-review"
+      ]
+    },
+    {
+      "slug": "anthropic",
+      "display_name": "Anthropic",
+      "models_dev_providers": ["anthropic"],
+      "models_dev_labs": ["anthropic"],
+      "openrouter_publishers": ["anthropic"],
+      "native_platform": "anthropic",
+      "openrouter_prefix": "anthropic",
+      "allow_messages_dispatch": true
+    },
+    {
+      "slug": "google",
+      "display_name": "Google",
+      "models_dev_providers": ["google"],
+      "openrouter_publishers": ["google"],
+      "native_platform": "gemini",
+      "openrouter_prefix": "google"
+    },
+    {
+      "slug": "xai",
+      "display_name": "xAI",
+      "models_dev_providers": ["xai"],
+      "openrouter_publishers": ["x-ai"],
+      "native_platform": "grok",
+      "openrouter_prefix": "x-ai"
+    },
+    {
+      "slug": "deepseek",
+      "display_name": "DeepSeek",
+      "models_dev_providers": ["deepseek"],
+      "openrouter_publishers": ["deepseek"],
+      "native_platform": "deepseek",
+      "openrouter_prefix": "deepseek"
+    },
+    {
+      "slug": "moonshot",
+      "display_name": "Moonshot AI (Kimi)",
+      "models_dev_providers": [
+        "moonshotai",
+        "moonshotai-cn"
+      ],
+      "models_dev_labs": ["moonshotai"],
+      "openrouter_publishers": ["moonshotai"],
+      "native_platform": "kimi",
+      "openrouter_prefix": "moonshotai"
+    },
+    {
+      "slug": "zhipu",
+      "display_name": "Zhipu GLM",
+      "models_dev_providers": [
+        "zhipuai",
+        "zai"
+      ],
+      "models_dev_labs": ["zhipuai"],
+      "openrouter_publishers": ["z-ai"],
+      "native_platform": "zhipu",
+      "openrouter_prefix": "z-ai"
+    },
+    {
+      "slug": "alibaba",
+      "display_name": "Alibaba Qwen",
+      "models_dev_providers": ["alibaba", "alibaba-cn"],
+      "openrouter_publishers": ["qwen", "alibaba"],
+      "native_platform": "qianwen",
+      "openrouter_prefix": "qwen"
+    },
+    {
+      "slug": "minimax",
+      "display_name": "MiniMax",
+      "models_dev_providers": ["minimax", "minimax-cn"],
+      "models_dev_labs": ["minimax"],
+      "openrouter_publishers": ["minimax"],
+      "native_platform": "minimax",
+      "openrouter_prefix": "minimax"
+    },
+    {
+      "slug": "mistral",
+      "display_name": "Mistral",
+      "models_dev_providers": ["mistral"],
+      "openrouter_publishers": ["mistralai"],
+      "native_platform": "mistral",
+      "openrouter_prefix": "mistralai"
+    },
+    {
+      "slug": "tencent",
+      "display_name": "Tencent Hunyuan",
+      "models_dev_providers": ["tencent-tokenhub"],
+      "models_dev_labs": ["tencent"],
+      "openrouter_publishers": ["tencent"],
+      "native_platform": "hunyuan",
+      "openrouter_prefix": "tencent"
+    },
+    {
+      "slug": "bytedance",
+      "display_name": "ByteDance",
+      "models_dev_providers": [
+        "volcengine",
+        "byteplus"
+      ],
+      "models_dev_labs": ["bytedance-seed"],
+      "openrouter_publishers": ["bytedance-seed", "bytedance"],
+      "native_platform": "volcengine",
+      "openrouter_prefix": "bytedance-seed"
+    },
+    {
+      "slug": "baidu",
+      "display_name": "Baidu ERNIE",
+      "models_dev_providers": [],
+      "models_dev_labs": ["baidu"],
+      "openrouter_publishers": ["baidu"],
+      "native_platform": "qianfan",
+      "openrouter_prefix": "baidu",
+      "supplement": [
+        "ernie-4.5-turbo-128k",
+        "ernie-4.5-turbo-vl-32k",
+        "ernie-x1-turbo-32k"
+      ]
+    },
+    {
+      "slug": "xiaomi",
+      "display_name": "Xiaomi MiMo",
+      "models_dev_providers": ["xiaomi"],
+      "models_dev_labs": ["xiaomi"],
+      "openrouter_publishers": ["xiaomi"],
+      "native_platform": "mimo",
+      "openrouter_prefix": "xiaomi"
+    },
+    {
+      "slug": "stepfun",
+      "display_name": "StepFun",
+      "models_dev_providers": ["stepfun"],
+      "models_dev_labs": ["stepfun"],
+      "openrouter_publishers": ["stepfun"],
+      "native_platform": "stepfun_api",
+      "openrouter_prefix": "stepfun"
+    },
+    {
+      "slug": "nvidia",
+      "display_name": "NVIDIA",
+      "models_dev_providers": ["nvidia"],
+      "openrouter_publishers": ["nvidia"],
+      "native_platform": "nvidia",
+      "openrouter_prefix": "nvidia"
+    },
+    {
+      "slug": "ant",
+      "display_name": "Ant Ling",
+      "models_dev_providers": ["bailing"],
+      "models_dev_labs": ["inclusionai"],
+      "openrouter_publishers": ["inclusionai"],
+      "native_platform": "bailing",
+      "openrouter_prefix": "inclusionai"
+    },
+    {
+      "slug": "meituan",
+      "display_name": "Meituan LongCat",
+      "models_dev_providers": ["longcat"],
+      "models_dev_labs": ["meituan"],
+      "openrouter_publishers": ["meituan"],
+      "native_platform": "longcat",
+      "openrouter_prefix": "meituan"
+    },
+    {
+      "slug": "amazon",
+      "display_name": "Amazon",
+      "models_dev_providers": ["nova"],
+      "openrouter_publishers": ["amazon"],
+      "native_platform": "",
+      "openrouter_prefix": "amazon"
+    },
+    {
+      "slug": "meta",
+      "display_name": "Meta",
+      "models_dev_providers": ["meta"],
+      "openrouter_publishers": ["meta", "meta-llama"],
+      "native_platform": "",
+      "openrouter_prefix": "meta-llama"
+    },
+    {
+      "slug": "cohere",
+      "display_name": "Cohere",
+      "models_dev_providers": ["cohere"],
+      "openrouter_publishers": ["cohere"],
+      "native_platform": "",
+      "openrouter_prefix": "cohere"
+    },
+    {
+      "slug": "perplexity",
+      "display_name": "Perplexity",
+      "models_dev_providers": ["perplexity"],
+      "models_dev_labs": ["perplexity"],
+      "openrouter_publishers": ["perplexity"],
+      "native_platform": "",
+      "openrouter_prefix": "perplexity"
+    },
+    {
+      "slug": "upstage",
+      "display_name": "Upstage",
+      "models_dev_providers": ["upstage"],
+      "openrouter_publishers": ["upstage"],
+      "native_platform": "",
+      "openrouter_prefix": "upstage"
+    },
+    {
+      "slug": "inception",
+      "display_name": "Inception",
+      "models_dev_providers": ["inception"],
+      "openrouter_publishers": ["inception"],
+      "native_platform": "",
+      "openrouter_prefix": "inception"
+    },
+    {
+      "slug": "arcee",
+      "display_name": "Arcee",
+      "models_dev_providers": ["arcee"],
+      "openrouter_publishers": ["arcee-ai"],
+      "native_platform": "",
+      "openrouter_prefix": "arcee-ai"
+    },
+    {
+      "slug": "liquid",
+      "display_name": "Liquid AI",
+      "models_dev_providers": ["liquid"],
+      "openrouter_publishers": ["liquid"],
+      "native_platform": "",
+      "openrouter_prefix": "liquid"
+    },
+    {
+      "slug": "sakana",
+      "display_name": "Sakana AI",
+      "models_dev_providers": [],
+      "openrouter_publishers": ["sakana"],
+      "native_platform": "",
+      "openrouter_prefix": "sakana"
+    },
+    {"slug": "aion-labs", "display_name": "Aion Labs", "openrouter_publishers": ["aion-labs"]},
+    {"slug": "assemblyai", "display_name": "AssemblyAI", "openrouter_publishers": ["assemblyai"]},
+    {"slug": "baai", "display_name": "BAAI", "openrouter_publishers": ["baai"]},
+    {"slug": "black-forest-labs", "display_name": "Black Forest Labs", "openrouter_publishers": ["black-forest-labs"]},
+    {"slug": "deepgram", "display_name": "Deepgram", "openrouter_publishers": ["deepgram"]},
+    {"slug": "elevenlabs", "display_name": "ElevenLabs", "models_dev_providers": ["elevenlabs"], "openrouter_publishers": ["elevenlabs"]},
+    {"slug": "elorian", "display_name": "Elorian", "openrouter_publishers": ["elorian"]},
+    {"slug": "fireworks", "display_name": "Fireworks AI", "openrouter_publishers": ["fireworks"]},
+    {"slug": "fish-audio", "display_name": "Fish Audio", "openrouter_publishers": ["fish-audio"]},
+    {"slug": "heygen", "display_name": "HeyGen", "openrouter_publishers": ["heygen"]},
+    {"slug": "ibm", "display_name": "IBM Granite", "openrouter_publishers": ["ibm-granite"]},
+    {"slug": "inference-net", "display_name": "Inference.net", "openrouter_publishers": ["inference-net"]},
+    {"slug": "juice", "display_name": "Juice", "openrouter_publishers": ["juice"]},
+    {"slug": "klingai", "display_name": "Kling AI", "models_dev_providers": ["klingai"]},
+    {"slug": "kt", "display_name": "KT", "openrouter_publishers": ["kt"]},
+    {"slug": "microsoft", "display_name": "Microsoft", "openrouter_publishers": ["microsoft"]},
+    {"slug": "morph", "display_name": "Morph", "models_dev_providers": ["morph"], "openrouter_publishers": ["morph"]},
+    {"slug": "motif-technologies", "display_name": "Motif Technologies", "openrouter_publishers": ["motif-technologies"]},
+    {"slug": "nex-agi", "display_name": "Nex AGI", "openrouter_publishers": ["nex-agi"]},
+    {"slug": "nous-research", "display_name": "Nous Research", "openrouter_publishers": ["nousresearch"]},
+    {"slug": "particle-ai", "display_name": "Particle AI", "openrouter_publishers": ["particle-ai"]},
+    {"slug": "perceptron", "display_name": "Perceptron", "openrouter_publishers": ["perceptron"]},
+    {"slug": "prime-intellect", "display_name": "Prime Intellect", "openrouter_publishers": ["prime-intellect"]},
+    {"slug": "prism-ml", "display_name": "Prism ML", "openrouter_publishers": ["prism-ml"]},
+    {"slug": "radixark", "display_name": "RadixArk", "openrouter_publishers": ["radixark"]},
+    {"slug": "recraft", "display_name": "Recraft", "openrouter_publishers": ["recraft"]},
+    {"slug": "reflection", "display_name": "Reflection AI", "openrouter_publishers": ["reflection"]},
+    {"slug": "reka", "display_name": "Reka", "openrouter_publishers": ["rekaai"]},
+    {"slug": "relace", "display_name": "Relace", "openrouter_publishers": ["relace"]},
+    {"slug": "ricursiveai", "display_name": "Ricursive Intelligence", "openrouter_publishers": ["ricursiveai"]},
+    {"slug": "runway", "display_name": "Runway", "openrouter_publishers": ["runway"]},
+    {"slug": "scaledown", "display_name": "ScaleDown", "openrouter_publishers": ["scaledown"]},
+    {"slug": "thinking-machines", "display_name": "Thinking Machines Lab", "models_dev_providers": ["thinkingmachines"], "openrouter_publishers": ["thinkingmachines"]},
+    {"slug": "writer", "display_name": "WRITER", "openrouter_publishers": ["writer"]}
+  ]
+}

@@ -125,6 +125,12 @@ func (s *ScheduledTestRunnerService) runCatalogRefresh() {
 	s.refreshDueCatalogs(ctx, time.Now())
 }
 
+func (s *ScheduledTestRunnerService) runVendorCatalogRefresh() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	s.vendorCatalogSyncSvc.MaybeRunScheduled(ctx, time.Now(), s.catalogRefreshInterval)
+}
+
 func (s *ScheduledTestRunnerService) refreshDueCatalogs(ctx context.Context, now time.Time) {
 	repo := s.accountTestSvc.accountRepo
 	list := repo.ListActive

@@ -53,6 +53,17 @@ func TestCatalogOnlyPresentationKeepsRoutingAndPricesSeparate(t *testing.T) {
 	}
 }
 
+func TestDescriptiveTaskDoesNotGrantCallableCapabilities(t *testing.T) {
+	detail := projectModel(Perspective{}, Candidate{
+		Provider: "openrouter", Model: "catalog-video-fixture", DescriptiveTask: "video",
+		Offers: []Offer{{CatalogOnly: true}},
+	}, nil, Window{}, Metrics{})
+	require.Contains(t, detail.Model.Modalities, "video")
+	require.Empty(t, detail.Model.Actions)
+	require.Empty(t, detail.Capabilities)
+	require.Equal(t, "catalog_only", detail.Model.AvailabilityState)
+}
+
 func TestCatalogTaskPresentation(t *testing.T) {
 	for _, tc := range []struct{ task, modality, action string }{
 		{"text_generation", "text", "text.chat"}, {"code_generation", "text", "text.chat"},

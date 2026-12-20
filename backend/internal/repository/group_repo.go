@@ -81,14 +81,18 @@ func (r *groupRepository) Create(ctx context.Context, groupIn *service.Group) er
 	if groupIn == nil {
 		return errors.New("group is nil")
 	}
-	tx, err := r.client.Tx(ctx)
-	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
-		return err
-	}
-	txClient := r.client
-	if tx != nil {
-		defer func() { _ = tx.Rollback() }()
-		txClient = tx.Client()
+	txClient := clientFromContext(ctx, r.client)
+	var tx *dbent.Tx
+	if dbent.TxFromContext(ctx) == nil {
+		var err error
+		tx, err = r.client.Tx(ctx)
+		if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
+			return err
+		}
+		if tx != nil {
+			defer func() { _ = tx.Rollback() }()
+			txClient = tx.Client()
+		}
 	}
 
 	// Publish generated fields only after the owned transaction commits.
@@ -301,7 +305,7 @@ func (r *groupRepository) GetByID(ctx context.Context, id int64) (*service.Group
 
 func (r *groupRepository) GetByIDLite(ctx context.Context, id int64) (*service.Group, error) {
 	// AccountCount is intentionally not loaded here; use GetByID when needed.
-	m, err := r.client.Group.Query().
+	m, err := clientFromContext(ctx, r.client).Group.Query().
 		Where(group.IDEQ(id)).
 		Only(ctx)
 	if err != nil {
@@ -319,14 +323,18 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 	if err != nil {
 		return fmt.Errorf("marshal group model pricing: %w", err)
 	}
-	tx, err := r.client.Tx(ctx)
-	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
-		return err
-	}
-	txClient := r.client
-	if tx != nil {
-		defer func() { _ = tx.Rollback() }()
-		txClient = tx.Client()
+	txClient := clientFromContext(ctx, r.client)
+	var tx *dbent.Tx
+	if dbent.TxFromContext(ctx) == nil {
+		var err error
+		tx, err = r.client.Tx(ctx)
+		if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
+			return err
+		}
+		if tx != nil {
+			defer func() { _ = tx.Rollback() }()
+			txClient = tx.Client()
+		}
 	}
 	builder := txClient.Group.UpdateOneID(groupIn.ID).
 		SetName(groupIn.Name).
@@ -512,7 +520,7 @@ func (r *groupRepository) List(ctx context.Context, params pagination.Pagination
 }
 
 func (r *groupRepository) ListWithFilters(ctx context.Context, params pagination.PaginationParams, platform, status, search string, isExclusive *bool) ([]service.Group, *pagination.PaginationResult, error) {
-	q := r.client.Group.Query()
+	q := clientFromContext(ctx, r.client).Group.Query()
 	return r.listWithFiltersQuery(ctx, q, params, platform, status, search, isExclusive)
 }
 
@@ -826,7 +834,7 @@ func (r *groupRepository) ListActiveByPlatform(ctx context.Context, platform str
 }
 
 func (r *groupRepository) ExistsByName(ctx context.Context, name string) (bool, error) {
-	return r.client.Group.Query().Where(group.NameEQ(name)).Exist(ctx)
+	return clientFromContext(ctx, r.client).Group.Query().Where(group.NameEQ(name)).Exist(ctx)
 }
 
 // ExistsByIDs 批量检查分组是否存在（仅检查未软删除记录）。
@@ -854,11 +862,10 @@ func (r *groupRepository) ExistsByIDs(ctx context.Context, ids []int64) (map[int
 		return result, nil
 	}
 
-	rows, err := r.sql.QueryContext(ctx, `
+	rows, err := clientFromContext(ctx, r.client).QueryContext(ctx, `
 		SELECT id
 		FROM groups
-		WHERE id = ANY($1) AND deleted_at IS NULL
-	`, pq.Array(uniqueIDs))
+		WHERE id = ANY($1) AND deleted_at IS NULL AND `+workspacePredicate(ctx, "workspace_id"), pq.Array(uniqueIDs))
 	if err != nil {
 		return nil, err
 	}
@@ -1060,7 +1067,11 @@ func (r *groupRepository) loadAccountCounts(ctx context.Context, groupIDs []int6
 		return counts, nil
 	}
 
-	rows, err := r.sql.QueryContext(
+	reader := r.sql
+	if tx := dbent.TxFromContext(ctx); tx != nil {
+		reader = tx
+	}
+	rows, err := reader.QueryContext(
 		ctx,
 		fmt.Sprintf(`SELECT ag.group_id,
 			COUNT(*) FILTER (WHERE a.deleted_at IS NULL) AS total,

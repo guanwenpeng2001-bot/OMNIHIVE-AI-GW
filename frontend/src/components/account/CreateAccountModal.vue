@@ -1498,6 +1498,15 @@
       <div v-if="!supplierSelectionIncomplete && form.type === 'apikey' && form.platform !== 'antigravity' && form.platform !== 'cursor' && form.platform !== 'workbuddy'" class="space-y-4">
         <CompatibleProviderFields v-if="selectedCompatibleProvider" :provider="selectedCompatibleProvider" v-model="compatibleDraft" @reset-secret="apiKeyValue = ''" />
         <div v-else-if="!isMultiProtocolPlatform || apiProtocol !== 'adaptive'">
+          <label v-if="form.platform === 'openai'" class="mb-3 block">
+            <span class="input-label">{{ t('admin.accounts.compatibleEndpoint') }}</span>
+            <select class="input" :value="selectedCompatibleBase" @change="selectCompatibleBase">
+              <option value="" disabled>{{ t('admin.accounts.customEndpoint') }}</option>
+              <option v-for="preset in openAICompatibleBases" :key="preset.id" :value="preset.id">
+                {{ preset.name }} · {{ preset.url }}
+              </option>
+            </select>
+          </label>
           <label class="input-label">{{ t('admin.accounts.baseUrl') }}</label>
           <input
             v-model="apiKeyBaseUrl" data-account-field="apiKeyBaseUrl"
@@ -3677,6 +3686,7 @@ import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.
 import QuotaLimitCard from '@/components/account/QuotaLimitCard.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import GrokBaseUrlPresets from '@/components/account/GrokBaseUrlPresets.vue'
+import compatibleBasePresets from '@/constants/openAICompatibleBases.json'
 import CnBaseUrlPresets from '@/components/account/CnBaseUrlPresets.vue'
 import { CONCRETE_PLATFORM_OPTIONS, CHAT_PLATFORM_BASE_URLS, isChatOnlyPlatform } from '@/constants/platforms'
 import OpenCodeGoProtocolRulesEditor from '@/components/account/OpenCodeGoProtocolRulesEditor.vue'
@@ -3936,6 +3946,18 @@ const accountCategory = ref<'oauth-based' | 'apikey' | 'bedrock' | 'service_acco
 const addMethod = ref<AddMethod>('oauth') // For oauth-based: 'oauth' or 'setup-token'
 const apiKeyBaseUrl = ref('https://api.anthropic.com')
 const apiKeyValue = ref('')
+const openAICompatibleBases = [{ id: 'openai', name: 'OpenAI', url: 'https://api.openai.com' }, ...compatibleBasePresets]
+const selectedCompatibleBase = computed(() => openAICompatibleBases.find(preset => preset.url === apiKeyBaseUrl.value)?.id ?? '')
+function selectCompatibleBase(event: Event) {
+  const id = (event.target as HTMLSelectElement).value
+  const preset = openAICompatibleBases.find(item => item.id === id)
+  if (!preset || preset.url === apiKeyBaseUrl.value) return
+  // Never forward a previously entered credential to a different service.
+  resetSupplierConnection()
+  openAICompactModelMappings.value = []
+  apiKeyBaseUrl.value = preset.url
+  openAIResponsesMode.value = id === 'openai' ? 'auto' : 'force_chat_completions'
+}
 const upstreamBillingAutoProbeEnabled = ref(true)
 
 // ── 国产供应商（Kimi / Zhipu / DeepSeek）账号类型、API 协议与端点 ──

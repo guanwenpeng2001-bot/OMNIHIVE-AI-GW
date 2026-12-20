@@ -16,7 +16,7 @@ services:
   # OmniHive Application
   # ===========================================================================
   omnihive:
-    image: ghcr.io/guanwenpeng2001-bot/omnihive-ai-gw:${OMNIHIVE_IMAGE_TAG:-v0.3.15}
+    image: ghcr.io/guanwenpeng2001-bot/omnihive-ai-gw:${OMNIHIVE_IMAGE_TAG:-v0.3.16}
     container_name: omnihive
     restart: unless-stopped
     # main.go grants shutdownApplication 20s; keep 10s for transport cleanup.
@@ -70,6 +70,10 @@ services:
       - OMNIHIVE_PPROF=${OMNIHIVE_PPROF-${SUB2API_PPROF:-}}
       - ENABLE_SERVER_TIMING=${ENABLE_SERVER_TIMING:-false}
       - RUN_MODE=${RUN_MODE:-standard}
+      - MODEL_CATALOG_REFRESH_ENABLED=${MODEL_CATALOG_REFRESH_ENABLED:-false}
+      - MODEL_CATALOG_REFRESH_INTERVAL_MINUTES=${MODEL_CATALOG_REFRESH_INTERVAL_MINUTES:-360}
+      - GATEWAY_VENDOR_CATALOG_SYNC_ENABLED=${GATEWAY_VENDOR_CATALOG_SYNC_ENABLED:-false}
+      - GATEWAY_VENDOR_CATALOG_SYNC_AGGREGATE_GROUP=${GATEWAY_VENDOR_CATALOG_SYNC_AGGREGATE_GROUP:-omni-all}
       - UPDATE_GITHUB_TOKEN=${UPDATE_GITHUB_TOKEN:-}
       - ALIPAY_MOBILE_PRECREATE_DEEP_LINK=${ALIPAY_MOBILE_PRECREATE_DEEP_LINK:-}
 

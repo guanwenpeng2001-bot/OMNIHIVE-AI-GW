@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/domain"
 )
 
 const SnapshotTTL = 15 * time.Minute
@@ -158,6 +160,7 @@ func Project(p Perspective, input Input, window Window, asOf time.Time) Snapshot
 func projectModel(p Perspective, m Candidate, entries []RegistryModel, w Window, metrics Metrics) Detail {
 	summary := Summary{
 		ID: StableID(m.Provider, m.Model), Model: m.Model, DisplayName: m.Model, Provider: m.Provider,
+		Vendor:   domain.PublicModelVendor(m.Model, m.Provider),
 		Maturity: "unknown", CatalogState: "listed", AccessState: "requires_scope", RouteState: "requires_scope",
 		Modalities: []string{}, Protocols: []string{}, Actions: []string{}, Regions: []string{}, EvidenceState: "unknown",
 	}
@@ -262,6 +265,8 @@ func projectModel(p Perspective, m Candidate, entries []RegistryModel, w Window,
 	d.CommonFacts = &common
 	d.Model.Context = common.Context
 	d.Model.Modalities = append(d.Model.Modalities, common.Modalities...)
+	modalities, _ := TaskPresentation(m.DescriptiveTask)
+	d.Model.Modalities = append(d.Model.Modalities, modalities...)
 	d.Model.Source = sourceAxis(p, len(entries) > 0, m.Offers, d.Provenance)
 	availability, legacy := projectAvailability(p, m.Offers, d.Model.Source)
 	d.Model.Availability, d.Model.AvailabilityState = &availability, legacy

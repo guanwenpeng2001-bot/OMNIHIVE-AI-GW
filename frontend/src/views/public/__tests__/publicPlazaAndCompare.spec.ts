@@ -98,7 +98,7 @@ afterEach(() => {
 })
 
 describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
-  it('recalculates interactive scenario cost and renders metrics.window + metrics.source in PublicCompareView', async () => {
+  it('auto-recalculates interactive scenario cost with debounce and omits internal telemetry metadata in PublicCompareView', async () => {
     apiGetMock.mockResolvedValueOnce({
       data: { items: sampleCatalogItems, next_cursor: null }
     })
@@ -191,22 +191,30 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
       }
     })
 
-    // Renders metrics.window, metrics.source, and sample count (requests)
-    const windowRow = wrapper.get('tr[data-metric-key="metrics-window"]')
-    expect(windowRow.text()).toContain('24h (2026-11-19 → 2026-11-20)')
-    const sourceRow = wrapper.get('tr[data-metric-key="metrics-source"]')
-    expect(sourceRow.text()).toContain('Gateway live traffic')
-    expect(sourceRow.text()).toContain('Unobserved')
-    const requestsRow = wrapper.get('tr[data-metric-key="metrics-requests"]')
-    expect(requestsRow.text()).toContain('1,420')
+    // Internal telemetry metadata rows and jargon are removed
+    expect(wrapper.find('tr[data-metric-key="metrics-window"]').exists()).toBe(false)
+    expect(wrapper.find('tr[data-metric-key="metrics-source"]').exists()).toBe(false)
+    expect(wrapper.find('tr[data-metric-key="metrics-requests"]').exists()).toBe(false)
+    for (const forbidden of ['Gateway live traffic', 'Unobserved', 'Undeclared', 'cat_v1', 'snapshot']) {
+      expect(wrapper.text()).not.toContain(forbidden)
+    }
 
-    // Update scenario calculator inputs and recalculate
-    await wrapper.get('[data-testid="scenario-input-tokens"]').setValue('50000')
-    await wrapper.get('[data-testid="scenario-cached-tokens"]').setValue('10000')
-    await wrapper.get('[data-testid="scenario-output-tokens"]').setValue('5000')
-    await wrapper.get('[data-testid="scenario-request-count"]').setValue('250')
-    await wrapper.get('[data-testid="scenario-recalculate"]').trigger('click')
-    await flushPromises()
+    // New capability rows & live performance metrics render cleanly
+    expect(wrapper.get('tr[data-metric-key="modalities"]').text()).toContain('Text, Image')
+    expect(wrapper.get('tr[data-metric-key="prompt-caching"]').text()).toContain('Supported')
+
+    // Update scenario calculator inputs — auto-recalculates after 250ms debounce
+    vi.useFakeTimers()
+    try {
+      await wrapper.get('[data-testid="scenario-input-tokens"]').setValue('50000')
+      await wrapper.get('[data-testid="scenario-cached-tokens"]').setValue('10000')
+      await wrapper.get('[data-testid="scenario-output-tokens"]').setValue('5000')
+      await wrapper.get('[data-testid="scenario-request-count"]').setValue('250')
+      vi.advanceTimersByTime(300)
+      await flushPromises()
+    } finally {
+      vi.useRealTimers()
+    }
 
     expect(apiPostMock).toHaveBeenLastCalledWith('/api/v2/public/models/compare', {
       model_ids: [MODEL_A_ID, MODEL_B_ID],
@@ -252,7 +260,10 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     expect(listWrapper.text()).toContain('$0.075')
     expect(listWrapper.text()).toContain('$0.30')
 
-    // Click region=eu and retention=zero filters
+    // Open More filters popover, then click region=eu and retention=zero filters
+    await listWrapper.get('[data-testid="filter-more-toggle"]').trigger('click')
+    await flushPromises()
+
     await listWrapper.get('[data-testid="filter-region-eu"]').trigger('click')
     await flushPromises()
     expect(apiGetMock).toHaveBeenLastCalledWith(
@@ -297,6 +308,9 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     expect(detailWrapper.text()).toContain('Gemini 3.8 Flash')
     expect(detailWrapper.text()).toContain('$0.075')
     expect(detailWrapper.text()).toContain('$0.30')
+    expect(detailWrapper.text()).not.toContain('pv_20261120')
+    expect(detailWrapper.text()).not.toContain('Undeclared')
+    expect(detailWrapper.text()).not.toContain('Unobserved')
   })
 
   it('does not override backend unpriced quote with local estimate in PublicCompareView', async () => {
@@ -345,11 +359,11 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     wrappers.push(wrapper)
     await flushPromises()
 
-    const quoteRow = wrapper.findAll('tr').find((tr) => tr.text().includes('Scenario quote'))
-    expect(quoteRow).toBeTruthy()
-    expect(quoteRow!.text()).toContain('Unpriced')
-    expect(quoteRow!.text()).toContain('$0.036')
-    expect(quoteRow!.text()).not.toContain('$0.0135')
+    const quoteRow = wrapper.get('tr[data-metric-key="scenario-quote"]')
+    expect(quoteRow.text()).toContain('Estimated cost')
+    expect(quoteRow.text()).toContain('Pricing TBD')
+    expect(quoteRow.text()).toContain('$0.036')
+    expect(quoteRow.text()).not.toContain('$0.0135')
   })
 
   it('does not render $0.00 breakdown in PublicPricingView when output rate is missing', async () => {
@@ -490,29 +504,31 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
         params: expect.objectContaining({ availability_state: 'live', sort: 'availability', limit: 100 })
       })
     )
-    // Default filter is availability_state=live (no catalog_only flood on first load)
-    expect(wrapper.text()).toContain('Available')
+    // Default filter is availability_state=live (no catalog_only flood on first load; redundant Available badge omitted on live-only table)
     expect(wrapper.text()).toContain('GPT-4o')
     expect(wrapper.text()).not.toContain('GPT Image 1')
     expect(wrapper.text()).not.toContain('On demand')
     // When next_cursor is present, pill numeric counts must NOT show misleading unloaded counts
-    expect(wrapper.get('[data-testid="modality-pill-audio"]').text()).toBe('Audio & Speech')
+    expect(wrapper.get('[data-testid="modality-pill-audio"]').text()).toBe('Audio')
 
-    // Switching to All reveals Catalog Only + secondary pi reference price without raw pi-ai
-    await wrapper.get('[data-testid="availability-pill-all"]').trigger('click')
+    // Toggling Include unavailable models in More filters reveals Not available models while suppressing third-party reference prices
+    await wrapper.get('[data-testid="filter-more-toggle"]').trigger('click')
     await flushPromises()
-    expect(wrapper.text()).toContain('Catalog Only')
-    expect(wrapper.text()).toContain('Ref $5.00')
-    expect(wrapper.text()).toContain('Community Catalog (pi)')
-    expect(wrapper.text()).toContain('Non-settlement')
-    expect(wrapper.text()).not.toContain('pi-ai')
-    expect(wrapper.text()).not.toContain('On demand')
+    await wrapper.get('[data-testid="filter-include-coming-soon"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Available')
+    expect(wrapper.text()).toContain('Not available')
+    expect(wrapper.text()).not.toContain('Catalog Only')
+    for (const forbidden of ['Ref $5.00', 'Community Catalog', 'Non-settlement', 'pi-ai', 'On demand', 'Undeclared', 'Unobserved']) {
+      expect(wrapper.text()).not.toContain(forbidden)
+    }
     expect(wrapper.find('[data-testid="modality-badge-image"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="modality-badge-video"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="modality-badge-embedding"]').exists()).toBe(true)
     expect(modalityLabel('3d')).toBe('3D')
 
-    await wrapper.get('[data-testid="availability-pill-live"]').trigger('click')
+    // Toggle back to live-only
+    await wrapper.get('[data-testid="filter-include-coming-soon"]').trigger('click')
     await flushPromises()
     expect(apiGetMock).toHaveBeenLastCalledWith(
       '/api/v2/public/models',
@@ -523,7 +539,8 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     expect(wrapper.text()).toContain('GPT-4o')
     expect(wrapper.text()).not.toContain('GPT Image 1')
 
-    await wrapper.get('[data-testid="availability-pill-all"]').trigger('click')
+    // Toggle Include unavailable models back on to test capability filters across all models
+    await wrapper.get('[data-testid="filter-include-coming-soon"]').trigger('click')
     await flushPromises()
 
     await wrapper.get('[data-testid="modality-pill-image"]').trigger('click')
@@ -565,7 +582,7 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     expect(wrapper.text()).toContain('GPT-4o')
     expect(wrapper.text()).toContain('Veo 2.0')
 
-    // Also verify PublicModelDetailView renders catalog_only badge & modality badges
+    // Also verify PublicModelDetailView renders Not available badge, modality badges, and hides empty telemetry/lifecycle
     apiGetMock.mockReset()
     apiGetMock.mockResolvedValueOnce({
       data: {
@@ -584,24 +601,21 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     await flushPromises()
 
     expect(detailWrapper.get('[data-testid="detail-availability-badge-catalog_only"]').text()).toContain(
-      'Catalog Only'
+      'Not available'
     )
     expect(detailWrapper.get('[data-testid="detail-modality-badge-image"]').text()).toContain('Image')
-    expect(detailWrapper.text()).toContain('Ref $5.00')
-    expect(detailWrapper.text()).toContain('Community Catalog (pi)')
-    expect(detailWrapper.text()).toContain('Non-settlement')
-    expect(detailWrapper.text()).not.toContain('pi-ai')
-    expect(detailWrapper.text()).not.toContain('On demand')
-    // Strict 6-section IA markers & collapsed quickstart for non-live models
+    for (const forbidden of ['Ref $5.00', 'Community Catalog', 'Non-settlement', 'pi-ai', 'On demand', 'Undeclared', 'Unobserved']) {
+      expect(detailWrapper.text()).not.toContain(forbidden)
+    }
     expect(detailWrapper.find('[data-testid="detail-section-pricing"]').exists()).toBe(true)
     expect(detailWrapper.find('[data-testid="detail-section-capabilities"]').exists()).toBe(true)
     expect(detailWrapper.find('[data-testid="detail-section-quickstart"]').exists()).toBe(true)
-    expect(detailWrapper.find('[data-testid="detail-section-lifecycle"]').exists()).toBe(true)
-    expect(detailWrapper.find('[data-testid="detail-section-telemetry"]').exists()).toBe(true)
+    expect(detailWrapper.find('[data-testid="detail-section-lifecycle"]').exists()).toBe(false)
+    expect(detailWrapper.find('[data-testid="detail-section-telemetry"]').exists()).toBe(false)
     expect(detailWrapper.get('[data-testid="detail-quickstart-toggle"]').attributes('aria-expanded')).toBe('false')
   })
 
-  it('renders availability badges, reference_price hints, and availability toggle in PublicPricingView', async () => {
+  it('renders availability badges and include-coming-soon toggle in PublicPricingView without reference_price leaks', async () => {
     const pricingItems = [
       {
         ...sampleCatalogItems[0],
@@ -656,18 +670,20 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     expect(wrapper.get('[data-testid="pricing-availability-badge-live"]').text()).toContain('Available')
     expect(wrapper.text()).not.toContain('GPT Image 1')
 
-    await wrapper.get('[data-testid="pricing-availability-pill-all"]').trigger('click')
+    await wrapper.get('[data-testid="filter-more-toggle"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="filter-include-coming-soon"]').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-testid="pricing-availability-badge-catalog_only"]').text()).toContain(
-      'Catalog Only'
+      'Not available'
     )
-    expect(wrapper.get('[data-testid="pricing-reference-rate-input"]').text()).toContain('Ref $5.00')
-    expect(wrapper.get('[data-testid="pricing-reference-rate-output"]').text()).toContain('Ref $40.00')
-    expect(wrapper.get('[data-testid="pricing-reference-rate-input"]').text()).toContain('Community Catalog (pi)')
-    expect(wrapper.get('[data-testid="pricing-reference-rate-input"]').text()).toContain('Non-settlement')
-    expect(wrapper.text()).not.toContain('pi-ai')
+    expect(wrapper.find('[data-testid="pricing-reference-rate-input"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="pricing-reference-rate-output"]').exists()).toBe(false)
+    for (const forbidden of ['Ref $5.00', 'Ref $40.00', 'Community Catalog', 'Non-settlement', 'pi-ai', 'Undeclared']) {
+      expect(wrapper.text()).not.toContain(forbidden)
+    }
 
-    await wrapper.get('[data-testid="pricing-availability-pill-live"]').trigger('click')
+    await wrapper.get('[data-testid="filter-include-coming-soon"]').trigger('click')
     await flushPromises()
     expect(apiGetMock).toHaveBeenLastCalledWith(
       '/api/v2/public/models',
@@ -732,17 +748,21 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     await flushPromises()
 
     // 3-action empty state when live returns 0 models
-    expect(wrapper.text()).toContain('当前筛选下没有可直接调用的模型')
+    expect(wrapper.text()).toContain('没有符合条件的可用模型')
     expect(wrapper.find('[data-testid="empty-state-view-catalog-only"]').exists()).toBe(true)
     expect(wrapper.find('a[href="/docs#support"]').exists()).toBe(true)
 
-    await wrapper.get('[data-testid="availability-pill-all"]').trigger('click')
+    await wrapper.get('[data-testid="filter-more-toggle"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="filter-include-coming-soon"]').trigger('click')
     await flushPromises()
 
-    // Public plaza MUST NOT show "需项目授权" badge
+    // Public plaza MUST NOT show "需项目授权" or "需开通权限" badge
     expect(wrapper.text()).not.toContain('需项目授权')
+    expect(wrapper.text()).not.toContain('需开通权限')
     expect(wrapper.find('[data-testid="availability-badge-requires_scope"]').exists()).toBe(false)
-    expect(wrapper.text()).toContain('按分组定价')
+    expect(wrapper.text()).toContain('按方案计价')
+    expect(wrapper.text()).not.toContain('按分组定价')
     expect(wrapper.text()).toContain('价格加载失败')
 
     // PublicCompareView also distinguishes error vs varies vs unpriced without collapsing error to unpriced
@@ -797,48 +817,50 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     await flushPromises()
 
     const quoteRow = compareWrapper.get('tr[data-metric-key="scenario-quote"]')
-    expect(quoteRow.text()).toContain('按分组定价')
+    expect(quoteRow.text()).toContain('按方案计价')
+    expect(quoteRow.text()).not.toContain('按分组定价')
     expect(quoteRow.text()).toContain('价格加载失败')
     expect(quoteRow.find('[data-testid="compare-quote-retry"]').exists()).toBe(true)
   })
 
-  it('renders anonymous published requires_scope offers as normal 可调用 on default live filter without any 需项目授权 badge', async () => {
-    apiGetMock.mockResolvedValueOnce({
-      data: {
-        items: [
-          {
-            id: 'm_be3_pub_1',
-            provider: 'anthropic',
-            model: 'claude-sonnet-4-5',
-            display_name: 'Claude Sonnet 4.5',
-            availability_state: 'live',
-            availability: {
-              state: 'requires_scope',
-              publication: 'published',
-              access: 'requires_scope'
-            },
-            billing: {
-              state: 'priced',
-              sale_price: {
-                input_rate: { currency: 'USD', amount: '3', per: '1000000', unit: 'input_token' },
-                output_rate: { currency: 'USD', amount: '15', per: '1000000', unit: 'output_token' }
-              }
-            }
-          },
-          {
-            id: 'm_be3_cat_1',
-            provider: 'meta',
-            model: 'llama-4-scout',
-            display_name: 'Llama 4 Scout',
-            availability_state: 'catalog_only',
-            availability: {
-              state: 'requires_scope',
-              publication: 'unpublished',
-              access: 'requires_scope',
-              reason: 'platform_catalog'
-            }
+  it('renders anonymous published requires_scope offers as normal 可用 on public plaza without any 需项目授权/需开通权限 badge', async () => {
+    const items = [
+      {
+        id: 'm_be3_pub_1',
+        provider: 'anthropic',
+        model: 'claude-sonnet-4-5',
+        display_name: 'Claude Sonnet 4.5',
+        availability_state: 'live',
+        availability: {
+          state: 'requires_scope',
+          publication: 'published',
+          access: 'requires_scope'
+        },
+        billing: {
+          state: 'priced',
+          sale_price: {
+            input_rate: { currency: 'USD', amount: '3', per: '1000000', unit: 'input_token' },
+            output_rate: { currency: 'USD', amount: '15', per: '1000000', unit: 'output_token' }
           }
-        ],
+        }
+      },
+      {
+        id: 'm_be3_cat_1',
+        provider: 'meta',
+        model: 'llama-4-scout',
+        display_name: 'Llama 4 Scout',
+        availability_state: 'catalog_only',
+        availability: {
+          state: 'requires_scope',
+          publication: 'unpublished',
+          access: 'requires_scope',
+          reason: 'platform_catalog'
+        }
+      }
+    ]
+    apiGetMock.mockResolvedValue({
+      data: {
+        items,
         next_cursor: null
       }
     })
@@ -863,9 +885,22 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
 
     expect(wrapper.text()).toContain('Claude Sonnet 4.5')
     expect(wrapper.text()).not.toContain('Llama 4 Scout')
-    expect(wrapper.get('[data-testid="availability-badge-live"]').text()).toContain('可调用')
+    // Repetitive live badge is hidden when filtering live-only
+    expect(wrapper.find('[data-testid="availability-badge-live"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="availability-badge-requires_scope"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('需项目授权')
+    expect(wrapper.text()).not.toContain('需开通权限')
+
+    // Including not available models displays the canonical 可用 & 未开放 badges
+    await wrapper.get('[data-testid="filter-more-toggle"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="filter-include-coming-soon"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="availability-badge-live"]').text()).toContain('可用')
+    expect(wrapper.get('[data-testid="availability-badge-catalog_only"]').text()).toContain('未开放')
+    expect(wrapper.find('[data-testid="availability-badge-requires_scope"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('需项目授权')
+    expect(wrapper.text()).not.toContain('需开通权限')
   })
 
   it('prefers live chat-capable model for hero snippet in PublicHomeView', async () => {
@@ -1006,7 +1041,186 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     wrappers.push(wrapper)
     await flushPromises()
 
-    expect(wrapper.get('[data-testid="modality-pill-video"]').text()).toBe('Video Generation')
+    expect(wrapper.get('[data-testid="modality-pill-video"]').text()).toBe('Video')
     expect(wrapper.get('[data-testid="modality-pill-video"]').text()).not.toContain('0')
+  })
+
+  it('presents first-party vendors with icons, grouping, and ?vendor= filtering across plaza, detail, compare, pricing, and home without leaking relay channels', async () => {
+    const relayItems = [
+      {
+        id: MODEL_A_ID,
+        provider: 'workbuddy',
+        vendor: 'anthropic',
+        model: 'claude-sonnet-4-5',
+        display_name: 'Claude Sonnet 4.5',
+        context_tokens: '200000',
+        modalities: ['text'],
+        protocols: ['anthropic_messages'],
+        actions: ['text.chat'],
+        regions: ['us'],
+        maturity: 'stable',
+        availability: { state: 'live', publication: 'published', access: 'allowed' },
+        billing: {
+          state: 'priced',
+          sale_price: {
+            input_rate: { currency: 'USD', amount: '3', per: '1000000', unit: 'input_token' },
+            output_rate: { currency: 'USD', amount: '15', per: '1000000', unit: 'output_token' }
+          }
+        },
+        input_rate: { currency: 'USD', amount: '3', per: '1000000', unit: 'input_token' },
+        output_rate: { currency: 'USD', amount: '15', per: '1000000', unit: 'output_token' }
+      },
+      {
+        id: MODEL_B_ID,
+        provider: 'openrouter',
+        vendor: 'zhipu',
+        model: 'z-ai/glm-5',
+        display_name: 'GLM-5',
+        context_tokens: '128000',
+        modalities: ['text'],
+        protocols: ['openai_chat'],
+        actions: ['text.chat'],
+        regions: ['apac'],
+        maturity: 'stable',
+        availability: { state: 'live', publication: 'published', access: 'allowed' },
+        billing: {
+          state: 'priced',
+          sale_price: {
+            input_rate: { currency: 'USD', amount: '1', per: '1000000', unit: 'input_token' },
+            output_rate: { currency: 'USD', amount: '2', per: '1000000', unit: 'output_token' }
+          }
+        },
+        input_rate: { currency: 'USD', amount: '1', per: '1000000', unit: 'input_token' },
+        output_rate: { currency: 'USD', amount: '2', per: '1000000', unit: 'output_token' }
+      }
+    ]
+
+    apiGetMock.mockImplementation(async (url: string, config?: { params?: Record<string, unknown> }) => {
+      if (url === '/api/v2/public/status') {
+        return { data: { overall: 'operational', components: [] } }
+      }
+      if (url === `/api/v2/public/models/${MODEL_A_ID}`) {
+        return {
+          data: {
+            model: relayItems[0],
+            aliases: [],
+            model_facts: [],
+            capabilities: [],
+            endpoints: [],
+            additional_rates: [],
+            time_bands: [],
+            benchmarks: []
+          }
+        }
+      }
+      const vendors = Array.isArray(config?.params?.vendor) ? (config?.params?.vendor as string[]) : []
+      const filtered = vendors.length
+        ? relayItems.filter((item) => vendors.includes(item.vendor))
+        : relayItems
+      return { data: { items: filtered, next_cursor: null } }
+    })
+
+    apiPostMock.mockResolvedValue({
+      data: {
+        rows: [
+          {
+            model_id: MODEL_A_ID,
+            capabilities: { tools: 'supported', stream: 'supported' },
+            metrics: { state: 'insufficient_samples', source: 'unavailable' }
+          },
+          {
+            model_id: MODEL_B_ID,
+            capabilities: { tools: 'supported', stream: 'supported' },
+            metrics: { state: 'insufficient_samples', source: 'unavailable' }
+          }
+        ]
+      }
+    })
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', component: PublicHomeView },
+        { path: '/model-plaza', component: PublicModelsView },
+        { path: '/model-plaza/compare', component: PublicCompareView },
+        { path: '/model-plaza/:id(.+)', name: 'PublicModelDetail', component: PublicModelDetailView },
+        { path: '/pricing', component: PublicPricingView }
+      ]
+    })
+
+    const i18n = createI18n({ legacy: false, locale: 'zh', messages: { zh: {}, en: {} } })
+
+    // 1. PublicModelsView: vendor groups, icons, zh labels, no relay leaks, ?vendor= filter
+    await router.push('/model-plaza')
+    await router.isReady()
+    const plaza = mount(PublicModelsView, {
+      global: { plugins: [router, i18n], stubs: { SiteICPFooter: true, LocaleSwitcher: true } }
+    })
+    wrappers.push(plaza)
+    await flushPromises()
+
+    expect(plaza.get('[data-testid="vendor-group-anthropic"]').text()).toContain('Anthropic')
+    expect(plaza.get('[data-testid="vendor-group-zhipu"]').text()).toContain('智谱 GLM')
+    expect(plaza.get('[data-testid="vendor-group-anthropic"] svg').exists()).toBe(true)
+    expect(plaza.text()).not.toContain('workbuddy')
+    expect(plaza.text()).not.toContain('openrouter')
+
+    await plaza.get('[data-testid="filter-vendor-zhipu"]').trigger('click')
+    await flushPromises()
+    expect(apiGetMock).toHaveBeenLastCalledWith(
+      '/api/v2/public/models',
+      expect.objectContaining({
+        params: expect.objectContaining({ vendor: ['zhipu'] })
+      })
+    )
+    expect(router.currentRoute.value.query.vendor).toEqual(['zhipu'])
+    expect(plaza.text()).toContain('GLM-5')
+    expect(plaza.text()).not.toContain('Claude Sonnet 4.5')
+
+    // 2. PublicModelDetailView: header eyebrow shows vendor icon + label, not relay provider
+    await router.push(`/model-plaza/${MODEL_A_ID}`)
+    const detail = mount(PublicModelDetailView, {
+      global: { plugins: [router, i18n], stubs: { SiteICPFooter: true, LocaleSwitcher: true } }
+    })
+    wrappers.push(detail)
+    await flushPromises()
+
+    const eyebrow = detail.get('[data-testid="detail-vendor-eyebrow"]')
+    expect(eyebrow.text()).toContain('Anthropic')
+    expect(eyebrow.text()).not.toContain('workbuddy')
+    expect(eyebrow.find('svg').exists()).toBe(true)
+
+    // 3. PublicCompareView: search matches vendor label/slug and compare row renders vendor
+    await router.push(`/model-plaza/compare?ids=${MODEL_A_ID},${MODEL_B_ID}`)
+    const compare = mount(PublicCompareView, {
+      global: { plugins: [router, i18n], stubs: { SiteICPFooter: true, LocaleSwitcher: true } }
+    })
+    wrappers.push(compare)
+    await flushPromises()
+
+    const vendorRow = compare.get('tr[data-metric-key="vendor"]')
+    expect(vendorRow.text()).toContain('厂商')
+    expect(vendorRow.text()).toContain('Anthropic')
+    expect(vendorRow.text()).toContain('智谱 GLM')
+    expect(vendorRow.text()).not.toContain('workbuddy')
+    expect(vendorRow.text()).not.toContain('openrouter')
+    expect(vendorRow.findAll('[data-testid="compare-vendor-cell"] svg').length).toBe(2)
+
+    await compare.get('input[type="search"]').setValue('智谱')
+    await flushPromises()
+    expect(compare.text()).toContain('GLM-5')
+
+    // 4. PublicPricingView: vendor column, estimator select label, and vendor chips
+    await router.push('/pricing')
+    const pricing = mount(PublicPricingView, {
+      global: { plugins: [router, i18n], stubs: { SiteICPFooter: true, LocaleSwitcher: true } }
+    })
+    wrappers.push(pricing)
+    await flushPromises()
+
+    expect(pricing.get('[data-testid="pricing-estimator-model-select"]').text()).toContain('GLM-5 (智谱 GLM)')
+    expect(pricing.text()).not.toContain('workbuddy')
+    expect(pricing.text()).not.toContain('openrouter')
+    expect(pricing.findAll('[data-testid="pricing-vendor-label"] svg').length).toBe(2)
   })
 })

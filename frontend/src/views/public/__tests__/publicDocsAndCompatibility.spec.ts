@@ -282,9 +282,31 @@ describe('Public documentation, compatibility page & /models redirect', () => {
     expect(text).toContain('POST /v1/responses')
     expect(text).toContain('POST /v1/messages')
     expect(text).toContain('POST /v1beta/models/{model}:generateContent')
-    expect(text).toContain('.ohplugin')
-    expect(text).toContain('.s2plugin')
-    expect(text).toContain('SHA256SUMS')
+    expect(text).toContain('/v1/images/generations')
+
+    // Quickstart links and endpoint copy controls are present
+    const allHrefs = wrapper.findAll('a').map((a) => a.attributes('href'))
+    expect(allHrefs).toContain('/docs#chat')
+    expect(allHrefs).toContain('/docs#responses')
+    expect(allHrefs).toContain('/docs#messages')
+    expect(allHrefs).toContain('/docs#gemini')
+    expect(allHrefs).toContain('/docs#retrieval')
+    expect(wrapper.findAll('tbody td button[title="Copy"]').length).toBe(5)
+
+    // Operator-only internals are excluded from customer-facing compatibility page
+    for (const forbidden of [
+      '.ohplugin',
+      '.s2plugin',
+      'SHA256SUMS',
+      'omnihive-plugin-host',
+      'EVIDENCE_UNAVAILABLE',
+      'attempt.Controller',
+      'wire_api',
+      'Undeclared',
+      'snapshot'
+    ]) {
+      expect(text).not.toContain(forbidden)
+    }
 
     // Header & Footer contain /docs and /compatibility links
     const desktopLinks = wrapper
@@ -304,7 +326,9 @@ describe('Public documentation, compatibility page & /models redirect', () => {
     // Switch to Chinese cleanly
     i18n.global.locale.value = 'zh'
     await flushPromises()
-    expect(wrapper.text()).toContain('协议兼容矩阵')
+    expect(wrapper.text()).toContain('API 协议兼容一览')
+    expect(wrapper.text()).not.toContain('未声明')
+    expect(wrapper.text()).not.toContain('快照')
   })
 
   it('exposes human support entry from public footer and renders contact, scope, and SLA in HelpGuide #support [E1-3]', async () => {
@@ -349,7 +373,7 @@ describe('Public documentation, compatibility page & /models redirect', () => {
     expect(supportSection.text()).toContain('1–2 business days')
   })
 
-  it('corrects image endpoint, probe constraint, plugin host disclosure, and renders versioned changelog [E1-5]', async () => {
+  it('renders customer-facing image endpoints and API changelog without operator-only sections [E1-5]', async () => {
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [{ path: '/compatibility', component: PublicCompatibilityView }]
@@ -367,11 +391,16 @@ describe('Public documentation, compatibility page & /models redirect', () => {
 
     const text = wrapper.text()
     expect(text).toContain('/v1/images/generations')
+    expect(text).toContain('/v1/images/edits')
     expect(text).not.toContain('POST /v1/embeddings · /v1/rerank · /v1/images · /v1/audio/*')
-    expect(text).toContain('omnihive-plugin-host')
     expect(text).not.toContain('sub2api')
-    expect(text).toContain('EVIDENCE_UNAVAILABLE')
-    expect(wrapper.find('[data-testid="compatibility-changelog"]').exists()).toBe(true)
+    expect(text).not.toContain('omnihive-plugin-host')
+    expect(text).not.toContain('EVIDENCE_UNAVAILABLE')
+    expect(text).not.toContain('.ohplugin')
+    expect(text).not.toContain('.s2plugin')
+    expect(text).not.toContain('v2.0.0')
+    const changelog = wrapper.get('[data-testid="compatibility-changelog"]')
+    expect(changelog.text()).toContain('v2.1.0')
   })
 
   it('includes SDK first-call examples for OpenAI, Anthropic, Gemini, and rate-limit retry in HelpGuide SDK tab [E1-5]', async () => {

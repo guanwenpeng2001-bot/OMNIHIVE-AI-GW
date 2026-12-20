@@ -1,17 +1,18 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Input from '@/components/ui/Input.vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
+import VendorIcon from '@/components/common/VendorIcon.vue'
 import { getCatalogCopy } from '@/features/catalog/copy'
+import { formatVendorLabel } from '@/features/catalog/vendors'
 import {
   MODALITY_FILTER_PILLS,
-  formatPublicTimestamp,
   type ModalityFilterKey
 } from '@/features/catalog/statusPresentation'
 import type {
   BrowserAvailabilityFilter,
   BrowserBillingFilter,
-  BrowserOriginFilter,
   CatalogSortKey
 } from '@/composables/useCatalogBrowser'
 
@@ -19,46 +20,55 @@ const props = withDefaults(
   defineProps<{
     isZh: boolean
     query: string
-    availabilityState: BrowserAvailabilityFilter
-    billingFilter: BrowserBillingFilter
-    originFilter?: BrowserOriginFilter
-    showOriginFilter?: boolean
+    availabilityState?: BrowserAvailabilityFilter
+    billingFilter?: BrowserBillingFilter
     activeModalityPill: ModalityFilterKey
-    selectedModalities?: string[]
     selectedProtocols?: string[]
     selectedRegions?: string[]
     selectedRetentions?: string[]
-    selectedProviders: string[]
-    providerOptions: string[]
+    selectedVendors?: string[]
+    vendorOptions?: string[]
     discoveredRegions?: string[]
     sort: CatalogSortKey
     viewMode: 'table' | 'cards'
     onlyFavorites?: boolean
     showFavoritesToggle?: boolean
+    showViewModeToggle?: boolean
     favoriteCount?: number
     showExtendedFilters?: boolean
     showGovernanceFilters?: boolean
-    availabilityRowTestId?: string
-    availabilityTestIdPrefix?: string
-    asOf?: string | null
     activeFilters: boolean
+    /** @deprecated Ignored in customer UI; retained temporarily for un-migrated callers. */
+    originFilter?: string
+    /** @deprecated Ignored in customer UI; retained temporarily for un-migrated callers. */
+    selectedModalities?: string[]
+    /** @deprecated Ignored in customer UI; retained temporarily for un-migrated callers. */
+    asOf?: string | null
+    /** @deprecated Ignored in customer UI; retained temporarily for un-migrated callers. */
+    availabilityRowTestId?: string
+    /** @deprecated Ignored in customer UI; retained temporarily for un-migrated callers. */
+    availabilityTestIdPrefix?: string
   }>(),
   {
-    originFilter: 'all',
-    showOriginFilter: false,
-    selectedModalities: () => [],
+    availabilityState: 'live',
+    billingFilter: 'all',
     selectedProtocols: () => [],
     selectedRegions: () => [],
     selectedRetentions: () => [],
+    selectedVendors: () => [],
+    vendorOptions: () => [],
     discoveredRegions: () => [],
     onlyFavorites: false,
     showFavoritesToggle: false,
+    showViewModeToggle: true,
     favoriteCount: 0,
     showExtendedFilters: true,
     showGovernanceFilters: true,
-    availabilityRowTestId: 'availability-filter-pills-row',
-    availabilityTestIdPrefix: 'availability-pill',
-    asOf: null
+    originFilter: 'all',
+    selectedModalities: () => [],
+    asOf: null,
+    availabilityRowTestId: '',
+    availabilityTestIdPrefix: ''
   }
 )
 
@@ -69,87 +79,126 @@ const emit = defineEmits<{
   (e: 'update:onlyFavorites', val: boolean): void
   (e: 'selectAvailability', val: BrowserAvailabilityFilter): void
   (e: 'selectBilling', val: BrowserBillingFilter): void
-  (e: 'selectOrigin', val: BrowserOriginFilter): void
   (e: 'selectModalityPill', val: ModalityFilterKey): void
-  (e: 'toggleFilter', kind: 'modality' | 'protocol' | 'provider' | 'region' | 'retention', value: string): void
+  (e: 'toggleFilter', kind: 'modality' | 'protocol' | 'vendor' | 'region' | 'retention', value: string): void
   (e: 'search'): void
   (e: 'reset'): void
+  /** @deprecated Never emitted; retained temporarily for un-migrated callers. */
+  (e: 'selectOrigin', val: string): void
 }>()
 
 const searchContainerRef = ref<HTMLElement | null>(null)
+const moreFiltersContainerRef = ref<HTMLElement | null>(null)
+const moreFiltersOpen = ref(false)
 const copy = computed(() => getCatalogCopy(props.isZh))
+
+const displayedVendorOptions = computed(() => {
+  const seen = new Set<string>(props.vendorOptions)
+  for (const selected of props.selectedVendors) {
+    if (selected) seen.add(selected)
+  }
+  return [...seen].sort()
+})
+
+const isFreeOnly = computed(() => props.billingFilter === 'free')
+const isIncludeComingSoon = computed(() => props.availabilityState !== 'live')
+const isZeroRetention = computed(() => props.selectedRetentions.includes('zero'))
+
+const protocolChips = [
+  { value: 'openai_chat', label: 'OpenAI Chat' },
+  { value: 'openai_responses', label: 'OpenAI Responses' },
+  { value: 'anthropic_messages', label: 'Anthropic' },
+  { value: 'gemini_generate', label: 'Gemini' }
+]
+
+const regionChips = computed(() => {
+  const knownLabels: Record<string, string> = {
+    us: copy.value.filters.regionUs,
+    eu: copy.value.filters.regionEu,
+    apac: copy.value.filters.regionApac,
+    global: copy.value.filters.regionGlobal
+  }
+  const present = new Set<string>()
+  for (const reg of props.discoveredRegions) {
+    const cleaned = reg?.trim().toLowerCase()
+    if (cleaned && cleaned !== 'unknown') present.add(cleaned)
+  }
+  for (const reg of props.selectedRegions) {
+    const cleaned = reg?.trim().toLowerCase()
+    if (cleaned && cleaned !== 'unknown') present.add(cleaned)
+  }
+  const orderedKnown = ['us', 'eu', 'apac', 'global'].filter((key) => present.has(key))
+  const extras = [...present]
+    .filter((key) => !(key in knownLabels))
+    .sort()
+  return [...orderedKnown, ...extras].map((value) => ({
+    value,
+    label: knownLabels[value] ?? value.toUpperCase()
+  }))
+})
+
+const moreFiltersCount = computed(() => {
+  let count = 0
+  if (props.showExtendedFilters) {
+    count += props.selectedProtocols.length
+  }
+  if (props.showGovernanceFilters) {
+    count += props.selectedRegions.length
+    if (isZeroRetention.value) count += 1
+  }
+  if (isIncludeComingSoon.value) count += 1
+  return count
+})
+
+const protocolTooltip = computed(() =>
+  props.isZh
+    ? '按兼容的 API 格式筛选，所有格式共用同一网关地址。'
+    : 'Filter by compatible API format. All formats use the same gateway endpoint.'
+)
+
+const zeroRetentionTooltip = computed(() =>
+  props.isZh
+    ? '仅显示支持零数据留存策略的模型，请求与响应内容在处理后不会被留存。'
+    : 'Only show models with a zero data retention policy. Prompts and responses are not retained after processing.'
+)
+
+function onDocumentClick(event: MouseEvent): void {
+  if (!moreFiltersOpen.value) return
+  const target = event.target as Node | null
+  if (!target) return
+  if (moreFiltersContainerRef.value?.contains(target)) return
+  moreFiltersOpen.value = false
+}
+
+function onDocumentKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && moreFiltersOpen.value) {
+    moreFiltersOpen.value = false
+  }
+}
+
+onMounted(() => {
+  if (typeof document === 'undefined') return
+  document.addEventListener('click', onDocumentClick)
+  document.addEventListener('keydown', onDocumentKeydown)
+})
+
+onBeforeUnmount(() => {
+  if (typeof document === 'undefined') return
+  document.removeEventListener('click', onDocumentClick)
+  document.removeEventListener('keydown', onDocumentKeydown)
+})
 
 defineExpose({
   focusSearch: () => {
     searchContainerRef.value?.querySelector('input')?.focus()
   }
 })
-
-const availabilityPills = computed(() => [
-  { key: 'live' as const, label: copy.value.filters.availabilityLive },
-  { key: 'unavailable' as const, label: copy.value.filters.availabilityUnavailable },
-  { key: 'catalog_only' as const, label: copy.value.filters.availabilityCatalogOnly },
-  { key: 'all' as const, label: copy.value.filters.availabilityAll }
-])
-
-const billingPills = computed(() => [
-  { key: 'all' as const, label: copy.value.filters.billingAll },
-  { key: 'priced' as const, label: copy.value.filters.billingPriced },
-  { key: 'free' as const, label: copy.value.filters.billingFree },
-  { key: 'varies' as const, label: copy.value.filters.billingVaries },
-  { key: 'unpriced' as const, label: copy.value.filters.billingUnpriced }
-])
-
-const originPills = computed(() => [
-  { key: 'all' as const, label: copy.value.filters.originAll },
-  { key: 'channel_published' as const, label: copy.value.origins.channelPublished },
-  { key: 'reviewed_registry' as const, label: copy.value.origins.reviewedRegistry },
-  { key: 'pi_supplement' as const, label: copy.value.origins.communityPi },
-  { key: 'account_discovery' as const, label: copy.value.origins.accountDiscovery }
-])
-
-const modalityChips = computed(() => [
-  { value: 'text', label: props.isZh ? '文本 Text' : 'Text' },
-  { value: 'image', label: props.isZh ? '图像 Image' : 'Image' },
-  { value: 'audio', label: props.isZh ? '音频 Audio' : 'Audio' },
-  { value: 'video', label: props.isZh ? '视频 Video' : 'Video' },
-  { value: 'embedding', label: props.isZh ? '向量 Embedding' : 'Embeddings' },
-  { value: 'realtime', label: props.isZh ? '实时 Realtime' : 'Realtime' },
-  { value: 'pdf', label: 'PDF' }
-])
-
-const protocolChips = [
-  { value: 'openai_chat', label: 'OpenAI Chat' },
-  { value: 'openai_responses', label: 'Responses' },
-  { value: 'anthropic_messages', label: 'Anthropic' },
-  { value: 'gemini_generate', label: 'Gemini' }
-]
-
-const regionChips = computed(() => {
-  const defaults = [
-    { value: 'us', label: copy.value.filters.regionUs },
-    { value: 'eu', label: copy.value.filters.regionEu },
-    { value: 'apac', label: copy.value.filters.regionApac },
-    { value: 'global', label: copy.value.filters.regionGlobal }
-  ]
-  const known = new Set(defaults.map((entry) => entry.value))
-  const extras = props.discoveredRegions
-    .filter((reg) => !known.has(reg))
-    .map((reg) => ({ value: reg, label: reg.toUpperCase() }))
-  return [...defaults, ...extras]
-})
-
-const retentionChips = computed(() => [
-  { value: 'zero', label: copy.value.filters.retentionZero },
-  { value: 'none', label: copy.value.filters.retentionNone },
-  { value: 'limited', label: copy.value.filters.retentionLimited },
-  { value: 'standard', label: copy.value.filters.retentionStandard }
-])
 </script>
 
 <template>
-  <section class="min-w-0 max-w-full space-y-3 py-5">
-    <div class="flex flex-wrap items-center gap-3">
+  <section ref="moreFiltersContainerRef" class="min-w-0 max-w-full space-y-3 py-5">
+    <!-- Tier 1: Primary toolbar -->
+    <div class="flex flex-wrap items-center gap-2.5">
       <div ref="searchContainerRef" class="min-w-0 basis-full sm:min-w-[16rem] sm:basis-auto sm:flex-1">
         <Input
           :model-value="query"
@@ -157,32 +206,30 @@ const retentionChips = computed(() => [
           type="search"
           clearable
           @update:model-value="emit('update:query', String($event))"
+          @clear="emit('search')"
           @keydown.enter="emit('search')"
         />
       </div>
-      <select
-        :value="sort"
-        :aria-label="isZh ? '排序方式' : 'Sort models'"
-        class="oh-focus-ring h-9 min-w-0 max-w-full truncate rounded-oh-md border border-oh-default bg-oh-surface px-3 text-sm text-oh-primary hover:border-oh-strong"
-        @change="emit('update:sort', ($event.target as HTMLSelectElement).value as CatalogSortKey)"
+
+      <button
+        type="button"
+        data-testid="filter-free-only"
+        class="oh-focus-ring inline-flex h-9 items-center gap-1.5 rounded-oh-md border px-3 text-xs font-medium transition-colors"
+        :class="
+          isFreeOnly
+            ? 'border-oh-accent bg-oh-accent-subtle text-oh-accent-text'
+            : 'border-oh-default bg-oh-surface text-oh-secondary hover:border-oh-strong hover:text-oh-primary'
+        "
+        :aria-pressed="isFreeOnly"
+        @click="emit('selectBilling', isFreeOnly ? 'all' : 'free')"
       >
-        <option value="availability">{{ isZh ? '按可用性优先' : 'Sort: Availability' }}</option>
-        <option value="price_input">{{ isZh ? '按输入价格升序' : 'Sort: Lowest input price' }}</option>
-        <option value="context">{{ isZh ? '按上下文窗口降序' : 'Sort: Largest context' }}</option>
-        <option value="ttft">{{ isZh ? '按最低首字延迟' : 'Sort: Fastest TTFT' }}</option>
-        <option value="name">{{ isZh ? '按模型名称排序' : 'Sort: Name' }}</option>
-      </select>
-      <SegmentedControl
-        :model-value="viewMode"
-        :options="[
-          { value: 'table', label: isZh ? '表格视图' : 'Table' },
-          { value: 'cards', label: isZh ? '卡片视图' : 'Cards' }
-        ]"
-        @update:model-value="emit('update:viewMode', $event as 'table' | 'cards')"
-      />
+        <span>{{ copy.filters.billingFree }}</span>
+      </button>
+
       <button
         v-if="showFavoritesToggle"
         type="button"
+        data-testid="filter-favorites-only"
         class="oh-focus-ring inline-flex h-9 items-center gap-1.5 rounded-oh-md border px-3 text-xs font-medium transition-colors"
         :class="
           onlyFavorites
@@ -196,81 +243,151 @@ const retentionChips = computed(() => [
         <span>{{ copy.filters.favoritesOnly }}</span>
         <span v-if="favoriteCount > 0" class="font-mono text-[11px] opacity-80">({{ favoriteCount }})</span>
       </button>
-    </div>
 
-    <div class="flex flex-wrap items-center gap-1.5" :data-testid="availabilityRowTestId">
-      <span class="mr-1 font-mono text-[11px] uppercase tracking-wider text-oh-muted">
-        {{ copy.filters.availabilityLabel }}
-      </span>
       <button
-        v-for="pill in availabilityPills"
-        :key="pill.key"
         type="button"
-        :data-testid="`${availabilityTestIdPrefix}-${pill.key}`"
-        class="oh-focus-ring rounded-full border px-3 py-1 text-xs font-medium transition-colors"
+        data-testid="filter-more-toggle"
+        class="oh-focus-ring inline-flex h-9 items-center gap-1.5 rounded-oh-md border px-3 text-xs font-medium transition-colors"
         :class="
-          availabilityState === pill.key
+          moreFiltersOpen || moreFiltersCount > 0
             ? 'border-oh-accent bg-oh-accent-subtle text-oh-accent-text'
-            : 'border-oh-default text-oh-secondary hover:border-oh-strong hover:text-oh-primary'
+            : 'border-oh-default bg-oh-surface text-oh-secondary hover:border-oh-strong hover:text-oh-primary'
         "
-        :aria-pressed="availabilityState === pill.key"
-        @click="emit('selectAvailability', pill.key)"
+        :aria-expanded="moreFiltersOpen ? 'true' : 'false'"
+        @click.stop="moreFiltersOpen = !moreFiltersOpen"
       >
-        {{ pill.label }}
+        <span>{{ copy.filters.moreFilters }}</span>
+        <span
+          v-if="moreFiltersCount > 0"
+          data-testid="filter-more-count"
+          class="inline-flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-oh-accent px-1 font-mono text-[10px] font-semibold text-white"
+        >
+          {{ moreFiltersCount }}
+        </span>
       </button>
 
-      <span class="ml-3 mr-1 font-mono text-[11px] uppercase tracking-wider text-oh-muted">
-        {{ copy.filters.billingLabel }}
-      </span>
-      <div class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5" data-testid="billing-filter-pills-row">
+      <select
+        :value="sort"
+        :aria-label="isZh ? '排序方式' : 'Sort models'"
+        class="oh-focus-ring h-9 min-w-0 max-w-full truncate rounded-oh-md border border-oh-default bg-oh-surface px-3 text-sm text-oh-primary hover:border-oh-strong"
+        @change="emit('update:sort', ($event.target as HTMLSelectElement).value as CatalogSortKey)"
+      >
+        <option value="availability">{{ isZh ? '默认排序' : 'Recommended' }}</option>
+        <option value="price_input">{{ isZh ? '价格从低到高' : 'Price: Low to high' }}</option>
+        <option value="context">{{ isZh ? '上下文从大到小' : 'Context: Largest' }}</option>
+        <option value="ttft">{{ isZh ? '响应最快' : 'Fastest response' }}</option>
+        <option value="name">{{ isZh ? '名称 A–Z' : 'Name (A–Z)' }}</option>
+      </select>
+
+      <SegmentedControl
+        v-if="showViewModeToggle"
+        :model-value="viewMode"
+        :options="[
+          { value: 'table', label: isZh ? '表格' : 'Table' },
+          { value: 'cards', label: isZh ? '卡片' : 'Cards' }
+        ]"
+        @update:model-value="emit('update:viewMode', $event as 'table' | 'cards')"
+      />
+    </div>
+
+    <!-- Tier 2: More filters collapsible panel -->
+    <div
+      v-if="moreFiltersOpen"
+      data-testid="filter-more-popover"
+      class="space-y-3 rounded-oh-lg border border-oh-default bg-oh-surface p-4 shadow-sm"
+    >
+      <div v-if="showExtendedFilters" class="flex flex-wrap items-center gap-2">
+        <span class="inline-flex items-center font-mono text-[11px] uppercase tracking-wider text-oh-muted">
+          {{ copy.filters.protocolLabel }}
+          <HelpTooltip :content="protocolTooltip" />
+        </span>
+        <div class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5" data-testid="filter-protocol-group">
+          <button
+            v-for="chip in protocolChips"
+            :key="chip.value"
+            type="button"
+            :data-testid="`filter-protocol-${chip.value}`"
+            class="oh-focus-ring rounded-full border px-2.5 py-1 font-mono text-xs transition-colors"
+            :class="
+              selectedProtocols.includes(chip.value)
+                ? 'border-oh-accent bg-oh-accent-subtle font-medium text-oh-accent-text'
+                : 'border-oh-default text-oh-secondary hover:border-oh-strong hover:text-oh-primary'
+            "
+            :aria-pressed="selectedProtocols.includes(chip.value)"
+            @click="emit('toggleFilter', 'protocol', chip.value)"
+          >
+            {{ chip.label }}
+          </button>
+        </div>
+      </div>
+
+      <div
+        v-if="showGovernanceFilters && regionChips.length > 0"
+        class="flex flex-wrap items-center gap-2"
+      >
+        <span class="font-mono text-[11px] uppercase tracking-wider text-oh-muted">
+          {{ copy.filters.regionLabel }}
+        </span>
+        <div class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5" data-testid="filter-region-group">
+          <button
+            v-for="chip in regionChips"
+            :key="chip.value"
+            type="button"
+            :data-testid="`filter-region-${chip.value}`"
+            class="oh-focus-ring max-w-full break-all rounded-full border px-2.5 py-1 text-xs transition-colors"
+            :class="
+              selectedRegions.includes(chip.value)
+                ? 'border-oh-accent bg-oh-accent-subtle font-medium text-oh-accent-text'
+                : 'border-oh-default text-oh-secondary hover:border-oh-strong hover:text-oh-primary'
+            "
+            :aria-pressed="selectedRegions.includes(chip.value)"
+            @click="emit('toggleFilter', 'region', chip.value)"
+          >
+            {{ chip.label }}
+          </button>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-3 pt-1">
+        <div v-if="showGovernanceFilters" class="inline-flex items-center gap-1">
+          <button
+            type="button"
+            data-testid="filter-retention-zero"
+            class="oh-focus-ring inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors"
+            :class="
+              isZeroRetention
+                ? 'border-oh-accent bg-oh-accent-subtle text-oh-accent-text'
+                : 'border-oh-default text-oh-secondary hover:border-oh-strong hover:text-oh-primary'
+            "
+            :aria-pressed="isZeroRetention"
+            @click="emit('toggleFilter', 'retention', 'zero')"
+          >
+            <span>{{ copy.filters.retentionZero }}</span>
+          </button>
+          <HelpTooltip :content="zeroRetentionTooltip" />
+        </div>
+
         <button
-          v-for="pill in billingPills"
-          :key="pill.key"
           type="button"
-          :data-testid="`billing-pill-${pill.key}`"
-          class="oh-focus-ring rounded-full border px-2.5 py-1 text-xs font-medium transition-colors"
+          data-testid="filter-include-coming-soon"
+          class="oh-focus-ring inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors"
           :class="
-            billingFilter === pill.key
+            isIncludeComingSoon
               ? 'border-oh-accent bg-oh-accent-subtle text-oh-accent-text'
               : 'border-oh-default text-oh-secondary hover:border-oh-strong hover:text-oh-primary'
           "
-          :aria-pressed="billingFilter === pill.key"
-          @click="emit('selectBilling', pill.key)"
+          :aria-pressed="isIncludeComingSoon"
+          @click="emit('selectAvailability', isIncludeComingSoon ? 'live' : 'all')"
         >
-          {{ pill.label }}
+          <span>{{ copy.filters.includeComingSoon }}</span>
         </button>
       </div>
     </div>
 
-    <div
-      v-if="showOriginFilter"
-      class="flex flex-wrap items-center gap-1.5"
-      data-testid="origin-filter-pills-row"
-    >
-      <span class="mr-1 font-mono text-[11px] uppercase tracking-wider text-oh-muted">
-        {{ copy.filters.originLabel }}
-      </span>
-      <button
-        v-for="pill in originPills"
-        :key="pill.key"
-        type="button"
-        :data-testid="`origin-pill-${pill.key}`"
-        class="oh-focus-ring rounded-full border px-2.5 py-1 text-xs font-medium transition-colors"
-        :class="
-          originFilter === pill.key
-            ? 'border-oh-accent bg-oh-accent-subtle text-oh-accent-text'
-            : 'border-oh-default text-oh-secondary hover:border-oh-strong hover:text-oh-primary'
-        "
-        :aria-pressed="originFilter === pill.key"
-        @click="emit('selectOrigin', pill.key)"
-      >
-        {{ pill.label }}
-      </button>
-    </div>
-
+    <!-- Capabilities unified pill row -->
     <div class="flex flex-wrap items-center gap-1.5" data-testid="modality-filter-pills-row">
       <span class="mr-1 font-mono text-[11px] uppercase tracking-wider text-oh-muted">
-        {{ isZh ? '能力通道' : 'Channel' }}
+        {{ copy.filters.capabilitiesLabel }}
       </span>
       <button
         v-for="pill in MODALITY_FILTER_PILLS"
@@ -290,122 +407,41 @@ const retentionChips = computed(() => [
       </button>
     </div>
 
-    <div v-if="showExtendedFilters" class="flex flex-wrap items-center gap-1.5">
-      <span class="mr-1 font-mono text-[11px] uppercase tracking-wider text-oh-muted">
-        {{ copy.filters.modalityInputLabel }}
-      </span>
-      <button
-        v-for="chip in modalityChips"
-        :key="chip.value"
-        type="button"
-        class="oh-focus-ring rounded-full border px-2.5 py-1 font-mono text-xs transition-colors"
-        :class="
-          selectedModalities.includes(chip.value)
-            ? 'border-oh-accent bg-oh-accent-subtle font-medium text-oh-accent-text'
-            : 'border-oh-default text-oh-secondary hover:border-oh-strong hover:text-oh-primary'
-        "
-        :aria-pressed="selectedModalities.includes(chip.value)"
-        @click="emit('toggleFilter', 'modality', chip.value)"
-      >
-        {{ chip.label }}
-      </button>
-
-      <span class="ml-2 mr-1 font-mono text-[11px] uppercase tracking-wider text-oh-muted">
-        {{ copy.filters.protocolLabel }}
-      </span>
-      <button
-        v-for="chip in protocolChips"
-        :key="chip.value"
-        type="button"
-        class="oh-focus-ring rounded-full border px-2.5 py-1 font-mono text-xs transition-colors"
-        :class="
-          selectedProtocols.includes(chip.value)
-            ? 'border-oh-accent bg-oh-accent-subtle font-medium text-oh-accent-text'
-            : 'border-oh-default text-oh-secondary hover:border-oh-strong hover:text-oh-primary'
-        "
-        :aria-pressed="selectedProtocols.includes(chip.value)"
-        @click="emit('toggleFilter', 'protocol', chip.value)"
-      >
-        {{ chip.label }}
-      </button>
-    </div>
-
-    <div v-if="showGovernanceFilters" class="flex flex-wrap items-center gap-1.5" data-testid="filter-governance-row">
-      <span class="mr-1 font-mono text-[11px] uppercase tracking-wider text-oh-muted">
-        {{ copy.filters.regionLabel }}
-      </span>
-      <div class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5" data-testid="filter-region-group">
-        <button
-          v-for="chip in regionChips"
-          :key="chip.value"
-          type="button"
-          :data-testid="`filter-region-${chip.value}`"
-          class="oh-focus-ring max-w-full break-all rounded-full border px-2.5 py-1 font-mono text-xs transition-colors"
-          :class="
-            selectedRegions.includes(chip.value)
-              ? 'border-oh-accent bg-oh-accent-subtle font-medium text-oh-accent-text'
-              : 'border-oh-default text-oh-secondary hover:border-oh-strong hover:text-oh-primary'
-          "
-          :aria-pressed="selectedRegions.includes(chip.value)"
-          @click="emit('toggleFilter', 'region', chip.value)"
-        >
-          {{ chip.label }}
-        </button>
-      </div>
-
-      <span class="ml-2 mr-1 font-mono text-[11px] uppercase tracking-wider text-oh-muted">
-        {{ copy.filters.retentionLabel }}
-      </span>
-      <div class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5" data-testid="filter-retention-group">
-        <button
-          v-for="chip in retentionChips"
-          :key="chip.value"
-          type="button"
-          :data-testid="`filter-retention-${chip.value}`"
-          class="oh-focus-ring rounded-full border px-2.5 py-1 font-mono text-xs transition-colors"
-          :class="
-            selectedRetentions.includes(chip.value)
-              ? 'border-oh-accent bg-oh-accent-subtle font-medium text-oh-accent-text'
-              : 'border-oh-default text-oh-secondary hover:border-oh-strong hover:text-oh-primary'
-          "
-          :aria-pressed="selectedRetentions.includes(chip.value)"
-          @click="emit('toggleFilter', 'retention', chip.value)"
-        >
-          {{ chip.label }}
-        </button>
-      </div>
-    </div>
-
-    <div v-if="providerOptions.length > 0 || activeFilters || asOf" class="flex flex-wrap items-center gap-1.5">
-      <span v-if="providerOptions.length > 0" class="mr-1 font-mono text-[11px] uppercase tracking-wider text-oh-muted">
-        {{ copy.filters.providerLabel }}
-      </span>
-      <button
-        v-for="provider in providerOptions"
-        :key="provider"
-        type="button"
-        class="oh-focus-ring max-w-full break-all rounded-full border px-2.5 py-1 font-mono text-xs transition-colors"
-        :class="
-          selectedProviders.includes(provider)
-            ? 'border-oh-accent bg-oh-accent-subtle font-medium text-oh-accent-text'
-            : 'border-oh-default text-oh-secondary hover:border-oh-strong'
-        "
-        :aria-pressed="selectedProviders.includes(provider)"
-        @click="emit('toggleFilter', 'provider', provider)"
-      >
-        {{ provider }}
-      </button>
+    <!-- Vendor chip row + Clear filters -->
+    <div v-if="displayedVendorOptions.length > 0 || activeFilters" class="flex flex-wrap items-center gap-1.5">
+      <template v-if="displayedVendorOptions.length > 0">
+        <span class="mr-1 font-mono text-[11px] uppercase tracking-wider text-oh-muted">
+          {{ copy.filters.vendorLabel }}
+        </span>
+        <div class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5" data-testid="filter-vendor-group">
+          <button
+            v-for="vendor in displayedVendorOptions"
+            :key="vendor"
+            type="button"
+            :data-testid="`filter-vendor-${vendor}`"
+            class="oh-focus-ring inline-flex max-w-full items-center gap-1.5 break-all rounded-full border px-2.5 py-1 text-xs transition-colors"
+            :class="
+              selectedVendors.includes(vendor)
+                ? 'border-oh-accent bg-oh-accent-subtle font-medium text-oh-accent-text'
+                : 'border-oh-default text-oh-secondary hover:border-oh-strong hover:text-oh-primary'
+            "
+            :aria-pressed="selectedVendors.includes(vendor)"
+            @click="emit('toggleFilter', 'vendor', vendor)"
+          >
+            <VendorIcon :vendor="vendor" size="xs" />
+            <span>{{ formatVendorLabel(vendor, isZh) }}</span>
+          </button>
+        </div>
+      </template>
       <button
         v-if="activeFilters"
         type="button"
+        data-testid="filter-reset"
         class="oh-focus-ring ml-1 rounded-oh-sm text-xs font-medium text-oh-accent-text underline-offset-2 hover:underline"
         @click="emit('reset')"
       >
         {{ copy.filters.resetFilters }}
       </button>
-      <span v-if="asOf" class="ml-auto font-mono text-[11px] text-oh-muted">
-        {{ isZh ? `目录快照 ${formatPublicTimestamp(asOf)}` : `Snapshot ${formatPublicTimestamp(asOf)}` }}
-      </span>
     </div>
   </section>
 </template>

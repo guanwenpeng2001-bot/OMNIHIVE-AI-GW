@@ -34,6 +34,7 @@ type page struct {
 	AsOf         time.Time         `json:"as_of"`
 	Version      string            `json:"catalog_version"`
 	ScopeVersion *int64            `json:"scope_version,string,omitempty"`
+	Vendors      []string          `json:"vendors,omitempty"`
 }
 
 type cursor struct {
@@ -55,7 +56,7 @@ func filters(q url.Values, p catalog.Perspective) (filter, int, error) {
 			return f, 0, fault.Invalid("/" + k)
 		}
 		switch k {
-		case "provider", "protocol", "action", "modality", "region", "retention", "stability":
+		case "provider", "vendor", "protocol", "action", "modality", "region", "retention", "stability":
 			for _, value := range values {
 				if !facetValue.MatchString(value) {
 					return f, 0, fault.Invalid("/" + k)
@@ -155,11 +156,18 @@ func (h *Handler) list(ctx context.Context, p catalog.Perspective, c *gin.Contex
 		return nil, snapshotExpired
 	}
 	items := make([]catalog.Detail, 0, len(snapshot.Details))
+	vendors := make(map[string]bool)
 	for _, item := range snapshot.Details {
+		if item.Model.Vendor != "" {
+			vendors[item.Model.Vendor] = true
+		}
 		item.Model.Availability = f.availabilityFor(p, item)
 		if f.matches(item) {
 			items = append(items, item)
 		}
+	}
+	if p.Kind != catalog.PerspectiveAdmin {
+		items = collapseVendorModels(items)
 	}
 	slices.SortFunc(items, func(a, b catalog.Detail) int { return compareModels(a, b, f.Sort) })
 	if continuation.After != "" {
@@ -170,6 +178,10 @@ func (h *Handler) list(ctx context.Context, p catalog.Perspective, c *gin.Contex
 		items = items[start+1:]
 	}
 	out := page{Items: []catalog.Summary{}, AsOf: snapshot.AsOf, Version: snapshot.Version, ScopeVersion: snapshot.ScopeVersion}
+	for vendor := range vendors {
+		out.Vendors = append(out.Vendors, vendor)
+	}
+	slices.Sort(out.Vendors)
 	if len(items) > limit {
 		next := h.sealCursor(cursor{Match: match, Version: snapshot.Version, After: items[limit-1].Model.ID, AsOf: snapshot.AsOf})
 		out.Next = &next
@@ -205,7 +217,8 @@ func (f filter) matches(d catalog.Detail) bool {
 		f.Billing != "" && (m.Billing == nil || m.Billing.State != f.Billing) {
 		return false
 	}
-	if !catalog.MatchesText(m.Model, f.Text) && !catalog.MatchesText(m.DisplayName, f.Text) && !catalog.MatchesText(m.Provider, f.Text) &&
+	if !catalog.MatchesText(m.Model, f.Text) && !catalog.MatchesText(m.DisplayName, f.Text) &&
+		!catalog.MatchesText(m.Provider, f.Text) && !catalog.MatchesText(m.Vendor, f.Text) &&
 		!slices.ContainsFunc(d.Aliases, func(alias string) bool { return catalog.MatchesText(alias, f.Text) }) {
 		return false
 	}
@@ -231,7 +244,8 @@ func (f filter) matches(d catalog.Detail) bool {
 		}) {
 		return false
 	}
-	return f.any("provider", []string{m.Provider}) && f.modality(m) && f.any("stability", []string{m.Maturity})
+	return f.any("provider", []string{m.Provider}) && f.any("vendor", []string{m.Vendor}) &&
+		f.modality(m) && f.any("stability", []string{m.Maturity})
 }
 
 func (f filter) any(facet string, values []string) bool {

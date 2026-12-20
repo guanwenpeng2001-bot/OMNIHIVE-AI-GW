@@ -150,6 +150,7 @@ type Offer struct {
 
 type Candidate struct {
 	Provider, Model string
+	DescriptiveTask string
 	Offers          []Offer
 	Canonicals      []string
 }
@@ -245,6 +246,7 @@ type Summary struct {
 	Model             string          `json:"model"`
 	DisplayName       string          `json:"display_name"`
 	Provider          string          `json:"provider"`
+	Vendor            string          `json:"vendor"`
 	Modalities        []string        `json:"modalities"`
 	Protocols         []string        `json:"protocols"`
 	Actions           []string        `json:"actions"`

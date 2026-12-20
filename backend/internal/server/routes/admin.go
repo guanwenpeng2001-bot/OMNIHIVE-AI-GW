@@ -360,6 +360,7 @@ func registerUserManagementRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 }
 
 func registerGroupRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+	admin.POST("/vendor-catalog/sync", h.Admin.Group.SyncVendorCatalog)
 	groups := admin.Group("/groups")
 	{
 		groups.GET("", h.Admin.Group.List)

@@ -4,6 +4,14 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.16 - 2026-12-20
+
+### Added
+
+- Opt-in synchronization of first-party vendor composite groups and `omni-all` from models.dev (chat, lab rosters, and v2 image, video, speech, transcription, and embedding catalogs) with canonical model deduplication, hidden relay aliases, and full multi-channel fallback routing. The admin sync endpoint defaults to preview mode before applying changes.
+- Account catalog previews group discovered models by capability and keep models visible even when their capability metadata is incomplete. Supplemental non-chat catalog entries do not establish account support or billing rates.
+- Customer-facing Model Plaza and public portal overhaul: displays and filters first-party vendors, hides internal data-source and relay channel terminology, consolidates duplicate routes into one listing, and moves necessary clarifications into contextual help tooltips.
+
 ## 0.3.15 - 2026-12-19
 
 ### Fixed

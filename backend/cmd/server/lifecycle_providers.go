@@ -148,10 +148,11 @@ func provideScheduledTestRunnerService(s *process.Supervisor, planRepo service.S
 	scheduledSvc *service.ScheduledTestService,
 	accountTestSvc *service.AccountTestService,
 	rateLimitSvc *service.RateLimitService,
+	vendorCatalogSync *service.VendorCatalogSyncService,
 	cfg *config.Config) *service.ScheduledTestRunnerService {
 	if s.Mode.Workers() {
 		s.Add(func(ctx context.Context) {
-			worker := service.ProvideScheduledTestRunnerService(planRepo, scheduledSvc, accountTestSvc, rateLimitSvc, cfg)
+			worker := service.ProvideScheduledTestRunnerService(planRepo, scheduledSvc, accountTestSvc, rateLimitSvc, vendorCatalogSync, cfg)
 			<-ctx.Done()
 			worker.Stop()
 		})

@@ -11,8 +11,9 @@ import (
 
 // PlazaModel 模型广场中单个模型条目：按实收口径合成的展示定价。
 type PlazaModel struct {
-	Name     string
-	Platform string
+	CatalogTask string `json:"-"`
+	Name        string
+	Platform    string
 	// CatalogOnly is inventory, never an inference or billing authorization.
 	CatalogOnly bool `json:"-"`
 	Pricing     *ChannelModelPricing
@@ -309,7 +310,7 @@ func (s *ModelPlazaService) listGroups(ctx context.Context, permitted func(Group
 	}
 
 	if fullCatalog {
-		if err := s.expandConfiguredCatalog(ctx, groups, channels, byGroup, selection, visibility); err != nil {
+		if err := s.expandConfiguredCatalog(ctx, groups, channels, byGroup, selection, visibility, bindings); err != nil {
 			return nil, err
 		}
 	}

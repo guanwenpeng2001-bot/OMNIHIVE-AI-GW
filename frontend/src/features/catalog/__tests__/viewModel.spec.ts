@@ -44,48 +44,55 @@ describe('toCatalogModelVM 3-axis projection', () => {
     expect(vm.availability.isCallable).toBe(false)
   })
 
-  it('maps origin kinds and never exposes raw pi-ai strings in public UI labels', () => {
-    const vm = toCatalogModelVM(
-      baseSummary({
-        source: {
-          kinds: ['builtin_reviewed', 'pi_ai_reference', 'account_declaration'],
-          candidate: true,
-          discovered: true
-        },
-        availability: {
-          state: 'live',
-          publication: 'published',
-          access: 'allowed'
-        },
-        billing: {
-          state: 'unpriced',
-          reason: 'no_sale_tariff',
-          reference_price: {
-            source: 'pi-ai',
-            state: 'priced',
-            additional_rates: null,
-            time_bands: null,
-            output_rate: null,
-            input_rate: { currency: 'USD', amount: '3', per: '1000000', unit: 'input_token' }
-          }
+  it('suppresses internal origin badges and reference prices in public perspective while preserving them for admin', () => {
+    const summary = baseSummary({
+      source: {
+        kinds: ['builtin_reviewed', 'pi_ai_reference', 'account_declaration'],
+        candidate: true,
+        discovered: true
+      },
+      availability: {
+        state: 'live',
+        publication: 'published',
+        access: 'allowed'
+      },
+      billing: {
+        state: 'unpriced',
+        reason: 'no_sale_tariff',
+        reference_price: {
+          source: 'pi-ai',
+          state: 'priced',
+          additional_rates: null,
+          time_bands: null,
+          output_rate: null,
+          input_rate: { currency: 'USD', amount: '3', per: '1000000', unit: 'input_token' }
         }
-      }),
-      null,
-      { isZh: true }
-    )
+      }
+    })
 
-    const joinedOriginLabels = vm.origin.badges.map((b) => b.label).join(' | ')
+    const publicVm = toCatalogModelVM(summary, null, { isZh: true, perspective: 'public' })
+    expect(publicVm.origin.kinds).toEqual([])
+    expect(publicVm.origin.badges).toEqual([])
+    expect(publicVm.origin.primaryBadge).toBeNull()
+    expect(publicVm.billing.reference).toBeNull()
+    expect(publicVm.billing.pricingMode).toBe('unpriced')
+    expect(publicVm.billing.isEstimatable).toBe(false)
+    expect(publicVm.catalogVersion).toBeNull()
+    expect(publicVm.observedAt).toBeNull()
+
+    const adminVm = toCatalogModelVM(summary, null, { isZh: true, perspective: 'admin' })
+    const joinedOriginLabels = adminVm.origin.badges.map((b) => b.label).join(' | ')
     expect(joinedOriginLabels).toContain('内置审阅')
     expect(joinedOriginLabels).toContain('社区目录（pi）')
     expect(joinedOriginLabels).toContain('上游实时发现')
     expect(joinedOriginLabels).not.toContain('pi-ai')
-
-    expect(vm.billing.reference?.sourceLabel).toBe('社区目录（pi）')
-    expect(vm.billing.reference?.disclaimer).toBe('非网关结算价')
-    expect(vm.billing.isEstimatable).toBe(false)
+    expect(adminVm.billing.reference?.sourceLabel).toBe('社区目录（pi）')
+    expect(adminVm.billing.reference?.disclaimer).toBe('非网关结算价')
+    expect(adminVm.billing.pricingMode).toBe('reference_only')
+    expect(adminVm.billing.isEstimatable).toBe(false)
   })
 
-  it('projects advertised public requires_scope offers as live (可调用/Available) without any 需项目授权 badge, while preserving scoped badge', () => {
+  it('does not claim access or denial before the customer scope is known', () => {
     const summary = baseSummary({
       availability: {
         state: 'requires_scope',
@@ -95,21 +102,30 @@ describe('toCatalogModelVM 3-axis projection', () => {
     })
 
     const publicZh = toCatalogModelVM(summary, null, { isZh: true, perspective: 'public' })
-    expect(publicZh.origin.kinds).toContain('channel_published')
-    expect(publicZh.availability.state).toBe('live')
-    expect(publicZh.availability.isCallable).toBe(true)
-    expect(publicZh.availability.badge?.label).toBe('可调用')
+    expect(publicZh.origin.kinds).toEqual([])
+    expect(publicZh.availability.state).toBe('requires_scope')
+    expect(publicZh.availability.isCallable).toBe(false)
+    expect(publicZh.availability.badge).toBeNull()
+    expect(publicZh.availability.summarySentence).toContain('登录后查看')
 
     const publicEn = toCatalogModelVM(summary, null, { isZh: false, perspective: 'public' })
-    expect(publicEn.availability.badge?.label).toBe('Available')
+    expect(publicEn.availability.badge).toBeNull()
+    expect(publicEn.availability.summarySentence).toContain('Sign in')
+    expect(publicEn.availability.isCallable).toBe(false)
 
-    const scopedVm = toCatalogModelVM(summary, null, { isZh: true, perspective: 'scoped' })
-    expect(scopedVm.availability.state).toBe('requires_scope')
-    expect(scopedVm.availability.badge?.label).toBe('需项目授权')
-    expect(scopedVm.availability.isCallable).toBe(false)
+    const scopedZh = toCatalogModelVM(summary, null, { isZh: true, perspective: 'scoped' })
+    expect(scopedZh.availability.state).toBe('requires_scope')
+    expect(scopedZh.availability.badge?.label).toBe('需开通权限')
+    expect(scopedZh.availability.isCallable).toBe(false)
+
+    const scopedEn = toCatalogModelVM(summary, null, { isZh: false, perspective: 'scoped' })
+    expect(scopedEn.availability.badge?.label).toBe('Access required')
+
+    const adminVm = toCatalogModelVM(summary, null, { isZh: true, perspective: 'admin' })
+    expect(adminVm.origin.kinds).toContain('channel_published')
   })
 
-  it('distinguishes catalog_only sub-reasons, listed_unrouted, unavailable, varies, and error states cleanly', () => {
+  it('distinguishes catalog_only, unavailable, varies, partial, unknown billing reasons, and error states cleanly', () => {
     const platformOnly = toCatalogModelVM(
       baseSummary({
         source: { kinds: ['platform_preset'], candidate: true, discovered: false },
@@ -124,8 +140,9 @@ describe('toCatalogModelVM 3-axis projection', () => {
       { isZh: true }
     )
     expect(platformOnly.availability.state).toBe('catalog_only')
-    expect(platformOnly.availability.badge?.label).toBe('仅目录收录')
-    expect(platformOnly.availability.summarySentence).toContain('本平台尚未接入该模型路由')
+    expect(platformOnly.availability.badge?.label).toBe('未开放')
+    expect(platformOnly.availability.summarySentence).toBe('该模型尚未开放调用。')
+    expect(platformOnly.availability.reason).toBeNull()
 
     const discoveredOnly = toCatalogModelVM(
       baseSummary({
@@ -140,9 +157,9 @@ describe('toCatalogModelVM 3-axis projection', () => {
       { isZh: true }
     )
     expect(discoveredOnly.availability.state).toBe('catalog_only')
-    expect(discoveredOnly.availability.summarySentence).toContain('尚未加入有效模型')
+    expect(discoveredOnly.availability.summarySentence).toBe('该模型尚未开放调用。')
 
-    const listedUnrouted = toCatalogModelVM(
+    const listedUnroutedPublic = toCatalogModelVM(
       baseSummary({
         availability: {
           state: 'unavailable',
@@ -152,10 +169,24 @@ describe('toCatalogModelVM 3-axis projection', () => {
         }
       }),
       null,
-      { isZh: true }
+      { isZh: true, perspective: 'public' }
     )
-    expect(listedUnrouted.availability.state).toBe('listed_unrouted')
-    expect(listedUnrouted.availability.badge?.label).toBe('已上架·暂不可用')
+    expect(listedUnroutedPublic.availability.state).toBe('unavailable')
+    expect(listedUnroutedPublic.availability.badge?.label).toBe('暂不可用')
+
+    const listedUnroutedAdmin = toCatalogModelVM(
+      baseSummary({
+        availability: {
+          state: 'unavailable',
+          publication: 'published',
+          access: 'denied',
+          reason: 'published_without_eligible_binding'
+        }
+      }),
+      null,
+      { isZh: true, perspective: 'admin' }
+    )
+    expect(listedUnroutedAdmin.availability.state).toBe('listed_unrouted')
 
     const variesVm = toCatalogModelVM(
       baseSummary({
@@ -168,9 +199,21 @@ describe('toCatalogModelVM 3-axis projection', () => {
       { isZh: true }
     )
     expect(variesVm.billing.isGroupVarying).toBe(true)
-    expect(variesVm.billing.modeBadge?.label).toBe('按分组定价')
-    expect(variesVm.billing.inputDisplay).toBe('按分组定价')
+    expect(variesVm.billing.modeBadge?.label).toBe('按方案计价')
+    expect(variesVm.billing.inputDisplay).toBe('按方案计价')
     expect(variesVm.billing.isEstimatable).toBe(false)
+
+    const unknownReasonVm = toCatalogModelVM(
+      baseSummary({
+        billing: {
+          state: 'unpriced',
+          reason: 'no_eligible_binding'
+        }
+      }),
+      null,
+      { isZh: false }
+    )
+    expect(unknownReasonVm.billing.reasonLabel).toBeNull()
 
     const errorVm = toCatalogModelVM(
       baseSummary({
@@ -227,7 +270,82 @@ describe('toCatalogModelVM 3-axis projection', () => {
       },
       { isZh: true }
     )
-    expect(be4Partial.billing.reasonLabel).toBe('部分分组或动作缺少定价')
+    expect(be4Partial.billing.modeBadge).toBeNull()
+    expect(be4Partial.billing.reasonLabel).toBe('部分方案价格待公布')
     expect(be4Partial.contextDisplay).toBe('128K')
+  })
+
+  it('maps first-party vendor slugs and zh/en labels while preserving provider identity and supporting older fixtures', () => {
+    const relayExplicit = toCatalogModelVM(
+      baseSummary({
+        provider: 'workbuddy',
+        vendor: 'anthropic',
+        model: 'claude-sonnet-4-5'
+      }),
+      null,
+      { isZh: true }
+    )
+    expect(relayExplicit.provider).toBe('workbuddy')
+    expect(relayExplicit.vendor).toBe('anthropic')
+    expect(relayExplicit.vendorLabel).toBe('Anthropic')
+
+    const zhipuZh = toCatalogModelVM(
+      baseSummary({
+        provider: 'openrouter',
+        vendor: 'zhipu',
+        model: 'z-ai/glm-5'
+      }),
+      null,
+      { isZh: true }
+    )
+    const zhipuEn = toCatalogModelVM(
+      baseSummary({
+        provider: 'openrouter',
+        vendor: 'zhipu',
+        model: 'z-ai/glm-5'
+      }),
+      null,
+      { isZh: false }
+    )
+    expect(zhipuZh.vendor).toBe('zhipu')
+    expect(zhipuZh.vendorLabel).toBe('智谱 GLM')
+    expect(zhipuEn.vendorLabel).toBe('Zhipu GLM')
+
+    const legacyInclusion = toCatalogModelVM(
+      baseSummary({
+        provider: 'bailing',
+        vendor: 'inclusionai',
+        model: 'ling-1t'
+      }),
+      null,
+      { isZh: true }
+    )
+    expect(legacyInclusion.vendor).toBe('ant')
+    expect(legacyInclusion.vendorLabel).toBe('蚂蚁百灵')
+
+    // Older fixture without vendor field: infer first-party vendor from model ID, never expose relay
+    const olderRelayFixture = toCatalogModelVM(
+      baseSummary({
+        provider: 'cursor',
+        model: 'auto/gemini-3.8-flash'
+      }),
+      null,
+      { isZh: false }
+    )
+    expect(olderRelayFixture.provider).toBe('cursor')
+    expect(olderRelayFixture.vendor).toBe('google')
+    expect(olderRelayFixture.vendorLabel).toBe('Google')
+
+    // Older fixture on relay with unknown model falls back to omnihive rather than leaking relay name
+    const unknownRelayModel = toCatalogModelVM(
+      baseSummary({
+        provider: 'commandcode',
+        model: 'internal-custom-model'
+      }),
+      null,
+      { isZh: false }
+    )
+    expect(unknownRelayModel.vendor).toBe('omnihive')
+    expect(unknownRelayModel.vendorLabel).toBe('OmniHive')
   })
 })

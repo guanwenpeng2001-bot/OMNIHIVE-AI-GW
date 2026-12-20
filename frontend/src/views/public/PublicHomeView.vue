@@ -13,6 +13,7 @@ import {
   statusStateTone
 } from '@/features/public/format'
 import { toCatalogModelVM } from '@/features/catalog/viewModel'
+import { resolveCatalogModelVendor } from '@/features/catalog/vendors'
 import {
   listPublicModels,
   getPublicStatus,
@@ -33,9 +34,8 @@ const modelPlazaVisible = computed(
   () => appStore?.cachedPublicSettings?.model_plaza_enabled !== false
 )
 const modelCountText = ref<string | null>(null)
-const providerCountText = ref<string | null>(null)
+const vendorCountText = ref<string | null>(null)
 const sampleModelId = ref('gpt-4o')
-const sampleProvider = ref('openai')
 const status = ref<PublicStatusResponse | null>(null)
 const snippetTab = ref<'curl' | 'openai' | 'anthropic'>('curl')
 
@@ -81,43 +81,30 @@ const res = await client.chat.completions.create({
 
 const features = computed(() => [
   {
-    title: isZh.value ? '精确十进制计费与自带上游凭据 (BYOK)' : 'Exact billing & BYOK credentials',
+    title: isZh.value ? '透明计费与自带密钥' : 'Clear billing & BYOK',
     body: isZh.value
-      ? '高精度十进制费率快照、逐次请求费用回执与对账总账，支持工作空间与项目级自带凭据隔离调度。'
-      : 'Decimal pricing, per-attempt receipts, BYOK credentials, and a ledger you can reconcile.'
+      ? '按实际 Token 用量清晰计费，每次调用均可查看费用明细；也支持接入您自己的厂商 API 密钥。'
+      : 'Pay only for actual token usage with per-request cost breakdowns, or connect your own provider API keys.'
   },
   {
-    title: isZh.value ? '可解释路由与诚实遥测' : 'Explainable routing & honest telemetry',
+    title: isZh.value ? '高可用与实时监控' : 'High availability & live monitoring',
     body: isZh.value
-      ? '完整查看每次请求的候选池、排除原因与最终选中节点；低样本指标明确标记为未观测。'
-      : 'See every candidate, exclusion reason, and live TTFT telemetry — low-sample data stays explicitly unobserved.'
+      ? '支持自动故障切换，助力业务稳定运行，在仪表盘随时查看响应延迟、成功率与用量趋势。'
+      : 'Automatic failover keeps your apps online, with clear request latency, success rate, and usage analytics in your dashboard.'
   },
   {
-    title: isZh.value ? '多协议零侵入切换' : 'Multi-protocol provider freedom',
+    title: isZh.value ? '兼容主流 SDK，无缝接入' : 'Standard SDK compatibility',
     body: isZh.value
-      ? '通过统一的 OpenAI Chat / Responses、Anthropic Messages 与 Gemini 兼容端点直连主流模型供应商。'
-      : 'OpenAI, Anthropic, Gemini, and custom providers behind one wire-compatible inference surface.'
+      ? '原生兼容 OpenAI、Anthropic 与 Gemini 标准接口，无需重构代码即可调用多家顶尖模型。'
+      : 'Use existing OpenAI, Anthropic, and Gemini SDKs to call leading models from a single endpoint with minimal code changes.'
   }
 ])
 
 const steps = computed(() =>
   isZh.value
-    ? ['创建受作用域约束的项目 API Key 或登记 BYOK 凭据', '通过标准 OpenAI / Anthropic / Gemini SDK 发起调用', '在控制台逐条核对路由解释、实测延迟与精确费用回执']
-    : ['Create a project-scoped API key or enroll BYOK', 'Call any published model via standard SDKs', 'Inspect route trace, live latency, and exact receipt']
+    ? ['创建 API 密钥（或接入您自己的厂商密钥）', '使用标准 OpenAI、Anthropic 或 Gemini SDK 发起调用', '在仪表盘实时查看调用日志、响应延迟与费用明细']
+    : ['Create an API key or connect your own provider key', 'Call any model with standard OpenAI, Anthropic, or Gemini SDKs', 'Monitor usage logs, latency, and costs in your dashboard']
 )
-
-function resolveSampleProvider(model?: PublicModelSummary | null): string {
-  const explicit = model?.provider?.trim()
-  if (explicit && explicit.toLowerCase() !== 'unknown') {
-    return explicit
-  }
-  const identifier = model?.model?.trim() || ''
-  if (identifier.includes('/')) {
-    const prefix = identifier.split('/')[0]?.trim()
-    if (prefix) return prefix
-  }
-  return 'openai'
-}
 
 onMounted(() => {
   if (modelPlazaVisible.value) {
@@ -145,16 +132,13 @@ onMounted(() => {
           catalogItems[0]
         if (preferredLive?.model) {
           sampleModelId.value = preferredLive.model
-          sampleProvider.value = resolveSampleProvider(preferredLive)
         }
         if (catalogResult.status === 'fulfilled') {
           const page = catalogResult.value
           modelCountText.value = page.next_cursor ? `${catalogItems.length}+` : String(catalogItems.length)
-          const providers = new Set(
-            catalogItems.map((item) => item.provider).filter((p) => p && p !== 'unknown')
-          )
-          providerCountText.value =
-            page.next_cursor && providers.size > 0 ? `${providers.size}+` : String(providers.size)
+          const vendors = new Set(page.vendors ?? catalogItems.map(resolveCatalogModelVendor).filter(Boolean))
+          vendorCountText.value =
+            !page.vendors && page.next_cursor && vendors.size > 0 ? `${vendors.size}+` : String(vendors.size)
         }
       })
       .finally(() => {
@@ -188,26 +172,21 @@ const ctaTarget = () => (authStore.isAuthenticated ? '/dashboard' : '/login')
       <div class="relative grid items-center gap-10 py-14 lg:grid-cols-12 lg:gap-12 lg:py-20 xl:gap-16 xl:py-24">
         <div class="min-w-0 lg:col-span-6">
           <p class="font-mono text-xs uppercase tracking-[0.22em] text-oh-muted">
-            {{ isZh ? 'OMNIHIVE · 企业级 AI 推理网关' : 'OMNIHIVE · AI GATEWAY' }}
+            {{ isZh ? 'OMNIHIVE · AI API 网关' : 'OMNIHIVE · AI API GATEWAY' }}
           </p>
           <h1 class="mt-4 max-w-[18ch] text-4xl font-semibold tracking-tight text-oh-primary sm:text-5xl xl:text-[3.25rem] xl:leading-[1.12]">
-            <template v-if="isZh">
-              统一接口连接全球模型，<br />专为生产级路由与精确计费打造。
-            </template>
-            <template v-else>
-              One API for every model.<br />Built for teams that bill.
-            </template>
+            {{ isZh ? '一个 API，连接全球顶尖 AI 模型' : 'One API for every leading AI model.' }}
           </h1>
           <p class="mt-5 max-w-[60ch] text-base leading-relaxed text-oh-secondary">
             {{
               isZh
-                ? '通过单一标准端点统一调度多家模型供应商。透明 Token 费率、可解释路由决策、工作空间 BYOK 托管与逐请求账单核销，告别黑盒转发。'
-                : 'Route to multiple providers through a single compatible endpoint. Exact pricing, explainable routing, BYOK credentials, and per-request receipts — no surprises.'
+                ? '兼容 OpenAI、Anthropic 与 Gemini 标准接口。定价清晰、支持自动故障切换，随时掌控每一次调用的用量与成本。'
+                : 'Access top models through standard OpenAI, Anthropic, and Gemini APIs—with clear token pricing, automatic failover, and real-time usage tracking.'
             }}
           </p>
           <div class="mt-8 flex flex-wrap items-center gap-3">
             <RouterLink :to="ctaTarget()" class="oh-focus-ring inline-flex h-10 items-center rounded-oh-md bg-oh-accent px-4 text-sm font-semibold text-oh-accent-ink hover:bg-oh-accent-hover active:bg-oh-accent-active">
-              {{ authStore.isAuthenticated ? (isZh ? '进入控制台' : 'Open Console') : (isZh ? '立即开始' : 'Get started') }}
+              {{ authStore.isAuthenticated ? (isZh ? '进入仪表盘' : 'Open Dashboard') : (isZh ? '立即开始' : 'Get started') }}
             </RouterLink>
             <RouterLink
               v-if="modelPlazaVisible"
@@ -221,28 +200,28 @@ const ctaTarget = () => (authStore.isAuthenticated ? '/dashboard' : '/login')
               to="/pricing"
               class="oh-focus-ring inline-flex h-10 items-center rounded-oh-md border border-transparent px-3 text-sm font-medium text-oh-secondary hover:text-oh-primary"
             >
-              {{ isZh ? '查看透明定价 →' : 'View pricing →' }}
+              {{ isZh ? '查看定价 →' : 'View pricing →' }}
             </RouterLink>
           </div>
           <dl class="mt-10 flex flex-wrap gap-8 font-mono text-sm xl:gap-12">
             <div>
-              <dt class="text-[11px] uppercase tracking-wider text-oh-muted">{{ isZh ? '已发布模型' : 'Models' }}</dt>
+              <dt class="text-[11px] uppercase tracking-wider text-oh-muted">{{ isZh ? '支持模型' : 'Models' }}</dt>
               <dd class="mt-1 text-2xl tabular-nums text-oh-primary">
                 <Skeleton v-if="loadingCatalog" :label="isZh ? '正在加载模型数量' : 'Loading model count'" />
                 <template v-else>{{ modelCountText ?? '—' }}</template>
               </dd>
             </div>
             <div>
-              <dt class="text-[11px] uppercase tracking-wider text-oh-muted">{{ isZh ? '接入供应商' : 'Providers' }}</dt>
-              <dd class="mt-1 text-2xl tabular-nums text-oh-primary">
-                <Skeleton v-if="loadingCatalog" :label="isZh ? '正在加载供应商数量' : 'Loading provider count'" />
-                <template v-else>{{ providerCountText ?? '—' }}</template>
+              <dt class="text-[11px] uppercase tracking-wider text-oh-muted">{{ isZh ? '接入厂商' : 'Vendors' }}</dt>
+              <dd class="mt-1 text-2xl tabular-nums text-oh-primary" data-testid="home-vendor-count">
+                <Skeleton v-if="loadingCatalog" :label="isZh ? '正在加载厂商数量' : 'Loading vendor count'" />
+                <template v-else>{{ vendorCountText ?? '—' }}</template>
               </dd>
             </div>
             <div>
-              <dt class="text-[11px] uppercase tracking-wider text-oh-muted">{{ isZh ? '网关状态' : 'Status' }}</dt>
+              <dt class="text-[11px] uppercase tracking-wider text-oh-muted">{{ isZh ? '服务状态' : 'Service Status' }}</dt>
               <dd class="mt-2">
-                <Skeleton v-if="loadingStatus" :label="isZh ? '正在加载网关状态' : 'Loading service status'" />
+                <Skeleton v-if="loadingStatus" :label="isZh ? '正在加载服务状态' : 'Loading service status'" />
                 <RouterLink v-else to="/status" class="oh-focus-ring inline-flex rounded-oh-sm">
                   <Badge :tone="statusStateTone(status?.overall)" variant="subtle" dot>
                     {{ statusStateLabel(status?.overall, isZh) }}
@@ -281,9 +260,19 @@ const ctaTarget = () => (authStore.isAuthenticated ? '/dashboard' : '/login')
             </div>
             <pre class="oh-focus-ring overflow-x-auto leading-6 text-oh-secondary" tabindex="0" :aria-label="isZh ? 'API 调用请求示例' : 'Example API request'"><code>{{ snippetCode }}
 
-<span class="text-oh-accent-text">HTTP/2 200</span>
-<span class="text-oh-muted">x-execution-id:</span> 7ca789de-e632
-<span class="text-oh-muted">x-provider:</span> {{ sampleProvider }}</code></pre>
+<span class="text-oh-accent-text">HTTP/2 200 OK</span>
+{
+  "id": "chatcmpl-01j8x9k2",
+  "model": "{{ sampleModelId }}",
+  "choices": [
+    {
+      "message": {
+        "role": "assistant",
+        "content": "Hello! How can I help today?"
+      }
+    }
+  ]
+}</code></pre>
           </div>
         </div>
       </div>
@@ -300,13 +289,13 @@ const ctaTarget = () => (authStore.isAuthenticated ? '/dashboard' : '/login')
       <div class="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h2 class="text-2xl font-semibold text-oh-primary">
-            {{ isZh ? '三步接入生产级 AI 网关' : 'Start in three steps' }}
+            {{ isZh ? '三步快速接入' : 'Get started in three steps' }}
           </h2>
           <p class="mt-2 max-w-[62ch] text-sm text-oh-secondary">
             {{
               isZh
-                ? '创建受控密钥，调用标准兼容端点，随后在控制台实时追踪路由轨迹与逐笔账单。'
-                : 'Create a key, call the standard endpoint, then watch the request and its receipt.'
+                ? '创建 API 密钥，通过标准接口发起调用，并在仪表盘实时查看用量与费用。'
+                : 'Create an API key, send requests through standard endpoints, and track usage and spend in real time.'
             }}
           </p>
         </div>

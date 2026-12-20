@@ -657,10 +657,10 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	if err != nil {
 		return nil, err
 	}
-	defer s.captureRuntimeInvalidation(ctx, account)()
 	if groupOnlyAccountUpdate(input) {
 		return s.updateAccountGroupsOnly(ctx, account, input)
 	}
+	defer s.captureRuntimeInvalidation(ctx, account)()
 	previousCredentials := account.Credentials
 	selectionCommand := input.ModelSelection
 	if selectionCommand == nil {

@@ -33,7 +33,9 @@ describe('model catalog user-facing information', () => {
     expect(wrapper.text()).toContain('admin.accounts.modelSync.incomplete')
     expect(wrapper.text()).not.toContain('Selected')
     expect(wrapper.text()).not.toMatch(/secret-hash|context_window|confidence|coverageSummary/)
-    expect(wrapper.find('[data-testid="capability-details"]').exists()).toBe(false)
+    const details = wrapper.get('[data-testid="capability-details"]')
+    expect(details.text()).toContain('New')
+    expect(details.text()).toContain('admin.accounts.modelCategories.other')
   })
   it('shows stale state and suppresses effective counts until refreshed', () => {
     const wrapper = mount(ModelCatalogDetails, { props: { candidateCount: 10, summary: nonempty as AccountModelCatalogDetails, stale: true } })

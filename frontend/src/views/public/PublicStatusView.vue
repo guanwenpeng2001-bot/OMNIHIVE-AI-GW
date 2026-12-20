@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { extractApiErrorMessage } from '@/utils/apiError'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import PublicShell from '@/components/layout/PublicShell.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
 import Drawer from '@/components/ui/Drawer.vue'
@@ -12,11 +12,9 @@ import ErrorState from '@/components/ui/ErrorState.vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import {
   componentDisplayName,
-  evidenceStateLabel,
   formatPublicTimestamp,
   incidentSeverityLabel,
   incidentStateLabel,
-  statusReasonLabel,
   statusStateLabel,
   statusStateTone
 } from '@/features/public/format'
@@ -43,7 +41,6 @@ const detailOpen = ref(false)
 const detailLoading = ref(false)
 const detailError = ref<unknown>(null)
 const activeIncidentDetail = ref<PublicStatusIncident | null>(null)
-const selectedIncidentId = ref<string>('')
 const selectedIncidentSummary = ref<PublicStatusIncidentSummary | null>(null)
 const compactHistoryViewport = ref(typeof window !== 'undefined' ? window.innerWidth < 640 : false)
 let statusRequestSeq = 0
@@ -59,6 +56,32 @@ function isAbortError(err: unknown): boolean {
 
 const components = computed(() => status.value?.components ?? [])
 const isOverallUnknown = computed(() => !status.value?.overall || status.value.overall === 'unknown')
+
+const ttftTooltip = computed(() =>
+  isZh.value
+    ? '从发出请求到收到首个 Token 的耗时。P50 为中位数，P95 覆盖 95% 的请求。'
+    : 'Time to first token. P50 is median latency; P95 covers 95% of requests.'
+)
+
+function validTimestamp(iso?: string | null): string | null {
+  const formatted = formatPublicTimestamp(iso)
+  return formatted && formatted !== '—' ? formatted : null
+}
+
+function formatAffectedServices(componentIds?: string[] | null): string {
+  if (!componentIds?.length) return ''
+  return componentIds
+    .map((id) => componentDisplayName(id, undefined, isZh.value))
+    .join(isZh.value ? '、' : ', ')
+}
+
+const activeIncidentDescription = computed(() => {
+  const started = validTimestamp(
+    activeIncidentDetail.value?.started_at ?? selectedIncidentSummary.value?.started_at
+  )
+  if (!started) return undefined
+  return isZh.value ? `发生于 ${started}` : `Started ${started}`
+})
 
 function updateViewportMode(): void {
   if (typeof window === 'undefined') return
@@ -130,7 +153,6 @@ async function inspectIncident(summary: PublicStatusIncidentSummary): Promise<vo
   const controller = new AbortController()
   detailAbortController = controller
   selectedIncidentSummary.value = summary
-  selectedIncidentId.value = summary.id
   activeIncidentDetail.value = null
   detailError.value = null
   detailOpen.value = true
@@ -175,16 +197,16 @@ onBeforeUnmount(() => {
     <header class="flex flex-wrap items-end justify-between gap-4 border-b border-oh-default pb-6">
       <div>
         <p class="font-mono text-xs uppercase tracking-[0.18em] text-oh-muted">
-          {{ isZh ? '网关遥测 · SERVICE STATUS' : 'STATUS' }}
+          {{ isZh ? '服务状态' : 'SERVICE STATUS' }}
         </p>
         <h1 class="mt-3 text-3xl font-semibold tracking-tight text-oh-primary">
-          {{ isZh ? '公开服务运行状态' : 'Service status' }}
+          {{ isZh ? '服务状态' : 'Service Status' }}
         </h1>
         <p class="mt-2 max-w-[68ch] text-sm text-oh-secondary">
           {{
             isZh
-              ? '仅展示基于网关真实流量的被动观测结果。当采样窗口内样本数低于最小统计阈值时，诚实报告为“样本不足”，绝不伪造健康状态。'
-              : 'Published passive gateway measurements only. Low-sample or stale windows are explicitly reported as unobserved, never assumed healthy.'
+              ? '查看 OmniHive 各 API 服务的实时可用性与响应表现。'
+              : 'Real-time availability and response performance across OmniHive API services.'
           }}
         </p>
       </div>
@@ -205,12 +227,17 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <Skeleton v-if="loading" class="py-6" :lines="6" :label="isZh ? '正在加载网关运行状态' : 'Loading gateway status'" />
+    <Skeleton
+      v-if="loading"
+      class="py-6"
+      :lines="6"
+      :label="isZh ? '正在加载服务状态' : 'Loading service status'"
+    />
     <ErrorState
       v-else-if="error"
-      :title="isZh ? '暂时无法获取公开服务状态' : 'Status unavailable'"
-      :message="extractApiErrorMessage(error, '')"
-      :retry-label="isZh ? '重新加载' : 'Retry'"
+      :title="isZh ? '服务状态加载失败' : 'Unable to load service status'"
+      :message="isZh ? '请稍后重试。' : 'Please try again in a moment.'"
+      :retry-label="isZh ? '重试' : 'Retry'"
       @retry="load"
     />
 
@@ -223,21 +250,16 @@ onBeforeUnmount(() => {
           <span class="text-sm font-medium text-oh-primary">
             {{
               status?.active_incident_count && status.active_incident_count !== '0'
-                ? (isZh ? `当前有 ${status.active_incident_count} 起活跃事件处理中` : `${status.active_incident_count} active incident(s)`)
-                : (isZh ? '当前无活跃故障通报' : 'No active service incidents')
+                ? (isZh ? `当前有 ${status.active_incident_count} 起处理中的事件` : `${status.active_incident_count} active incident(s)`)
+                : (isZh ? '当前无服务异常' : 'No active incidents')
             }}
           </span>
         </div>
-        <div class="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] text-oh-muted">
-          <span v-if="status?.window_start && status?.window_end">
-            {{ isZh ? '窗口' : 'Window' }}: {{ formatPublicTimestamp(status.window_start) }} → {{ formatPublicTimestamp(status.window_end) }}
-          </span>
-          <span v-if="status?.data_lag_seconds != null">
-            {{ isZh ? `聚合延迟 ${status.data_lag_seconds}s` : `Lag ${status.data_lag_seconds}s` }}
-          </span>
-          <span v-if="status?.as_of">
-            {{ isZh ? `更新于 ${formatPublicTimestamp(status.as_of)}` : `As of ${formatPublicTimestamp(status.as_of)}` }}
-          </span>
+        <div
+          v-if="validTimestamp(status?.as_of)"
+          class="font-mono text-[11px] text-oh-muted"
+        >
+          {{ isZh ? `更新于 ${validTimestamp(status?.as_of)}` : `Updated ${validTimestamp(status?.as_of)}` }}
         </div>
       </section>
 
@@ -246,74 +268,73 @@ onBeforeUnmount(() => {
         role="status"
         class="mb-6 rounded-oh-md border border-oh-accent/30 bg-oh-accent-subtle/50 px-4 py-3.5 text-xs text-oh-primary"
       >
-        <div class="flex flex-wrap items-start justify-between gap-2">
+        <div class="flex flex-wrap items-center justify-between gap-3">
           <div class="min-w-0 space-y-1">
             <p class="font-semibold text-oh-primary">
-              {{
-                isZh
-                  ? '正在汇聚实时探测与网关流量样本 · Aggregating live probe & gateway telemetry'
-                  : 'Aggregating live probe & gateway telemetry · 正在汇聚实时探测与网关流量样本'
-              }}
+              {{ isZh ? '当前时间范围流量较少' : 'Low traffic in selected range' }}
             </p>
             <p class="leading-relaxed text-oh-secondary">
               {{
                 isZh
-                  ? '当前所选统计窗口内的有效请求样本数尚未达到最小置信阈值，因此系统如实标记为“样本不足 / 未知”而非默认展示 100% 正常。您可以切换 7D / 30D 窗口，或在网关持续产生请求后刷新查看实时成功率与 TTFT 分位。'
-                  : 'The selected rollup window has not yet reached the minimum statistical sample threshold, so status stays transparently marked as unobserved rather than assuming 100% uptime. Try a wider 7D / 30D window or refresh as live gateway traffic accumulates.'
+                  ? '该时段内请求较少，暂无统计指标。可切换至 7D 或 30D 查看历史表现。'
+                  : 'Not enough recent requests to calculate metrics for this period. Try switching to 7D or 30D.'
               }}
             </p>
           </div>
-          <Badge tone="accent" size="xs" variant="outline" mono>
-            {{ windowRange.toUpperCase() }}
-          </Badge>
+          <div class="flex shrink-0 items-center gap-1.5">
+            <Button
+              variant="secondary"
+              size="xs"
+              :disabled="windowRange === '7d'"
+              @click="onWindowChange('7d')"
+            >
+              7D
+            </Button>
+            <Button
+              variant="secondary"
+              size="xs"
+              :disabled="windowRange === '30d'"
+              @click="onWindowChange('30d')"
+            >
+              30D
+            </Button>
+          </div>
         </div>
       </section>
 
       <section aria-labelledby="status-components-heading">
         <h2 id="status-components-heading" class="mb-3 text-sm font-semibold text-oh-primary">
-          {{ isZh ? '网关子系统观测指标' : 'Gateway Components' }}
+          {{ isZh ? '服务模块' : 'API Services' }}
         </h2>
 
         <div v-if="components.length > 0" class="min-w-0 overflow-hidden divide-y divide-oh-subtle rounded-oh-md border border-oh-default bg-oh-surface">
           <div v-for="component in components" :key="component.id" class="min-w-0 space-y-2.5 px-4 py-4">
             <div class="flex min-w-0 flex-wrap items-start justify-between gap-3">
               <div class="min-w-0">
-                <div class="flex flex-wrap items-center gap-2">
-                  <p class="text-sm font-medium text-oh-primary">
-                    {{ componentDisplayName(component.id, component.name, isZh) }}
-                  </p>
-                  <code class="font-mono text-[11px] text-oh-muted">{{ component.id }}</code>
-                </div>
-                <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-oh-muted">
-                  <span>
-                    {{ isZh ? '最近成功：' : 'Last success: ' }}{{ formatPublicTimestamp(component.last_success) }}
-                  </span>
-                  <span v-if="component.freshness">
-                    · {{ evidenceStateLabel(component.freshness, isZh) }}
-                  </span>
-                  <span v-if="component.reason" class="text-oh-secondary">
-                    · {{ statusReasonLabel(component.reason, isZh) }}
-                  </span>
-                </div>
+                <p class="text-sm font-medium text-oh-primary">
+                  {{ componentDisplayName(component.id, component.name, isZh) }}
+                </p>
+                <p
+                  v-if="validTimestamp(component.last_success)"
+                  class="mt-1 font-mono text-[11px] text-oh-muted"
+                >
+                  {{ isZh ? '最近正常响应：' : 'Last response: ' }}{{ validTimestamp(component.last_success) }}
+                </p>
               </div>
 
-              <div class="flex flex-wrap items-center gap-x-4 gap-y-2 font-mono text-xs tabular-nums">
+              <div class="flex flex-wrap items-center gap-x-5 gap-y-2 font-mono text-xs tabular-nums">
                 <div class="text-right">
-                  <span class="block text-[10px] uppercase text-oh-muted">{{ isZh ? '有效样本' : 'Samples' }}</span>
-                  <span class="text-oh-primary">
-                    {{ component.sample_count ?? '0' }}
-                    <template v-if="component.minimum_sample_count">
-                      <span class="text-oh-muted">/ {{ component.minimum_sample_count }}</span>
-                    </template>
+                  <span class="block font-sans text-[11px] text-oh-muted">
+                    {{ isZh ? '成功率' : 'Success rate' }}
                   </span>
-                </div>
-                <div class="text-right">
-                  <span class="block text-[10px] uppercase text-oh-muted">{{ isZh ? '成功率' : 'Success' }}</span>
                   <span class="text-oh-primary">{{ formatPercent(component.success_rate) }}</span>
                 </div>
                 <div class="text-right">
-                  <span class="block text-[10px] uppercase text-oh-muted">TTFT P50 / P95</span>
-                  <span class="text-oh-primary">
+                  <span class="inline-flex items-center justify-end font-sans text-[11px] text-oh-muted">
+                    <span>{{ isZh ? '首字延迟 (P50 / P95)' : 'TTFT (P50 / P95)' }}</span>
+                    <HelpTooltip :content="ttftTooltip" />
+                  </span>
+                  <span class="block text-oh-primary">
                     {{ component.ttft_p50_ms != null ? `${component.ttft_p50_ms}ms` : '—' }}
                     /
                     {{ component.ttft_p95_ms != null ? `${component.ttft_p95_ms}ms` : '—' }}
@@ -328,12 +349,12 @@ onBeforeUnmount(() => {
             <div v-if="component.history?.length" class="min-w-0 space-y-1 pt-1">
               <div
                 class="flex min-w-0 max-w-full items-center gap-0.5 overflow-hidden sm:gap-1"
-                :aria-label="isZh ? '每日健康历史' : 'Daily status history'"
+                :aria-label="isZh ? '每日服务状态历史' : 'Daily status history'"
               >
                 <span
                   v-for="day in visibleHistoryDays(component.history)"
                   :key="day.date"
-                  :title="`${day.date} · ${statusStateLabel(day.state, isZh)} (${day.sample_count} samples)`"
+                  :title="`${day.date} · ${statusStateLabel(day.state, isZh)}`"
                   :class="[
                     'h-2.5 min-w-0 flex-1 rounded-[2px]',
                     day.state === 'operational'
@@ -351,8 +372,8 @@ onBeforeUnmount(() => {
                 <span>
                   {{
                     isZh
-                      ? `展示最近 ${visibleHistoryDays(component.history).length} 天`
-                      : `Last ${visibleHistoryDays(component.history).length}d`
+                      ? `近 ${visibleHistoryDays(component.history).length} 天`
+                      : `Last ${visibleHistoryDays(component.history).length} days`
                   }}
                 </span>
                 <span>{{ visibleHistoryDays(component.history)[visibleHistoryDays(component.history).length - 1]?.date }}</span>
@@ -364,15 +385,15 @@ onBeforeUnmount(() => {
         <EmptyState
           v-else
           compact
-          :title="isZh ? '尚未发布子系统观测指标' : 'No published component measurements yet'"
-          :description="isZh ? '网关聚合任务完成首轮流量统计后将自动展示各协议层指标。' : 'Component telemetry appears automatically after the initial rollup cycle.'"
+          :title="isZh ? '暂无服务状态数据' : 'No service metrics yet'"
+          :description="isZh ? '产生请求流量后将自动展示各服务模块的运行状态。' : 'Status metrics appear automatically as requests are processed.'"
         />
       </section>
 
       <section class="mt-8" aria-labelledby="status-incidents-heading">
         <div class="mb-3 flex items-center justify-between gap-2">
           <h2 id="status-incidents-heading" class="text-sm font-semibold text-oh-primary">
-            {{ isZh ? '服务事件与历史通报' : 'Incidents & Maintenance History' }}
+            {{ isZh ? '事件与维护记录' : 'Incidents & Maintenance' }}
           </h2>
           <span class="font-mono text-xs text-oh-muted">
             {{ isZh ? `共 ${mergedIncidents.length} 条记录` : `${mergedIncidents.length} record(s)` }}
@@ -399,12 +420,14 @@ onBeforeUnmount(() => {
                 <span class="font-medium text-oh-primary">{{ inc.title }}</span>
               </div>
               <div class="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-oh-muted">
-                <span>{{ isZh ? '发生于' : 'Started' }} {{ formatPublicTimestamp(inc.started_at) }}</span>
-                <span v-if="inc.resolved_at">
-                  · {{ isZh ? '恢复于' : 'Resolved' }} {{ formatPublicTimestamp(inc.resolved_at) }}
+                <span v-if="validTimestamp(inc.started_at)">
+                  {{ isZh ? '发生于' : 'Started' }} {{ validTimestamp(inc.started_at) }}
                 </span>
-                <span v-if="inc.component_ids?.length">
-                  · {{ inc.component_ids.join(', ') }}
+                <span v-if="validTimestamp(inc.resolved_at)">
+                  · {{ isZh ? '恢复于' : 'Resolved' }} {{ validTimestamp(inc.resolved_at) }}
+                </span>
+                <span v-if="inc.component_ids?.length" class="font-sans">
+                  · {{ isZh ? '受影响服务：' : 'Affected services: ' }}{{ formatAffectedServices(inc.component_ids) }}
                 </span>
               </div>
             </div>
@@ -424,7 +447,7 @@ onBeforeUnmount(() => {
     <Drawer
       :open="detailOpen"
       :title="activeIncidentDetail?.title || (isZh ? '事件进展时间线' : 'Incident Timeline')"
-      :description="selectedIncidentId ? `ID: ${selectedIncidentId}` : undefined"
+      :description="activeIncidentDescription"
       size="md"
       @update:open="detailOpen = $event"
     >
@@ -433,7 +456,7 @@ onBeforeUnmount(() => {
         v-else-if="detailError"
         compact
         :title="isZh ? '事件时间线加载失败' : 'Failed to load incident updates'"
-        :message="extractApiErrorMessage(detailError, '')"
+        :message="isZh ? '请稍后重试。' : 'Please try again in a moment.'"
         :retry-label="isZh ? '重试' : 'Retry'"
         @retry="selectedIncidentSummary ? inspectIncident(selectedIncidentSummary) : (detailOpen = false)"
       />
@@ -448,8 +471,8 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-if="activeIncidentDetail.component_ids?.length" class="text-xs text-oh-secondary">
-          {{ isZh ? '受影响组件：' : 'Affected components: ' }}
-          <span class="font-mono text-oh-primary">{{ activeIncidentDetail.component_ids.join(', ') }}</span>
+          {{ isZh ? '受影响服务：' : 'Affected services: ' }}
+          <span class="font-medium text-oh-primary">{{ formatAffectedServices(activeIncidentDetail.component_ids) }}</span>
         </div>
 
         <ol class="space-y-3 border-l border-oh-default pl-4">
@@ -462,7 +485,7 @@ onBeforeUnmount(() => {
               <Badge tone="neutral" size="xs" variant="subtle">
                 {{ incidentStateLabel(upd.state, isZh) }}
               </Badge>
-              <span>{{ formatPublicTimestamp(upd.at) }}</span>
+              <span v-if="validTimestamp(upd.at)">{{ validTimestamp(upd.at) }}</span>
             </div>
             <p class="text-sm leading-relaxed text-oh-primary">{{ upd.message }}</p>
           </li>

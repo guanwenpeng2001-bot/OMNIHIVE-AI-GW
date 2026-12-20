@@ -252,6 +252,33 @@ export function formatTokenRatePerMillion(
   })
 }
 
+function localizeRateUnit(unit: string, isZh: boolean): string {
+  const normalized = unit.trim().toLowerCase()
+  switch (normalized) {
+    case 'request':
+    case 'requests':
+      return isZh ? '次' : 'request'
+    case 'image':
+    case 'images':
+      return isZh ? '张' : 'image'
+    case 'minute':
+    case 'minutes':
+    case 'min':
+      return isZh ? '分钟' : 'min'
+    case 'second':
+    case 'seconds':
+    case 'sec':
+      return isZh ? '秒' : 'sec'
+    case 'character':
+    case 'characters':
+    case 'char':
+    case 'chars':
+      return isZh ? '字符' : 'chars'
+    default:
+      return unit
+  }
+}
+
 export function formatCatalogRateBand(
   rate?: RateLike | null,
   options: PriceFormatOptions = {}
@@ -276,7 +303,8 @@ export function formatCatalogRateBand(
         zeroAsFree: false
       })
     : `${prefix}${rate.amount}`
-  const perText = rate.per === '1' ? rate.unit : `${rate.per} ${rate.unit}`
+  const unitLabel = localizeRateUnit(rate.unit, isZhLocaleCode(options.locale))
+  const perText = rate.per === '1' ? unitLabel : `${rate.per} ${unitLabel}`
   return `${amountDisplay} / ${perText}`
 }
 
