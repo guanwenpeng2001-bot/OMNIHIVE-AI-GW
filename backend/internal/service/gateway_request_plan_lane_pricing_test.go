@@ -110,6 +110,8 @@ func TestTranslatedChatCacheHintOnlyAppliesToActualWire(t *testing.T) {
 		want       int
 	}{
 		{7, "/v1/chat/completions", `{"model":"m","messages":[]}`, 0},
+		{7, "/v1/responses", `{"model":"m","input":[]}`, 0},
+		{7, "/v1/responses", `{"model":"m","input":[{"cache_control":{"type":"ephemeral"}}]}`, 32000},
 		{7, "/v1/messages", `{"model":"m"}`, 32000},
 		{8, "/v1/chat/completions", `{"model":"m"}`, 32000},
 		{7, "/v1/chat/completions", `{"messages":[{"cache_control":{"type":"ephemeral"}}]}`, 32000},
@@ -119,6 +121,11 @@ func TestTranslatedChatCacheHintOnlyAppliesToActualWire(t *testing.T) {
 		require.Equal(t, tc.want, got.CacheCreationTokens)
 		require.Equal(t, original.InputTokens, got.InputTokens)
 		require.Equal(t, original.OutputTokens, got.OutputTokens)
+	}
+	for _, platform := range []string{PlatformCursor, PlatformGemini} {
+		nativeCtx := withNativeLaneModel(t.Context(), &Account{ID: 7, Platform: platform}, "m")
+		require.Equal(t, 0, translatedChatEstimate(nativeCtx, 7, original).CacheCreationTokens)
+		require.Equal(t, 32000, translatedChatEstimate(nativeCtx, 8, original).CacheCreationTokens)
 	}
 	require.Equal(t, 32000, original.CacheCreationTokens)
 }
