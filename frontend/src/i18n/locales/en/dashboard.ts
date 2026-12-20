@@ -155,8 +155,8 @@ export default {
     providerHints: {
       anthropic: 'Choose an available Anthropic / Claude group',
       openai: 'Choose an available OpenAI / GPT group',
-      domestic: 'Includes DeepSeek, Kimi, Zhipu GLM and MiniMax',
-      other: 'Includes Gemini, Grok, Antigravity, OpenCode and mixed groups'
+      domestic: 'Includes DeepSeek, Kimi, Zhipu GLM, MiniMax, Qianwen, Volcengine and other Chinese AI channel groups',
+      other: 'Includes composite routing groups (such as omni-all) and Command Code, WorkBuddy, Cursor, Gemini, Grok, OpenRouter channel groups'
     },
     selectGroup: 'Select a group',
     statusLabel: 'Status',

@@ -1141,7 +1141,10 @@ func BuildVendorCatalogSyncPlan(in vendorCatalogPlanInput) VendorCatalogSyncPlan
 	// Compute group diffs against existing groups & routes.
 	groupByName := make(map[string]Group, len(in.ExistingGroups))
 	for _, g := range in.ExistingGroups {
-		groupByName[strings.ToLower(strings.TrimSpace(g.Name))] = g
+		key := strings.ToLower(strings.TrimSpace(g.Name))
+		if prev, ok := groupByName[key]; !ok || (prev.Platform != PlatformComposite && g.Platform == PlatformComposite) {
+			groupByName[key] = g
+		}
 	}
 	allPlans := make([]VendorGroupPlan, 0, len(vendorPlans)+1)
 	allPlans = append(allPlans, vendorPlans...)

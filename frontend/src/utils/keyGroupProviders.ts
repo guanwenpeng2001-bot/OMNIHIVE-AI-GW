@@ -5,23 +5,36 @@ export type KeyGroupProvider = 'anthropic' | 'openai' | 'domestic' | 'other'
 export const KEY_GROUP_PROVIDERS = ['anthropic', 'openai', 'domestic', 'other'] as const
 
 // Classify by the configured upstream platform, never by a group's display name.
-const PROVIDER_BY_PLATFORM: Record<GroupPlatform, KeyGroupProvider> = {
+const PROVIDER_BY_PLATFORM: Record<string, KeyGroupProvider> = {
   anthropic: 'anthropic',
+  bedrock: 'anthropic',
   openai: 'openai',
   kimi: 'domestic',
   zhipu: 'domestic',
   deepseek: 'domestic',
   minimax: 'domestic',
+  qianwen: 'domestic',
+  volcengine: 'domestic',
+  qianfan: 'domestic',
+  hunyuan: 'domestic',
+  stepfun_api: 'domestic',
+  bailing: 'domestic',
+  mimo: 'domestic',
+  longcat: 'domestic',
   gemini: 'other',
   grok: 'other',
   antigravity: 'other',
   composite: 'other',
   opencode_go: 'other',
   workbuddy: 'other',
-  kilo: 'other'
+  kilo: 'other',
+  commandcode: 'other',
+  cursor: 'other',
+  openrouter: 'other',
+  mistral: 'other'
 }
 
-export function getKeyGroupProvider(platform: GroupPlatform): KeyGroupProvider {
+export function getKeyGroupProvider(platform: GroupPlatform | string): KeyGroupProvider {
   return PROVIDER_BY_PLATFORM[platform] ?? 'other'
 }
 
