@@ -389,8 +389,8 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 				googleError(c, http.StatusServiceUnavailable, "No compatible model route available")
 				return
 			}
-			selectionCtx = service.WithCompositeTargetAdvancement(service.WithCompositeRouteTargets(selectionCtx, native))
-			target, found, targetErr := h.gatewayService.CompositeTargetForAttempt(service.WithCompositeExcludedAccounts(selectionCtx, fs.FailedAccountIDs), apiKey.GroupID)
+			selectionCtx = service.WithCompositeTargetAdvancement(service.WithCompositeRouteTargets(fs.compositeSelectionContext(selectionCtx), native))
+			target, found, targetErr := h.gatewayService.CompositeTargetForAttempt(selectionCtx, apiKey.GroupID)
 			if targetErr != nil || !found {
 				googleError(c, http.StatusServiceUnavailable, "No compatible model route available")
 				return

@@ -687,15 +687,17 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			)
 			// 只有本主干会在每次尝试内把出站模型改写成被选中目标的模型，因此只有它
 			// 启用有序目标推进（见 service.WithCompositeTargetAdvancement）。
+			selectCtx := fs.compositeSelectionContext(c.Request.Context())
 			attemptTarget, hasAttemptTarget, targetErr := h.gatewayService.CompositeTargetForAttempt(
-				service.WithCompositeTargetAdvancement(service.WithCompositeExcludedAccounts(c.Request.Context(), fs.FailedAccountIDs)), currentAPIKey.GroupID)
+				service.WithCompositeTargetAdvancement(selectCtx), currentAPIKey.GroupID)
 			if targetErr != nil {
 				h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", targetErr.Error(), streamStarted)
 				return
 			}
 			if hasAttemptTarget {
-				c.Request = c.Request.WithContext(service.WithCompositeTargetSelectionContext(c.Request.Context(), attemptTarget))
+				selectCtx = service.WithCompositeTargetSelectionContext(selectCtx, attemptTarget)
 			}
+			c.Request = c.Request.WithContext(selectCtx)
 			selection, err := h.gatewayService.SelectAccountWithLoadAwareness(
 				service.WithCompositeTargetAdvancement(c.Request.Context()),
 				currentAPIKey.GroupID, sessionKey, reqModel, fs.FailedAccountIDs, parsedReq.MetadataUserID, subject.UserID)

@@ -64,6 +64,65 @@ func compositeExcludedAccounts(ctx context.Context) map[int64]struct{} {
 	return excluded
 }
 
+type compositeExcludedPlatformsKey struct{}
+
+// WithCompositeExcludedPlatforms records target platforms rejected for request
+// compatibility during the current request so failover advances to alternate
+// platforms instead of repeating the same incompatible provider.
+func WithCompositeExcludedPlatforms(ctx context.Context, excluded map[string]struct{}) context.Context {
+	if ctx == nil || len(excluded) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, compositeExcludedPlatformsKey{}, excluded)
+}
+
+func compositeExcludedPlatforms(ctx context.Context) map[string]struct{} {
+	if ctx == nil {
+		return nil
+	}
+	excluded, _ := ctx.Value(compositeExcludedPlatformsKey{}).(map[string]struct{})
+	return excluded
+}
+
+func compositePlatformExcluded(ctx context.Context, platform string) bool {
+	if platform == "" {
+		return false
+	}
+	excluded := compositeExcludedPlatforms(ctx)
+	if len(excluded) == 0 {
+		return false
+	}
+	_, skip := excluded[platform]
+	return skip
+}
+
+// hasAlternateCompositePlatform reports whether the composite route still has
+// at least one enabled, action-compatible, non-excluded target on a different
+// platform than currentPlatform.
+func hasAlternateCompositePlatform(ctx context.Context, currentPlatform string) bool {
+	if currentPlatform == "" {
+		return false
+	}
+	targets, ok := CompositeRouteTargetsFromContext(ctx)
+	if !ok || len(targets) < 2 {
+		return false
+	}
+	action := gatewayRequiredAction(ctx)
+	for _, target := range targets {
+		if !target.Enabled || target.TargetPlatform == "" || target.TargetPlatform == currentPlatform {
+			continue
+		}
+		if compositePlatformExcluded(ctx, target.TargetPlatform) {
+			continue
+		}
+		if !compositeTargetActionImplemented(target, action) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 // compositeTargetActionImplemented reports whether one target platform has a
 // verified adapter for the request action. An unknown action is not gated here:
 // the gateway admission decides those requests.
@@ -216,6 +275,9 @@ func compositeWalkTargets(ctx context.Context, targets []CompositeRouteTarget, h
 
 // compositeTargetHasCandidate is the OpenAI trunk candidate check.
 func (s *OpenAIGatewayService) compositeTargetHasCandidate(ctx context.Context, groupID *int64, target CompositeRouteTarget, requestedModel string) (bool, error) {
+	if compositePlatformExcluded(ctx, target.TargetPlatform) {
+		return false, nil
+	}
 	targetCtx := WithCompositeRouteDecision(ctx, CompositeRouteDecision{
 		Matched:        true,
 		PublicModel:    requestedModel,
@@ -384,6 +446,9 @@ func compositeDecisionForTarget(decision CompositeRouteDecision, target Composit
 // target model. It reuses the existing schedulable-account listing and model
 // selection checks instead of building a parallel resolution chain.
 func (s *GatewayService) compositeTargetHasCandidate(ctx context.Context, groupID *int64, decision CompositeRouteDecision, target CompositeRouteTarget, requestedModel string) bool {
+	if compositePlatformExcluded(ctx, target.TargetPlatform) {
+		return false
+	}
 	targetDecision := compositeDecisionForTarget(decision, target, requestedModel)
 	targetCtx := WithCompositeRouteDecision(ctx, targetDecision)
 	accounts, _, err := s.listSchedulableAccounts(targetCtx, groupID, target.TargetPlatform, false)
@@ -446,9 +511,10 @@ func (s *GatewayService) selectCompositeDecisionTarget(ctx context.Context, grou
 	return compositeDecisionForTarget(decision, targets[len(targets)-1], publicModel), nil
 }
 
-// The final dispatch opportunity belongs to the configured fallback. If that
-// target has no eligible candidate, keep trying earlier candidates in order.
-// Do not change the first attempt or broaden the original attempt budget.
+// The final dispatch opportunity belongs to the configured fallback block at
+// the tail of the route. If that platform has no eligible candidate, keep
+// trying earlier candidates in order. Do not change the first attempt or
+// broaden the original attempt budget.
 func reserveLastCompositeTarget(ctx context.Context, targets []CompositeRouteTarget) []CompositeRouteTarget {
 	if len(targets) < 2 || len(compositeExcludedAccounts(ctx)) == 0 {
 		return targets
@@ -457,11 +523,31 @@ func reserveLastCompositeTarget(ctx context.Context, targets []CompositeRouteTar
 	if budget.Number == 0 || budget.Remaining != 1 {
 		return targets
 	}
-	last := targets[len(targets)-1]
-	public, _ := RequestedPublicModelFromContext(ctx)
-	vendor := domain.PublicModelVendor(public, "")
-	if vendor == "omnihive" || domain.PublicModelVendor("", last.TargetPlatform) != vendor {
+	firstPlatform := ""
+	for _, target := range targets {
+		if !compositePlatformExcluded(ctx, target.TargetPlatform) {
+			firstPlatform = target.TargetPlatform
+			break
+		}
+	}
+	lastIdx := -1
+	for i := len(targets) - 1; i >= 0; i-- {
+		if !compositePlatformExcluded(ctx, targets[i].TargetPlatform) {
+			lastIdx = i
+			break
+		}
+	}
+	if lastIdx <= 0 || targets[lastIdx].TargetPlatform == firstPlatform {
 		return targets
 	}
-	return append([]CompositeRouteTarget{last}, targets[:len(targets)-1]...)
+	lastPlatform := targets[lastIdx].TargetPlatform
+	start := lastIdx
+	for start > 0 && targets[start-1].TargetPlatform == lastPlatform {
+		start--
+	}
+	reordered := make([]CompositeRouteTarget, 0, len(targets))
+	reordered = append(reordered, targets[start:lastIdx+1]...)
+	reordered = append(reordered, targets[:start]...)
+	reordered = append(reordered, targets[lastIdx+1:]...)
+	return reordered
 }

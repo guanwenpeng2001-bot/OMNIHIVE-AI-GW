@@ -731,10 +731,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		attemptPlatform := requestPlatform
 		attemptForwardModel := forwardModel
 		attemptCapability := requiredCapability
-		selectContext := c.Request.Context()
+		selectContext := attempts.compositeSelectionContext(c.Request.Context())
 		// 本主干会在每次尝试内改写上游模型，因此启用有序目标推进。
 		attemptTarget, hasAttemptTarget, targetErr := h.gatewayService.CompositeTargetForAttempt(
-			service.WithCompositeTargetAdvancement(service.WithCompositeExcludedAccounts(selectContext, attempts.FailedAccountIDs)),
+			service.WithCompositeTargetAdvancement(selectContext),
 			apiKey.GroupID,
 		)
 		if targetErr != nil {
@@ -1390,9 +1390,9 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			currentRoutingModel = effectiveMappedModel
 		}
 		attemptPlatform := requestPlatform
-		selectionCtx := c.Request.Context()
+		selectionCtx := attempts.compositeSelectionContext(c.Request.Context())
 		if targets, ok := service.CompositeRouteTargetsFromContext(selectionCtx); ok && len(targets) > 0 {
-			lookup := service.WithCompositeTargetAdvancement(service.WithCompositeExcludedAccounts(selectionCtx, attempts.FailedAccountIDs))
+			lookup := service.WithCompositeTargetAdvancement(selectionCtx)
 			target, found, lookupErr := h.gatewayService.CompositeTargetForAttempt(lookup, apiKey.GroupID)
 			if lookupErr != nil {
 				h.anthropicStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "Model route unavailable", streamStarted)

@@ -120,6 +120,10 @@ func (s *OpenAIGatewayService) failoverOpenAIUpstreamHTTPError(
 			return failure
 		}
 	}
+	if resp.StatusCode == http.StatusBadRequest && !IsResponseCommitted(c) &&
+		isCompositeCompatibility400(ctx, account, upstreamMsg, respBody) {
+		return s.newCompositeCompatibilityFailoverError(c, account, resp, respBody, upstreamMsg)
+	}
 	shouldFailover := s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMsg, respBody)
 	tempUnscheduled := false
 	if c != nil && account != nil && account.Platform != PlatformGrok && !shouldFailover && !IsResponseCommitted(c) && s.rateLimitService != nil {

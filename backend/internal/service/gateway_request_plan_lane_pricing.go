@@ -140,12 +140,23 @@ func (p *GatewayRequestPlan) admitPublicModelLane(ctx context.Context, accountID
 		return ErrAPIKeyBudgetUnavailable
 	}
 	if !p.budgetAdmitted {
+		laneAmount := amount
 		if composite && amount.Amount().Compare(money.Amount{}) > 0 {
-			amount = p.compositePaidCeiling(ctx, *p.budgetEstimate, lane, amount)
+			if ceilingAmount := p.compositePaidCeiling(ctx, *p.budgetEstimate, lane, amount); ceilingAmount != nil && ceilingAmount.Amount().Compare(amount.Amount()) > 0 {
+				amount = ceilingAmount
+			}
 		}
 		estimate.frozenJob, estimate.frozenAmount = true, amount
 		if err := p.reserveBudgetLocked(ctx, estimate); err != nil {
-			return err
+			if amount.Amount().Compare(laneAmount.Amount()) > 0 && p.budgetHold == nil && p.projectHold == nil {
+				amount = laneAmount
+				estimate.frozenJob, estimate.frozenAmount = true, amount
+				if fallbackErr := p.reserveBudgetLocked(ctx, estimate); fallbackErr != nil {
+					return fallbackErr
+				}
+			} else {
+				return err
+			}
 		}
 	}
 	// A paid-to-free switch can still reuse the original paid ceiling.
@@ -220,7 +231,7 @@ func (p *GatewayRequestPlan) compositePaidCeiling(ctx context.Context, estimate 
 		return ceiling
 	}
 	for _, target := range targets {
-		if !target.Enabled || target.TargetPlatform == "" || target.UpstreamModel == "" || target.TargetPlatform == lane.provider && target.UpstreamModel == lane.model || !compositeTargetActionImplemented(target, gatewayRequiredAction(ctx)) {
+		if !target.Enabled || target.TargetPlatform == "" || target.UpstreamModel == "" || compositePlatformExcluded(ctx, target.TargetPlatform) || target.TargetPlatform == lane.provider && target.UpstreamModel == lane.model || !compositeTargetActionImplemented(target, gatewayRequiredAction(ctx)) {
 			continue
 		}
 		if publicModelPricingPlatform(target.TargetPlatform) && (strings.HasSuffix(target.UpstreamModel, ":free") || strings.HasSuffix(target.UpstreamModel, "-free")) {
