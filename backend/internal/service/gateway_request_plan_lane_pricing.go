@@ -140,6 +140,9 @@ func (p *GatewayRequestPlan) admitPublicModelLane(ctx context.Context, accountID
 		return ErrAPIKeyBudgetUnavailable
 	}
 	if !p.budgetAdmitted {
+		if composite && amount.Amount().Compare(money.Amount{}) > 0 {
+			amount = p.compositePaidCeiling(ctx, *p.budgetEstimate, lane, amount)
+		}
 		estimate.frozenJob, estimate.frozenAmount = true, amount
 		if err := p.reserveBudgetLocked(ctx, estimate); err != nil {
 			return err
@@ -205,4 +208,35 @@ func selectedRequestLanePricing(ctx context.Context) *requestLanePricing {
 		return plan.selectedPrice.Load()
 	}
 	return nil
+}
+
+// Reserve at most one completion, using the highest configured token quote
+// for this route, so a costlier fallback cannot strand an admitted paid call.
+// Free starts keep their zero ceiling. Rebinding still validates the concrete
+// account and final wire model before every send; only the served rate settles.
+func (p *GatewayRequestPlan) compositePaidCeiling(ctx context.Context, estimate RequestBudgetEstimate, lane requestLanePricing, ceiling *money.Money) *money.Money {
+	targets, ok := CompositeRouteTargetsFromContext(ctx)
+	if !ok || len(targets) < 2 || estimate.Group == nil || lane.resolver == nil {
+		return ceiling
+	}
+	for _, target := range targets {
+		if !target.Enabled || target.TargetPlatform == "" || target.UpstreamModel == "" || target.TargetPlatform == lane.provider && target.UpstreamModel == lane.model || !compositeTargetActionImplemented(target, gatewayRequiredAction(ctx)) {
+			continue
+		}
+		if publicModelPricingPlatform(target.TargetPlatform) && (strings.HasSuffix(target.UpstreamModel, ":free") || strings.HasSuffix(target.UpstreamModel, "-free")) {
+			continue
+		}
+		targetCtx := WithResolvedTargetPlatform(ctx, target.TargetPlatform)
+		model := p.compositeLanePriceModel(targetCtx, lane.resolver, estimate.Group, target.UpstreamModel)
+		resolved := lane.resolver.configuredForKey(targetCtx, model, &APIKey{Group: estimate.Group})
+		if resolved == nil || resolved.pricingErr != nil || resolved.Mode != BillingModeToken {
+			continue
+		}
+		fallback := requestLanePricing{model: model, provider: target.TargetPlatform, resolved: resolved, resolver: lane.resolver, multiplier: lane.multiplier}
+		estimate.Model = model
+		if cost := p.estimateBudgetHoldForLane(targetCtx, estimate, &fallback); cost != nil && cost.Amount().Compare(ceiling.Amount()) > 0 {
+			ceiling = cost
+		}
+	}
+	return ceiling
 }

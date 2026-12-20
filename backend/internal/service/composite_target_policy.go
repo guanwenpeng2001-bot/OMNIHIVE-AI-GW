@@ -138,7 +138,7 @@ func (s *GatewayService) CompositeTargetForAttempt(ctx context.Context, groupID 
 	if !compositeTargetAdvancementEnabled(ctx) {
 		return CompositeRouteTarget{}, false, nil
 	}
-	target, ok := compositeWalkTargets(ctx, gated, func(walkCtx context.Context, candidate CompositeRouteTarget) bool {
+	target, ok := compositeWalkTargets(ctx, reserveLastCompositeTarget(ctx, gated), func(walkCtx context.Context, candidate CompositeRouteTarget) bool {
 		decision := CompositeRouteDecision{
 			Matched:        true,
 			PublicModel:    publicModel,
@@ -166,7 +166,7 @@ func (s *OpenAIGatewayService) CompositeTargetForAttempt(ctx context.Context, gr
 	}
 
 	var lookupErr error
-	for _, target := range gated {
+	for _, target := range reserveLastCompositeTarget(ctx, gated) {
 		ok, err := s.compositeTargetHasCandidate(ctx, groupID, target, publicModel)
 		if err != nil {
 			lookupErr = err
@@ -438,10 +438,30 @@ func (s *GatewayService) selectCompositeDecisionTarget(ctx context.Context, grou
 	if len(targets) == 1 {
 		return compositeDecisionForTarget(decision, targets[0], publicModel), nil
 	}
-	for _, target := range targets {
+	for _, target := range reserveLastCompositeTarget(ctx, targets) {
 		if s.compositeTargetHasCandidate(ctx, groupID, decision, target, publicModel) {
 			return compositeDecisionForTarget(decision, target, publicModel), nil
 		}
 	}
 	return compositeDecisionForTarget(decision, targets[len(targets)-1], publicModel), nil
+}
+
+// The final dispatch opportunity belongs to the configured fallback. If that
+// target has no eligible candidate, keep trying earlier candidates in order.
+// Do not change the first attempt or broaden the original attempt budget.
+func reserveLastCompositeTarget(ctx context.Context, targets []CompositeRouteTarget) []CompositeRouteTarget {
+	if len(targets) < 2 || len(compositeExcludedAccounts(ctx)) == 0 {
+		return targets
+	}
+	budget := AttemptDecisionBudget(ctx)
+	if budget.Number == 0 || budget.Remaining != 1 {
+		return targets
+	}
+	last := targets[len(targets)-1]
+	public, _ := RequestedPublicModelFromContext(ctx)
+	vendor := domain.PublicModelVendor(public, "")
+	if vendor == "omnihive" || domain.PublicModelVendor("", last.TargetPlatform) != vendor {
+		return targets
+	}
+	return append([]CompositeRouteTarget{last}, targets[:len(targets)-1]...)
 }

@@ -31,8 +31,14 @@ func preserveVendorTargetOrder(current CompositeModelRoute, desired CompositeRou
 	// Keep a deliberately demoted default provider at the end, even when a
 	// subsequent discovery adds an exit. Other newcomers follow saved choices.
 	insert := len(targets)
-	if insert > 1 && targets[insert-1].TargetPlatform == desired.Targets[0].TargetPlatform && targets[0].TargetPlatform != desired.Targets[0].TargetPlatform {
-		insert--
+	last := targets[insert-1].TargetPlatform
+	if len(targets) == 1 && len(desired.Targets) > 1 && last == desired.Targets[len(desired.Targets)-1].TargetPlatform && last != desired.Targets[0].TargetPlatform {
+		insert = 0
+	}
+	if targets[0].TargetPlatform != last && (last == desired.Targets[0].TargetPlatform || last == desired.Targets[len(desired.Targets)-1].TargetPlatform) {
+		for insert > 0 && targets[insert-1].TargetPlatform == last {
+			insert--
+		}
 	}
 	targets = slices.Insert(targets, insert, remaining...)
 	if !slices.ContainsFunc(targets, func(t CompositeRouteTarget) bool { return t.Enabled }) {
@@ -53,4 +59,32 @@ func preserveVendorTargetOrder(current CompositeModelRoute, desired CompositeRou
 	}
 	desired.Priority = current.Priority
 	return desired
+}
+
+// Set the default order for new routes. The reconciliation step respects the
+// saved order for existing targets. Each provider keeps its wire-name ordering.
+func relayFirstRoute(r CompositeRouteInput, native string) CompositeRouteInput {
+	if native == "" || len(r.Targets) < 2 {
+		return r
+	}
+	r.Targets = slices.Clone(r.Targets)
+	slices.SortStableFunc(r.Targets, func(a, b CompositeRouteTarget) int {
+		if (a.TargetPlatform == native) == (b.TargetPlatform == native) {
+			return 0
+		}
+		if a.TargetPlatform == native {
+			return 1
+		}
+		return -1
+	})
+	for i := range r.Targets {
+		r.Targets[i].Position = i
+	}
+	for _, t := range r.Targets {
+		if t.Enabled {
+			r.TargetPlatform, r.AccountType, r.UpstreamModel = t.TargetPlatform, t.AccountType, t.UpstreamModel
+			break
+		}
+	}
+	return r
 }

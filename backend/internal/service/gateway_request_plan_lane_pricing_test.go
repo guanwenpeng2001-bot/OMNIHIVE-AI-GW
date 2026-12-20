@@ -122,3 +122,24 @@ func TestTranslatedChatCacheHintOnlyAppliesToActualWire(t *testing.T) {
 	}
 	require.Equal(t, 32000, original.CacheCreationTokens)
 }
+
+func TestCompositePaidCeilingSupportsMoreExpensiveFallback(t *testing.T) {
+	const model = "deepseek-flash"
+	relay := &Account{ID: 42, Platform: PlatformWorkBuddy, Type: AccountTypeOAuth}
+	official := &Account{ID: 43, Platform: PlatformDeepseek, Type: AccountTypeAPIKey}
+	group := &Group{ID: 7, Platform: PlatformComposite, RateMultiplier: 1, ModelPricing: []ChannelModelPricing{
+		{Platform: relay.Platform, Models: []string{model}, BillingMode: BillingModeToken, InputPrice: priceFactNumber(1e-6), OutputPrice: priceFactNumber(1e-6)},
+		{Platform: official.Platform, Models: []string{model}, BillingMode: BillingModeToken, InputPrice: priceFactNumber(3e-6), OutputPrice: priceFactNumber(3e-6)},
+	}}
+	plan := NewGatewayRequestPlan(GatewayRequestSpec{Model: model, UserID: 1, APIKeyID: 2, ExecutionID: "fallback-budget"})
+	plan.billing = NewBillingService(&config.Config{}, nil)
+	plan.catalogRepo = &mockAccountRepoForPlatform{accountsByID: map[int64]*Account{42: relay, 43: official}}
+	plan.budgetPlatform = PlatformComposite
+	plan.budgetEstimate = &RequestBudgetEstimate{Group: group, InputTokens: 1000, OutputTokens: 1000, SkipKeyBudget: true}
+	ctx := withTPMWire(WithGatewayRequestPlan(t.Context(), plan), []byte(`{"model":"deepseek-flash"}`), "/chat/completions")
+	ctx = WithCompositeRouteTargets(ctx, []CompositeRouteTarget{{TargetPlatform: relay.Platform, UpstreamModel: model, Enabled: true}, {TargetPlatform: official.Platform, UpstreamModel: model, Enabled: true}})
+	require.NoError(t, plan.admitPublicModelLane(WithResolvedTargetPlatform(ctx, relay.Platform), 42))
+	require.Equal(t, relay.Platform, plan.selectedPrice.Load().provider)
+	require.NoError(t, plan.admitPublicModelLane(WithResolvedTargetPlatform(ctx, official.Platform), 43))
+	require.Equal(t, official.Platform, plan.selectedPrice.Load().provider)
+}
