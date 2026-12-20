@@ -903,7 +903,12 @@ func diffVendorRoutes(desired []CompositeRouteInput, existing []CompositeModelRo
 		}
 	}
 	for _, cur := range existing {
-		if _, ok := matchedIDs[cur.ID]; !ok && cur.Notes == vendorCatalogManagedRoute {
+		if _, matched := matchedIDs[cur.ID]; matched {
+			continue
+		}
+		// Existing exact routes were seeded before ownership markers were added.
+		// Reconcile that inventory while retaining endpoint-specific policies.
+		if cur.Notes == vendorCatalogManagedRoute || (cur.MatchType == CompositeRouteMatchExact && cur.Endpoint == CompositeRouteEndpointAny) {
 			ops.remove = append(ops.remove, cur)
 		}
 	}

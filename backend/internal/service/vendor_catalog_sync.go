@@ -26,6 +26,7 @@ import (
 
 const vendorCatalogRegistryTTL = 6 * time.Hour
 const vendorCatalogMaxBodyBytes = 32 << 20
+const previewGroupIDBase int64 = 1 << 62
 
 var ErrVendorCatalogSyncConflict = infraerrors.Conflict("VENDOR_CATALOG_SYNC_CONFLICT", "vendor catalog sync is already in progress")
 
@@ -279,7 +280,7 @@ func (s *VendorCatalogSyncService) sync(ctx context.Context, opts VendorCatalogS
 		id := diff.GroupID
 		if opts.DryRun && id == 0 {
 			// Synthetic identifiers let the preview include bindings to new groups.
-			id = int64(1<<62) + int64(i)
+			id = previewGroupIDBase + int64(i)
 		}
 		if !opts.DryRun {
 			id, err = s.applyVendorGroup(ctx, group, *diff, existingRoutes[id])
@@ -459,8 +460,9 @@ func (s *VendorCatalogSyncService) applyVendorChannel(ctx context.Context, ch *C
 	}
 	slices.Sort(ids)
 	if res.DryRun {
-		conflicts, err := s.channelRepo.GetGroupsInOtherChannels(ctx, ch.ID, ids)
-		if len(ids) > 0 && err != nil {
+		realIDs := slices.DeleteFunc(slices.Clone(ids), func(id int64) bool { return id >= previewGroupIDBase })
+		conflicts, err := s.channelRepo.GetGroupsInOtherChannels(ctx, ch.ID, realIDs)
+		if err != nil {
 			return err
 		}
 		ids = slices.DeleteFunc(ids, func(id int64) bool { return slices.Contains(conflicts, id) })

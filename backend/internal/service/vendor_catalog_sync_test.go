@@ -342,6 +342,19 @@ func TestVendorCatalogSyncPlanOfficialFilterTargetOrderAndIdempotency(t *testing
 	}
 }
 
+func TestVendorCatalogSyncReconcilesLegacyExactRoutes(t *testing.T) {
+	desired := []CompositeRouteInput{{PublicModel: "deepseek-flash", Aliases: []string{"deepseek-v4.1-flash"}}}
+	existing := []CompositeModelRoute{
+		{ID: 1, PublicModel: "deepseek-v4.1-flash", MatchType: CompositeRouteMatchExact, Endpoint: CompositeRouteEndpointAny},
+		{ID: 2, PublicModel: "deepseek-", MatchType: CompositeRouteMatchPrefix, Endpoint: CompositeRouteEndpointAny},
+		{ID: 3, PublicModel: "deepseek-flash", MatchType: CompositeRouteMatchExact, Endpoint: CompositeRouteEndpointMessages},
+	}
+	ops := diffVendorRoutes(desired, existing)
+	require.Equal(t, desired, ops.create)
+	require.Equal(t, existing[:1], ops.remove)
+	require.Empty(t, ops.update)
+}
+
 func TestPlanAccountGroupBindingsPreservesUnmanagedGroups(t *testing.T) {
 	t.Parallel()
 
