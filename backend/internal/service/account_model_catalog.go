@@ -393,7 +393,7 @@ func accountCatalogModelEndpoints(account *Account, modelID string, metadata Ups
 			}
 		}
 		endpoints := chatOnlyAccountCatalogModelEndpoints(account, task, metadata)
-		if task == "transcription" || task == "audio_transcription" || task == "speech_to_text" {
+		if task == "transcription" || task == "audio_transcription" || task == "speech_to_text" || (slices.Equal(metadata.InputModalities, []string{"audio"}) && slices.Equal(metadata.OutputModalities, []string{"text"})) {
 			methods = append(methods, "transcriptions")
 		}
 		for _, method := range methods {

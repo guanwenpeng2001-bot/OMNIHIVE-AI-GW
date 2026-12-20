@@ -393,3 +393,47 @@ func IsStreamHeartbeatData(data string) bool {
 	field, known := fields[kind]
 	return known && delta[field] == ""
 }
+
+// chatIdleReader reads exactly one complete upstream frame per demand. A
+// heartbeat never counts as upstream activity and cannot extend the existing
+// first-output or frame-gap deadlines. Scan and Err never run concurrently.
+type chatIdleReader struct {
+	scanner  *upstreamFrameReader
+	request  chan struct{}
+	result   chan bool
+	joined   chan struct{}
+	interval time.Duration
+	timer    *time.Timer
+}
+
+func newChatIdleReader(scanner *upstreamFrameReader, interval time.Duration) *chatIdleReader {
+	r := &chatIdleReader{scanner: scanner, request: make(chan struct{}), result: make(chan bool, 1), joined: make(chan struct{}), interval: interval, timer: time.NewTimer(interval)}
+	go func() {
+		defer close(r.joined)
+		for range r.request {
+			r.result <- scanner.Scan()
+		}
+	}()
+	return r
+}
+
+func (r *chatIdleReader) next(heartbeat func()) bool {
+	r.request <- struct{}{}
+	r.timer.Reset(r.interval)
+	for {
+		select {
+		case ok := <-r.result:
+			return ok
+		case <-r.timer.C:
+			heartbeat()
+			r.timer.Reset(r.interval)
+		}
+	}
+}
+
+func (r *chatIdleReader) stop() {
+	r.timer.Stop()
+	_ = r.scanner.body.Close()
+	close(r.request)
+	<-r.joined
+}

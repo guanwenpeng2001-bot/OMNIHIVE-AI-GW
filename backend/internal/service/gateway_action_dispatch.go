@@ -76,13 +76,43 @@ func (d *GatewayActionDispatch) Handler(action string) gin.HandlerFunc {
 			return
 		}
 		descriptor := domain.PlatformAction(domain.ActionIdentity{Platform: platform, HostedAccountType: RequiredRouteAccountType(requestContext.Request.Context())}, action)
-		handler := d.handlers[descriptor.Adapter]
+		adapter := descriptor.Adapter
+		// The OpenAI scheduler intentionally rejects native Cursor accounts.
+		// Mixed text routes need the general attempt loop, which reselects the
+		// correct protocol adapter for every account, not just the first one.
+		if key, ok := gatewayDispatchAPIKey(requestContext); ok && key.Group != nil && key.Group.Platform == PlatformComposite && requestContext.GetString("force_platform") == "" {
+			targets, _ := CompositeRouteTargetsFromContext(requestContext.Request.Context())
+			if useMixedTextDispatch(action, adapter, targets) && d.handlers["gateway."+action] != nil {
+				adapter = "gateway." + action
+			}
+		}
+		handler := d.handlers[adapter]
 		if handler == nil {
 			rejectGatewayAction(requestContext)
 			return
 		}
 		handler(requestContext)
 	}
+}
+
+func useMixedTextDispatch(action, adapter string, targets []CompositeRouteTarget) bool {
+	if len(targets) < 2 || adapter != "openai."+action || (action != "chat" && action != "messages" && action != "responses") {
+		return false
+	}
+	// Keep specialized native Responses calls on their existing handler.
+	if action == "responses" && targets[0].TargetPlatform == PlatformOpenAI {
+		return false
+	}
+	for _, target := range targets {
+		if !target.Enabled || !compositeTargetActionImplemented(target, action) {
+			continue
+		}
+		cell := domain.PlatformAction(domain.ActionIdentity{Platform: target.TargetPlatform, HostedAccountType: target.AccountType}, action)
+		if cell.Adapter == "gateway."+action {
+			return true
+		}
+	}
+	return false
 }
 
 // isCompositeGrokVideoAction reports the video-family actions whose native

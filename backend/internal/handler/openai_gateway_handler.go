@@ -1389,6 +1389,27 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		if effectiveMappedModel != "" {
 			currentRoutingModel = effectiveMappedModel
 		}
+		attemptPlatform := requestPlatform
+		selectionCtx := c.Request.Context()
+		if targets, ok := service.CompositeRouteTargetsFromContext(selectionCtx); ok && len(targets) > 0 {
+			lookup := service.WithCompositeTargetAdvancement(service.WithCompositeExcludedAccounts(selectionCtx, attempts.FailedAccountIDs))
+			target, found, lookupErr := h.gatewayService.CompositeTargetForAttempt(lookup, apiKey.GroupID)
+			if lookupErr != nil {
+				h.anthropicStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "Model route unavailable", streamStarted)
+				return
+			}
+			if found {
+				attemptPlatform = target.TargetPlatform
+				selectionCtx = service.WithCompositeTargetSelectionContext(selectionCtx, target)
+				currentRoutingModel = service.CompositeTargetForwardModel(selectionCtx, &target, channelMappingMsg, reqModel)
+				selectionCtx = service.WithOpenAIForwardModel(selectionCtx, currentRoutingModel, false)
+				c.Request = c.Request.WithContext(selectionCtx)
+				if !allowOpenAICompatibleMessagesDispatch(c, apiKey) {
+					h.anthropicStreamingAwareError(c, http.StatusForbidden, "permission_error", "Messages dispatch is disabled for this target", streamStarted)
+					return
+				}
+			}
+		}
 		reqLog.Debug("openai_messages.account_selecting", zap.Int("excluded_account_count", len(attempts.FailedAccountIDs)))
 		selection, scheduleDecision, err := h.gatewayService.SelectAccountWithSchedulerForCapability(
 			c.Request.Context(),
@@ -1402,7 +1423,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			false,
 			false,
 			true,
-			requestPlatform,
+			attemptPlatform,
 		)
 		if err != nil {
 			if errors.Is(err, policy.NativePolicyDenied) {
@@ -1413,8 +1434,14 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 				reqLog.Info("openai_messages.account_select_aborted_client_disconnected", zap.Error(err))
 				return
 			}
+			if errors.Is(err, service.ErrNoAvailableAccounts) {
+				if next, ok := service.RemainingCompositeTargets(selectionCtx); ok {
+					c.Request = c.Request.WithContext(next)
+					continue
+				}
+			}
 			reqLog.Warn("openai_messages.account_select_failed",
-				zap.Error(openAICompatibleSelectionErrorForLog(err, requestPlatform)),
+				zap.Error(openAICompatibleSelectionErrorForLog(err, attemptPlatform)),
 				zap.Int("excluded_account_count", len(attempts.FailedAccountIDs)),
 			)
 			if len(attempts.FailedAccountIDs) == 0 {

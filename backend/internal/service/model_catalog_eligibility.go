@@ -716,7 +716,10 @@ func normalizeAccountBindingWireModel(account *Account, model string) string {
 func computeAccountBindingEndpoint(account *Account, model string, options AccountModelBindingOptions, memberIndex int, member AccountCatalogModel) bool {
 	endpoint := options.Endpoint
 	if account.IsGrok() && generationTask(model) != "" {
-		if eligible, _ := account.GrokMediaGenerationEligibility(); !eligible || (endpoint != "" && endpoint != CompositeRouteEndpointAny && endpoint != string(OpenAIEndpointCapabilityGrokMediaGeneration)) {
+		// Unobserved OAuth plans must reach the handler's authoritative
+		// eligibility probe. Explicit denial and known free tiers remain closed.
+		eligible, reason := account.GrokMediaGenerationEligibility()
+		if (!eligible && reason != "billing_unobserved") || (endpoint != "" && endpoint != CompositeRouteEndpointAny && endpoint != string(OpenAIEndpointCapabilityGrokMediaGeneration)) {
 			return false
 		}
 	}

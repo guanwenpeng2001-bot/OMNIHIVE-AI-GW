@@ -80,3 +80,23 @@ func TestGatewayBudgetPricesOpenRouterMappedWireModel(t *testing.T) {
 	account.Credentials["model_mapping"] = map[string]string{alias: "vendor/free-model:free"}
 	require.ErrorIs(t, plan.admitPublicModelLane(ctx, 16), ErrModelPricingUnavailable, "a free suffix without current discovered free metadata is unpriced")
 }
+
+func TestCompositeLaneUsesAccountBoundNativeModel(t *testing.T) {
+	for _, platform := range []string{PlatformCursor, PlatformGemini, PlatformAntigravity} {
+		const model = "grok-4.7"
+		a := &Account{ID: 4, Platform: platform, Type: AccountTypeOAuth}
+		group := &Group{ID: 7, Platform: PlatformComposite, RateMultiplier: 1, ModelPricing: []ChannelModelPricing{{Platform: platform, Models: []string{model}, BillingMode: BillingModeToken, InputPrice: priceFactNumber(1e-6), OutputPrice: priceFactNumber(2e-6)}}}
+		plan := NewGatewayRequestPlan(GatewayRequestSpec{Model: model, UserID: 1, APIKeyID: 2, ExecutionID: "native-budget"})
+		plan.billing = NewBillingService(&config.Config{}, nil)
+		plan.catalogRepo = &mockAccountRepoForPlatform{accountsByID: map[int64]*Account{4: a, 5: {ID: 5, Platform: platform}}}
+		plan.budgetPlatform = PlatformComposite
+		plan.budgetEstimate = &RequestBudgetEstimate{Group: group, InputTokens: 2, OutputTokens: 10, SkipKeyBudget: true}
+		ctx := withTPMWire(WithGatewayRequestPlan(t.Context(), plan), []byte{0, 0, 1, 2}, "/agent.v1.AgentService/Run")
+		require.ErrorIs(t, plan.admitPublicModelLane(ctx, 4), ErrModelPricingUnavailable)
+		ctx = withNativeLaneModel(ctx, a, model)
+		require.ErrorIs(t, plan.admitPublicModelLane(ctx, 5), ErrModelPricingUnavailable)
+		require.NoError(t, plan.admitPublicModelLane(ctx, 4))
+		require.Equal(t, model, plan.selectedPrice.Load().model)
+		require.Equal(t, platform, plan.selectedPrice.Load().provider)
+	}
+}
