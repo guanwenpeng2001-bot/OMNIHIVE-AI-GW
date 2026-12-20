@@ -511,13 +511,13 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     // When next_cursor is present, pill numeric counts must NOT show misleading unloaded counts
     expect(wrapper.get('[data-testid="modality-pill-audio"]').text()).toBe('Audio')
 
-    // Toggling Include coming soon in More filters reveals Coming soon models while suppressing third-party reference prices
+    // Toggling Include unavailable models in More filters reveals Not available models while suppressing third-party reference prices
     await wrapper.get('[data-testid="filter-more-toggle"]').trigger('click')
     await flushPromises()
     await wrapper.get('[data-testid="filter-include-coming-soon"]').trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('Available')
-    expect(wrapper.text()).toContain('Coming soon')
+    expect(wrapper.text()).toContain('Not available')
     expect(wrapper.text()).not.toContain('Catalog Only')
     for (const forbidden of ['Ref $5.00', 'Community Catalog', 'Non-settlement', 'pi-ai', 'On demand', 'Undeclared', 'Unobserved']) {
       expect(wrapper.text()).not.toContain(forbidden)
@@ -539,7 +539,7 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     expect(wrapper.text()).toContain('GPT-4o')
     expect(wrapper.text()).not.toContain('GPT Image 1')
 
-    // Toggle Include coming soon back on to test capability filters across all models
+    // Toggle Include unavailable models back on to test capability filters across all models
     await wrapper.get('[data-testid="filter-include-coming-soon"]').trigger('click')
     await flushPromises()
 
@@ -582,7 +582,7 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     expect(wrapper.text()).toContain('GPT-4o')
     expect(wrapper.text()).toContain('Veo 2.0')
 
-    // Also verify PublicModelDetailView renders Coming soon badge, modality badges, and hides empty telemetry/lifecycle
+    // Also verify PublicModelDetailView renders Not available badge, modality badges, and hides empty telemetry/lifecycle
     apiGetMock.mockReset()
     apiGetMock.mockResolvedValueOnce({
       data: {
@@ -601,7 +601,7 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     await flushPromises()
 
     expect(detailWrapper.get('[data-testid="detail-availability-badge-catalog_only"]').text()).toContain(
-      'Coming soon'
+      'Not available'
     )
     expect(detailWrapper.get('[data-testid="detail-modality-badge-image"]').text()).toContain('Image')
     for (const forbidden of ['Ref $5.00', 'Community Catalog', 'Non-settlement', 'pi-ai', 'On demand', 'Undeclared', 'Unobserved']) {
@@ -675,7 +675,7 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     await wrapper.get('[data-testid="filter-include-coming-soon"]').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-testid="pricing-availability-badge-catalog_only"]').text()).toContain(
-      'Coming soon'
+      'Not available'
     )
     expect(wrapper.find('[data-testid="pricing-reference-rate-input"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="pricing-reference-rate-output"]').exists()).toBe(false)
@@ -891,13 +891,13 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     expect(wrapper.text()).not.toContain('需项目授权')
     expect(wrapper.text()).not.toContain('需开通权限')
 
-    // Including coming soon models displays the canonical 可用 & 即将上线 badges
+    // Including not available models displays the canonical 可用 & 未开放 badges
     await wrapper.get('[data-testid="filter-more-toggle"]').trigger('click')
     await flushPromises()
     await wrapper.get('[data-testid="filter-include-coming-soon"]').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-testid="availability-badge-live"]').text()).toContain('可用')
-    expect(wrapper.get('[data-testid="availability-badge-catalog_only"]').text()).toContain('即将上线')
+    expect(wrapper.get('[data-testid="availability-badge-catalog_only"]').text()).toContain('未开放')
     expect(wrapper.find('[data-testid="availability-badge-requires_scope"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('需项目授权')
     expect(wrapper.text()).not.toContain('需开通权限')

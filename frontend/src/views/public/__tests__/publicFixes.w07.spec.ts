@@ -534,7 +534,7 @@ describe('Public portal and model plaza', () => {
     // Image model snippet uses /v1/images/generations, starts collapsed, and uses coming-soon banner
     expect(wrapper.get('[data-testid="detail-quickstart-toggle"]').attributes('aria-expanded')).toBe('false')
     expect(text).toContain('/v1/images/generations')
-    expect(text).toContain('coming soon')
+    expect(text).toContain('not available')
 
     // Dynamic brand siteName reflected in document.title
     expect(document.title).toBe('GPT Image 1 - Acme AI')

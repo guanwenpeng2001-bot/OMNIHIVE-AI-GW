@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { extractApiErrorMessage } from '@/utils/apiError'
 import { sanitizeUrl } from '@/utils/url'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { applyRouteSeo } from '@/features/public/seo'
@@ -862,7 +861,7 @@ onBeforeUnmount(() => {
     <ErrorState
       v-else-if="error"
       :title="isZh ? '无法加载模型详情' : 'Failed to load model details'"
-      :message="extractApiErrorMessage(error, '')"
+      :message="isZh ? '请稍后重试。' : 'Please try again in a moment.'"
       :retry-label="isZh ? '重试' : 'Retry'"
       @retry="load()"
     />

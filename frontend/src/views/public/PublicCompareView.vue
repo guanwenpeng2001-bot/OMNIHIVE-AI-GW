@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { extractApiErrorMessage } from '@/utils/apiError'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -426,7 +425,10 @@ async function run(): Promise<void> {
     const response = await comparePublicModels(selected.value, {
       scenario: normalizedScenario.value
     })
-    if (currentRequest === request) result.value = response
+    if (currentRequest === request) {
+      result.value = response
+      void hydrateMissingSelectedOptions(true)
+    }
   } catch (err) {
     if (currentRequest === request) error.value = err
   } finally {
@@ -809,8 +811,11 @@ function mergeCatalogOptions(items: PublicModelSummary[]): void {
   options.value = [...byId.values()]
 }
 
-async function hydrateMissingSelectedOptions(): Promise<void> {
-  const missing = selected.value.filter((token) => !findSummary(token))
+async function hydrateMissingSelectedOptions(includeDetails = false): Promise<void> {
+  const missing = selected.value.filter((token) => {
+    const summary = findSummary(token)
+    return !summary || (includeDetails && !detailsById.value[summary.id])
+  })
   if (!missing.length) return
   const results = await Promise.allSettled(missing.map((token) => getPublicModel(token)))
   const hydrated: PublicModelSummary[] = []
@@ -905,7 +910,7 @@ onBeforeUnmount(() => {
     <ErrorState
       v-else-if="optionsError"
       :title="tr('loadOptionsError')"
-      :message="extractApiErrorMessage(optionsError, '')"
+      :message="zhFlag ? '请稍后重试。' : 'Please try again in a moment.'"
       :retry-label="tr('retry')"
       @retry="loadOptions"
     />
@@ -1137,7 +1142,7 @@ onBeforeUnmount(() => {
       <ErrorState
         v-else-if="error"
         :title="tr('comparisonFailed')"
-        :message="extractApiErrorMessage(error, '')"
+        :message="zhFlag ? '请稍后重试。' : 'Please try again in a moment.'"
         :retry-label="tr('retry')"
         @retry="run"
       />

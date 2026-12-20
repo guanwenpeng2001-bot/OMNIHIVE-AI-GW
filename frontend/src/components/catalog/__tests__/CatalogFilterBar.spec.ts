@@ -65,7 +65,7 @@ describe('CatalogFilterBar vendor filters', () => {
     const popover = wrapper.get('[data-testid="filter-more-popover"]')
     expect(popover.text()).toContain('API 格式')
     expect(popover.text()).toContain('零数据留存')
-    expect(popover.text()).toContain('显示即将上线')
+    expect(popover.text()).toContain('包含未开放的模型')
 
     await popover.get('[data-testid="filter-include-coming-soon"]').trigger('click')
     expect(wrapper.emitted('selectAvailability')).toEqual([['all']])

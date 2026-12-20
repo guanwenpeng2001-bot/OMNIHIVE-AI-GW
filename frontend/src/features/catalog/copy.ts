@@ -91,15 +91,15 @@ export interface CatalogUiCopy {
   }
 }
 
-const ZH_CATALOG_ONLY_SENTENCE = '该模型即将上线，暂不可调用。'
-const EN_CATALOG_ONLY_SENTENCE = 'This model is coming soon and cannot be called yet.'
+const ZH_CATALOG_ONLY_SENTENCE = '该模型尚未开放调用。'
+const EN_CATALOG_ONLY_SENTENCE = 'This model is not available for API calls.'
 
 const ZH_COPY: CatalogUiCopy = {
   availability: {
     live: '可用',
     listedUnrouted: '暂不可用',
     requiresScope: '需开通权限',
-    catalogOnly: '即将上线',
+    catalogOnly: '未开放',
     unavailable: '暂不可用',
     sentences: {
       live: '可使用 API 密钥直接调用。',
@@ -152,8 +152,8 @@ const ZH_COPY: CatalogUiCopy = {
     availabilityAll: '全部',
     availabilityLive: '可用',
     availabilityUnavailable: '暂不可用',
-    availabilityCatalogOnly: '即将上线',
-    includeComingSoon: '显示即将上线',
+    availabilityCatalogOnly: '未开放',
+    includeComingSoon: '包含未开放的模型',
     billingLabel: '价格',
     billingAll: '全部',
     billingFree: '仅看免费',
@@ -175,10 +175,10 @@ const ZH_COPY: CatalogUiCopy = {
   },
   empty: {
     liveNoMatchesTitle: '没有符合条件的可用模型',
-    liveNoMatchesDesc: '试试清除筛选条件，或查看即将上线的模型。',
-    viewCatalogOnly: '查看即将上线的模型',
+    liveNoMatchesDesc: '试试清除筛选条件，或查看全部模型。',
+    viewCatalogOnly: '查看全部模型',
     contactSupport: '联系我们',
-    catalogOnlyQuickstartBanner: '该模型即将上线，暂不可调用。以下示例可用于提前完成接入。'
+    catalogOnlyQuickstartBanner: '该模型尚未开放调用。以下示例可用于提前完成接入。'
   },
   compareBar: {
     regionLabel: '模型对比栏',
@@ -192,7 +192,7 @@ const EN_COPY: CatalogUiCopy = {
     live: 'Available',
     listedUnrouted: 'Unavailable',
     requiresScope: 'Access required',
-    catalogOnly: 'Coming soon',
+    catalogOnly: 'Not available',
     unavailable: 'Unavailable',
     sentences: {
       live: 'Ready to call with your API key.',
@@ -245,8 +245,8 @@ const EN_COPY: CatalogUiCopy = {
     availabilityAll: 'All',
     availabilityLive: 'Available',
     availabilityUnavailable: 'Unavailable',
-    availabilityCatalogOnly: 'Coming soon',
-    includeComingSoon: 'Include coming soon',
+    availabilityCatalogOnly: 'Not available',
+    includeComingSoon: 'Include unavailable models',
     billingLabel: 'Pricing',
     billingAll: 'All',
     billingFree: 'Free only',
@@ -268,10 +268,10 @@ const EN_COPY: CatalogUiCopy = {
   },
   empty: {
     liveNoMatchesTitle: 'No available models match your filters',
-    liveNoMatchesDesc: 'Try clearing filters, or browse models coming soon.',
-    viewCatalogOnly: 'Browse models coming soon',
+    liveNoMatchesDesc: 'Try clearing filters, or browse all models.',
+    viewCatalogOnly: 'Browse all models',
     contactSupport: 'Contact us',
-    catalogOnlyQuickstartBanner: 'This model is coming soon and cannot be called yet. The examples below help you prepare your integration.'
+    catalogOnlyQuickstartBanner: 'This model is not available for API calls. The examples below help you prepare your integration.'
   },
   compareBar: {
     regionLabel: 'Model comparison bar',

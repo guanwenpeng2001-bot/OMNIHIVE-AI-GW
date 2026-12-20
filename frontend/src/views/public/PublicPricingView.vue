@@ -32,7 +32,6 @@ import {
   scaleRateToPerMillion,
   type ExactRational
 } from '@/features/shared/pricePresentation'
-import { extractApiErrorMessage } from '@/utils/apiError'
 
 const { locale } = useI18n()
 const isZh = computed(() => String(locale?.value ?? '').startsWith('zh'))
@@ -691,7 +690,7 @@ onBeforeUnmount(() => {
     <ErrorState
       v-else-if="error"
       :title="isZh ? '无法加载价格列表' : 'Could not load pricing'"
-      :message="extractApiErrorMessage(error, '')"
+      :message="isZh ? '请稍后重试。' : 'Please try again in a moment.'"
       :retry-label="isZh ? '重试' : 'Retry'"
       @retry="load(true)"
     />
@@ -703,7 +702,7 @@ onBeforeUnmount(() => {
             ? copy.empty.liveNoMatchesTitle
             : activeFilters
               ? (isZh ? '没有符合筛选条件的模型' : 'No models match these filters')
-              : (isZh ? '暂无模型定价信息' : 'Pricing coming soon')
+              : (isZh ? '暂无模型定价信息' : 'No pricing available')
         "
         :description="
           availabilityState === 'live'
@@ -725,7 +724,7 @@ onBeforeUnmount(() => {
             <Button
               data-testid="pricing-empty-view-catalog-only"
               variant="primary"
-              @click="selectAvailabilityState('catalog_only')"
+              @click="selectAvailabilityState('all')"
             >
               {{ copy.empty.viewCatalogOnly }}
             </Button>
@@ -978,10 +977,7 @@ onBeforeUnmount(() => {
             ? (isZh
                 ? '模型价格已更新，请刷新查看最新列表。'
                 : 'Model pricing has been updated. Refresh to view the latest list.')
-            : extractApiErrorMessage(
-                paginationError,
-                isZh ? '加载更多模型失败，请重试。' : 'Could not load more models. Please retry.'
-              )
+            : (isZh ? '请稍后重试。' : 'Please try again in a moment.')
         "
         :retryable="!paginationSnapshotExpired || snapshotResetAttempts < MAX_SNAPSHOT_RESET_ATTEMPTS"
         :retry-label="

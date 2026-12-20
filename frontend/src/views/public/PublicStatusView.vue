@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { extractApiErrorMessage } from '@/utils/apiError'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import PublicShell from '@/components/layout/PublicShell.vue'
@@ -237,7 +236,7 @@ onBeforeUnmount(() => {
     <ErrorState
       v-else-if="error"
       :title="isZh ? '服务状态加载失败' : 'Unable to load service status'"
-      :message="extractApiErrorMessage(error, '')"
+      :message="isZh ? '请稍后重试。' : 'Please try again in a moment.'"
       :retry-label="isZh ? '重试' : 'Retry'"
       @retry="load"
     />
@@ -457,7 +456,7 @@ onBeforeUnmount(() => {
         v-else-if="detailError"
         compact
         :title="isZh ? '事件时间线加载失败' : 'Failed to load incident updates'"
-        :message="extractApiErrorMessage(detailError, '')"
+        :message="isZh ? '请稍后重试。' : 'Please try again in a moment.'"
         :retry-label="isZh ? '重试' : 'Retry'"
         @retry="selectedIncidentSummary ? inspectIncident(selectedIncidentSummary) : (detailOpen = false)"
       />

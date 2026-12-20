@@ -138,8 +138,8 @@ describe('toCatalogModelVM 3-axis projection', () => {
       { isZh: true }
     )
     expect(platformOnly.availability.state).toBe('catalog_only')
-    expect(platformOnly.availability.badge?.label).toBe('即将上线')
-    expect(platformOnly.availability.summarySentence).toBe('该模型即将上线，暂不可调用。')
+    expect(platformOnly.availability.badge?.label).toBe('未开放')
+    expect(platformOnly.availability.summarySentence).toBe('该模型尚未开放调用。')
     expect(platformOnly.availability.reason).toBeNull()
 
     const discoveredOnly = toCatalogModelVM(
@@ -155,7 +155,7 @@ describe('toCatalogModelVM 3-axis projection', () => {
       { isZh: true }
     )
     expect(discoveredOnly.availability.state).toBe('catalog_only')
-    expect(discoveredOnly.availability.summarySentence).toBe('该模型即将上线，暂不可调用。')
+    expect(discoveredOnly.availability.summarySentence).toBe('该模型尚未开放调用。')
 
     const listedUnroutedPublic = toCatalogModelVM(
       baseSummary({

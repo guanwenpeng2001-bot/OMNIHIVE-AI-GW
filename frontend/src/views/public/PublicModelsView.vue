@@ -313,7 +313,7 @@ onBeforeUnmount(() => {
             <Button
               data-testid="empty-state-view-catalog-only"
               variant="primary"
-              @click="selectAvailabilityState('catalog_only')"
+              @click="selectAvailabilityState('all')"
             >
               {{ copy.empty.viewCatalogOnly }}
             </Button>
