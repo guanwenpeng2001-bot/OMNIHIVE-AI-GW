@@ -1,0 +1,8 @@
+[
+  { "id": "groq", "name": "Groq", "url": "https://api.groq.com/openai/v1" },
+  { "id": "fireworks", "name": "Fireworks AI", "url": "https://api.fireworks.ai/inference/v1" },
+  { "id": "nebius", "name": "Nebius Token Factory", "url": "https://api.tokenfactory.nebius.com/v1" },
+  { "id": "vercel", "name": "Vercel AI Gateway", "url": "https://ai-gateway.vercel.sh/v1" },
+  { "id": "gmicloud", "name": "GMI Cloud", "url": "https://api.gmi-serving.com/v1" },
+  { "id": "ollama-cloud", "name": "Ollama Cloud", "url": "https://ollama.com/v1" }
+]

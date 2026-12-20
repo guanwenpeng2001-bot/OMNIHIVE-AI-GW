@@ -13,7 +13,7 @@
     <details v-if="capabilities.length" data-testid="capability-details">
       <summary class="cursor-pointer rounded py-2 font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500">{{ t('admin.accounts.modelSync.optionalCapabilities') }}</summary>
       <p>{{ t('admin.accounts.modelSync.capabilitiesHint') }}</p>
-      <input v-model="query" type="search" class="input" :aria-label="t('admin.accounts.searchModels')" />
+      <input v-if="capabilities.length > 12" v-model="query" type="search" class="input" :aria-label="t('admin.accounts.searchModels')" />
       <div class="mt-2 max-h-64 overflow-y-auto rounded-md border border-[var(--border)] bg-[var(--surface-2)]">
         <div v-for="group in visibleGroups" :key="group.category">
           <h3 class="bg-[var(--card)] px-2 py-1.5 font-semibold">{{ t(`admin.accounts.modelCategories.${group.category}`) }}</h3>
@@ -55,12 +55,13 @@ const status = computed(() => {
 })
 const capabilities = computed(() => {
   const metadata = { ...props.displayMetadata, ...props.summary?.display_metadata, ...props.result?.metadata }
-  const ids = new Set([...Object.keys(metadata), ...(props.result?.discovered_models ?? [])])
+  const ids = new Set(props.result?.discovered_models ?? Object.keys(metadata))
   return [...ids].sort().map(id => ({ id, metadata: metadata[id], description: modelCapabilitySummary(metadata[id], t) }))
 })
 const query = ref('')
 const limit = ref(50)
 watch(query, () => { limit.value = 50 })
+watch(() => props.result, () => { query.value = ''; limit.value = 50 })
 const filteredCapabilities = computed(() => capabilities.value.filter(entry => entry.id.toLowerCase().includes(query.value.toLowerCase())))
 const visibleGroups = computed(() => groupModelsByCategory(filteredCapabilities.value.slice(0, limit.value), entry => entry.metadata))
 </script>

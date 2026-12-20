@@ -1064,6 +1064,8 @@ export default {
       oauthSetupToken: 'OAuth / Setup Token',
       addMethod: 'Add Method',
       setupTokenLongLived: 'Setup Token (Long-lived)',
+      compatibleEndpoint: 'OpenAI-compatible service',
+      customEndpoint: 'Custom endpoint',
       baseUrl: 'Base URL',
       baseUrlRequired: 'Base URL is required.',
       baseUrlHint: 'Leave default for official Anthropic API',

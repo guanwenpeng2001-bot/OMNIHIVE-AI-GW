@@ -65,9 +65,11 @@ type vendorModelsDevV2Provider struct {
 }
 
 type vendorModelsDevV2Model struct {
-	ID     string `json:"id"`
-	Type   string `json:"type"`
-	Status string `json:"status"`
+	ID         string              `json:"id"`
+	Name       string              `json:"name"`
+	Type       string              `json:"type"`
+	Status     string              `json:"status"`
+	Modalities modelsDevModalities `json:"modalities"`
 }
 
 // acceptedVendorTargetPlatforms mirrors composite_model_routes_target_platform_check
@@ -267,6 +269,57 @@ func preferCanonicalModelName(candidate, existing string, candFromFP, existingFr
 		return len(candidate) < len(existing)
 	}
 	return candidate < existing
+}
+
+// mediaTargets requires both a credential-scoped model listing and a bound
+// adapter. A platform catalog entry alone never enables an inference route.
+func mediaTargets(accounts []Account, equivalences map[string]string) map[string]map[string]string {
+	byTask := map[string]map[string]string{}
+	for i := range accounts {
+		account := &accounts[i]
+		if !account.IsActive() || account.IsShadow() || !isAcceptedVendorTargetPlatform(account.Platform) || account.ModelCatalogState().Result == "credentials_invalid" {
+			continue
+		}
+		snapshot := account.EffectiveUpstreamModelCatalogForCredentialAccount(account.modelCatalogCredentialAccount)
+		if snapshot == nil {
+			continue
+		}
+		for _, model := range snapshot.EligibleModels {
+			if shouldSkipAccountRelayModel(model.ID) {
+				continue
+			}
+			vendor := domain.PublicModelVendor(model.ID, account.Platform)
+			key := vendor + "\x00" + canonicalCatalogDedupKey(model.ID, vendor, equivalences)
+			for _, endpoint := range model.Endpoints {
+				var tasks []string
+				switch endpoint {
+				case "images", "grok_media_generation":
+					tasks = []string{"image", "video"}
+				case "speech":
+					tasks = []string{"speech"}
+				case "transcriptions":
+					tasks = []string{"transcription"}
+				case "embeddings":
+					tasks = []string{"embedding"}
+				}
+				for _, task := range tasks {
+					action := map[string]string{"image": "image.generate", "video": "video.generate", "speech": "audio.tts", "transcription": "audio.stt", "embedding": "embeddings"}[task]
+					if !platformActionAdapterBound(account, action) {
+						continue
+					}
+					index := task + "\x00" + key
+					if byTask[index] == nil {
+						byTask[index] = map[string]string{}
+					}
+					old := byTask[index][account.Platform]
+					if old == "" || preferRelaySpelling(model.ID, old) {
+						byTask[index][account.Platform] = model.ID
+					}
+				}
+			}
+		}
+	}
+	return byTask
 }
 
 func buildServedRelayIndex(accounts []Account, equivalences map[string]string) servedRelayIndex {
@@ -567,7 +620,7 @@ func collectVendorOfficialModels(
 		sort.Strings(ids)
 		for _, id := range ids {
 			m := prov.Models[id]
-			if strings.EqualFold(strings.TrimSpace(m.Status), "deprecated") || strings.EqualFold(strings.TrimSpace(m.Type), "decision") {
+			if strings.EqualFold(strings.TrimSpace(m.Status), "deprecated") || vendorCatalogTask(m.Type) == "" {
 				continue
 			}
 			bare, _ := stripPublisherPrefixForVendor(id, vendor.Slug)
@@ -597,7 +650,7 @@ func collectVendorOfficialModels(
 		sort.Strings(ids)
 		for _, fullID := range ids {
 			m := orV2.Models[fullID]
-			if strings.EqualFold(strings.TrimSpace(m.Status), "deprecated") || strings.EqualFold(strings.TrimSpace(m.Type), "decision") {
+			if strings.EqualFold(strings.TrimSpace(m.Status), "deprecated") || vendorCatalogTask(m.Type) == "" {
 				continue
 			}
 			lowerFull := strings.ToLower(strings.TrimSpace(fullID))
@@ -707,6 +760,7 @@ func BuildVendorCatalogSyncPlan(in vendorCatalogPlanInput) VendorCatalogSyncPlan
 	}
 
 	relayIdx := buildServedRelayIndex(in.Accounts, in.Spec.RelayEquivalences)
+	mediaIdx := mediaTargets(in.Accounts, in.Spec.RelayEquivalences)
 
 	// Build each vendor group plan.
 	vendorPlans := make([]VendorGroupPlan, 0, len(in.Spec.Vendors))
@@ -748,7 +802,23 @@ func BuildVendorCatalogSyncPlan(in vendorCatalogPlanInput) VendorCatalogSyncPlan
 			seenPlatform := make(map[string]struct{})
 			servedSpellings := make([]string, 0, 6)
 
-			if !om.inventoryOnly {
+			if om.inventoryOnly {
+				matches := mediaIdx[om.task+"\x00"+slug+"\x00"+om.dedupKey]
+				platforms := make([]string, 0, len(matches))
+				for platform := range matches {
+					platforms = append(platforms, platform)
+				}
+				order := append([]string{nativePlatform}, in.Spec.RelayPriority...)
+				for _, platform := range relayPriorityOrder(platforms, order) {
+					if len(targets) == CompositeTargetMaxCount {
+						break
+					}
+					targets = append(targets, CompositeRouteTarget{Position: len(targets), Enabled: true,
+						TargetPlatform: platform, UpstreamModel: matches[platform]})
+					gp.TargetPlatforms[platform] = struct{}{}
+					servedSpellings = append(servedSpellings, matches[platform])
+				}
+			} else {
 				// 1. Native platform first (always present even with zero accounts).
 				nativeUpstream := om.nativeUpstream
 				if nativePlatform != "" && nativeUpstream != "" {
@@ -1115,9 +1185,6 @@ func groupNeedsUpdate(existing Group, desired VendorGroupPlan) bool {
 		return true
 	}
 	if desired.AllowMessagesDispatch && !existing.AllowMessagesDispatch {
-		return true
-	}
-	if existing.Description != desired.Description {
 		return true
 	}
 	if existing.ModelAllowlist.Enabled != desired.Allowlist.Enabled {

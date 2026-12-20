@@ -1,0 +1,29 @@
+name: Review compatible platform presets
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 3 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+      - name: Compare Magpie cloud service presets without executing upstream code
+        run: |
+          mkdir -p "$RUNNER_TEMP/provider-source"
+          curl --fail --silent --show-error --max-time 30 --max-filesize 2097152 \
+            https://raw.githubusercontent.com/yetone/magpie/main/internal/provider/presets.go \
+            -o "$RUNNER_TEMP/provider-source/presets.txt"
+          go run scripts/provider-preset-review.go "$RUNNER_TEMP/provider-source/presets.txt" >> "$GITHUB_STEP_SUMMARY"

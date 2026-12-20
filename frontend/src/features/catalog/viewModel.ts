@@ -264,6 +264,10 @@ function resolveAvailabilityAxis(
     } else if (rawState === 'requires_scope') {
       if (publication === 'unpublished' || isCatalogOnlyReason(rawReason)) {
         state = 'catalog_only'
+      } else if (perspective === 'public' && publication === 'published' && summary.availability_state === 'live') {
+        state = 'live'
+      } else if (rawReason === 'published_without_eligible_binding') {
+        state = 'unavailable'
       } else {
         state = 'requires_scope'
       }
@@ -305,7 +309,7 @@ function resolveAvailabilityAxis(
     }
   }
 
-  const badge = buildAvailabilityBadge(state, copy, perspective)
+  const badge = buildAvailabilityBadge(state, copy)
   const summarySentence = buildAvailabilitySentence(state, rawReason, copy)
 
   return {
@@ -321,8 +325,7 @@ function resolveAvailabilityAxis(
 
 function buildAvailabilityBadge(
   state: ViewModelAvailabilityState,
-  copy: ReturnType<typeof getCatalogCopy>,
-  perspective: CatalogViewPerspective
+  copy: ReturnType<typeof getCatalogCopy>
 ): AvailabilityBadgeVM | null {
   switch (state) {
     case 'live':
@@ -330,7 +333,6 @@ function buildAvailabilityBadge(
     case 'listed_unrouted':
       return { state, label: copy.availability.listedUnrouted, tone: 'warning' }
     case 'requires_scope':
-      if (perspective === 'public') return null
       return { state, label: copy.availability.requiresScope, tone: 'info' }
     case 'catalog_only':
       return { state, label: copy.availability.catalogOnly, tone: 'neutral' }

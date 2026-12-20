@@ -487,7 +487,7 @@ func (s *VendorCatalogSyncService) applyVendorGroup(ctx context.Context, group V
 		}
 		id = created.ID
 	case diff.UpdateGroup:
-		input := UpdateGroupInput{Platform: PlatformComposite, ModelAllowlist: &group.Allowlist, Description: &group.Description}
+		input := UpdateGroupInput{Platform: PlatformComposite, ModelAllowlist: &group.Allowlist}
 		if group.AllowMessagesDispatch {
 			input.AllowMessagesDispatch = &group.AllowMessagesDispatch
 		}
@@ -583,7 +583,7 @@ func (s *VendorCatalogSyncService) MaybeRunScheduled(ctx context.Context, now ti
 	}
 	s.nextRunAt = now.Add(min(interval, 5*time.Minute))
 	s.mu.Unlock()
-	res, err := s.Sync(ctx, VendorCatalogSyncOptions{})
+	res, err := s.Sync(ctx, VendorCatalogSyncOptions{ForceRefresh: true})
 	if err != nil {
 		if !errors.Is(err, ErrVendorCatalogSyncConflict) {
 			logger.LegacyPrintf("service.vendor_catalog_sync", "scheduled sync failed: %v", err)

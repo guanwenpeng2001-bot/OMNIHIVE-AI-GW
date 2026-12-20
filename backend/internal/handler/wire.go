@@ -62,6 +62,7 @@ func ProvideAdminHandlers(
 	credentialDrafts, _ := authService.PendingIdentityService()
 	credentialDrafts.SetEgressRuntime(egressRuntime)
 	groupHandler.SetVendorCatalogSyncService(vendorCatalogSync)
+	accountHandler.SetVendorCatalogSyncService(vendorCatalogSync)
 	accountHandler.SetCredentialDraftService(credentialDrafts)
 	accountHandler.SetStagedAccountImportService(stagedImports)
 	oauthHandler.SetCredentialDraftService(credentialDrafts)
