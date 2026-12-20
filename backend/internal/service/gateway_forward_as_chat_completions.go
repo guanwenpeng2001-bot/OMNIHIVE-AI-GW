@@ -74,6 +74,7 @@ func (s *GatewayService) ForwardAsChatCompletions(
 	}
 
 	preserveChatCompletionTokenLimit(&ccReq, anthropicReq)
+	applyChatCompletionsAnthropicAutoCache(account, mappedModel, body, anthropicReq)
 
 	// 3. Force upstream streaming
 	anthropicReq.Stream = true

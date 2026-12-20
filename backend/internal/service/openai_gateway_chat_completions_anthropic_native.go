@@ -73,6 +73,7 @@ func (s *OpenAIGatewayService) forwardChatCompletionsViaNativeAnthropic(
 	}
 
 	preserveChatCompletionTokenLimit(&ccReq, anthropicReq)
+	applyChatCompletionsAnthropicAutoCache(account, upstreamModel, body, anthropicReq)
 
 	// 4. Force upstream streaming（客户端原始终决定响应格式；
 	// 上游恒为流式，非流式由缓冲路径组装）。
