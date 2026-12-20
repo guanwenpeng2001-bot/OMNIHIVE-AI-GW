@@ -309,8 +309,12 @@ function resolveAvailabilityAxis(
     }
   }
 
-  const badge = buildAvailabilityBadge(state, copy)
-  const summarySentence = buildAvailabilitySentence(state, rawReason, copy)
+  // Public listings cannot infer whether a particular customer has access.
+  const unresolvedPublicAccess = perspective === 'public' && state === 'requires_scope'
+  const badge = unresolvedPublicAccess ? null : buildAvailabilityBadge(state, copy)
+  const summarySentence = unresolvedPublicAccess
+    ? (isZh ? '登录后查看账号可用的模型。' : 'Sign in to see models available to your account.')
+    : buildAvailabilitySentence(state, rawReason, copy)
 
   return {
     state,

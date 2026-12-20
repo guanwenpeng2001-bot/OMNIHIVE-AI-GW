@@ -92,7 +92,7 @@ describe('toCatalogModelVM 3-axis projection', () => {
     expect(adminVm.billing.isEstimatable).toBe(false)
   })
 
-  it('projects requires_scope as 需开通权限/Access required with isCallable=false across public and scoped perspectives', () => {
+  it('does not claim access or denial before the customer scope is known', () => {
     const summary = baseSummary({
       availability: {
         state: 'requires_scope',
@@ -105,10 +105,12 @@ describe('toCatalogModelVM 3-axis projection', () => {
     expect(publicZh.origin.kinds).toEqual([])
     expect(publicZh.availability.state).toBe('requires_scope')
     expect(publicZh.availability.isCallable).toBe(false)
-    expect(publicZh.availability.badge?.label).toBe('需开通权限')
+    expect(publicZh.availability.badge).toBeNull()
+    expect(publicZh.availability.summarySentence).toContain('登录后查看')
 
     const publicEn = toCatalogModelVM(summary, null, { isZh: false, perspective: 'public' })
-    expect(publicEn.availability.badge?.label).toBe('Access required')
+    expect(publicEn.availability.badge).toBeNull()
+    expect(publicEn.availability.summarySentence).toContain('Sign in')
     expect(publicEn.availability.isCallable).toBe(false)
 
     const scopedZh = toCatalogModelVM(summary, null, { isZh: true, perspective: 'scoped' })
