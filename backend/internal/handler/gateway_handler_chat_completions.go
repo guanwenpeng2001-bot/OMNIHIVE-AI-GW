@@ -303,8 +303,32 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			forwardBody = h.gatewayService.ReplaceModelInBody(body, forwardModel)
 		}
 		var result *service.ForwardResult
+		var compatibleResult *service.OpenAIForwardResult
 		setActualUpstreamEndpoint(c, "")
-		if account.Platform == service.PlatformGemini {
+		// Composite failover may cross adapter families after the ingress
+		// handler was chosen. Use the selected target's wire format and meter.
+		if apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite && openAICompatibleTextTargetAllowed(c, apiKey, reqModel) {
+			if h.openAIGatewayService == nil {
+				if accountReleaseFunc != nil {
+					accountReleaseFunc()
+				}
+				h.chatCompletionsErrorResponse(c, http.StatusServiceUnavailable, "api_error", "Chat service unavailable")
+				return
+			}
+			capped, _, policyErr := applyOpenAIReasoningEffortPolicyForRequest(c, apiKey, forwardBody)
+			if policyErr != nil {
+				if accountReleaseFunc != nil {
+					accountReleaseFunc()
+				}
+				respondOpenAIReasoningEffortPolicyError(c, policyErr, h.chatCompletionsErrorResponse)
+				return
+			}
+			compatibleResult, err = h.openAIGatewayService.ForwardAsChatCompletions(c.Request.Context(), c, account, capped, "", "")
+			var usageErr *service.RawChatUsageError
+			if compatibleResult == nil && errors.As(err, &usageErr) {
+				compatibleResult = usageErr.Result
+			}
+		} else if account.Platform == service.PlatformGemini {
 			if h.geminiCompatService == nil {
 				h.chatCompletionsErrorResponse(c, http.StatusBadGateway, "upstream_error", "Gemini compatibility service is not configured")
 				if accountReleaseFunc != nil {
@@ -350,6 +374,26 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 
 			quotaPlatform := service.QuotaPlatform(c.Request.Context(), apiKey)
 			sessionID := service.ExtractClientSessionID(c)
+			if compatibleResult != nil {
+				stampOpenAIRequestedReasoningEffort(compatibleResult, c)
+				input := &service.OpenAIRecordUsageInput{
+					Result: compatibleResult, APIKey: apiKey, User: apiKey.User, Account: account,
+					Subscription: subscription, APIKeyService: h.apiKeyService, QuotaPlatform: quotaPlatform,
+					PricingAt: pricingAt, InboundEndpoint: inboundEndpoint, SessionID: sessionID,
+					UpstreamEndpoint: resolveOpenAIUpstreamEndpoint(c, account, compatibleResult),
+					UserAgent:        userAgent, IPAddress: clientIP, RequestPayloadHash: requestPayloadHash, CyberBlocked: service.GetOpsCyberPolicy(c) != nil,
+					ChannelUsageFields: clientRequestedUsageFields(c, channelMapping, reqModel, compatibleResult.UpstreamModel),
+				}
+				h.submitMandatoryUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
+					if usageErr := h.openAIGatewayService.RecordUsage(ctx, input); usageErr != nil {
+						reqLog.Error("gateway.cc.record_usage_failed", zap.Int64("account_id", account.ID), zap.Error(usageErr))
+					}
+				})
+				return
+			}
+			if result == nil {
+				return
+			}
 			stampForwardRequestedReasoningEffort(result, service.RequestedReasoningEffortFromContext(c.Request.Context()))
 			channelUsageFields := clientRequestedUsageFields(c, channelMapping, reqModel, result.UpstreamModel)
 			h.submitMandatoryUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
@@ -379,7 +423,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		}
 
 		if err != nil {
-			if result != nil && (result.UsageIncomplete || c.Writer.Size() > writerSizeBeforeForward &&
+			if compatibleResult != nil || result != nil && (result.UsageIncomplete || c.Writer.Size() > writerSizeBeforeForward &&
 				(result.Usage.InputTokens > 0 || result.Usage.OutputTokens > 0 || result.Usage.CacheReadInputTokens > 0 || result.Usage.CacheCreationInputTokens > 0)) {
 				submitUsage()
 			}

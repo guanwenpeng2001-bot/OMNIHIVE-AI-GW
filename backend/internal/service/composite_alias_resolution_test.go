@@ -80,6 +80,19 @@ func TestCompositeAliasVisibleThroughSecondaryTarget(t *testing.T) {
 	require.Empty(t, view.Models)
 }
 
+func TestCompositeFallbackVisibleWithoutPublishedAliases(t *testing.T) {
+	route := aliasFixtureRoute()
+	route.Aliases = nil
+	account := catalogEvidenceAccount(23, PlatformCommandCode, route.Targets[1].UpstreamModel)
+	account.GroupIDs = []int64{9}
+	group := Group{ID: 9, Platform: PlatformComposite, ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: []string{route.PublicModel}}}
+	gateway := &GatewayService{accountRepo: &visiblePolicyAccountRepo{accounts: []Account{account}}, groupRepo: &visiblePolicyGroupRepo{groups: []Group{group}}, compositeResolver: NewCompositeRouteResolver(&visiblePolicyRouteRepo{routes: []CompositeModelRoute{route}})}
+	view, err := gateway.VisibleModels(t.Context(), &group.ID, PlatformComposite)
+	require.NoError(t, err)
+	require.Equal(t, []string{route.PublicModel}, view.Models)
+	require.Equal(t, route.Targets[1].UpstreamModel, view.Bindings[route.PublicModel][0].UpstreamModel)
+}
+
 func TestCompositeUnknownModelDispatch(t *testing.T) {
 	router := gin.New()
 	router.Use(func(c *gin.Context) { c.Set("api_key", &APIKey{Group: &Group{ID: 9, Platform: PlatformComposite}}) }, CompositeTargetPlatformMiddleware(NewCompositeRouteResolver(nil)))

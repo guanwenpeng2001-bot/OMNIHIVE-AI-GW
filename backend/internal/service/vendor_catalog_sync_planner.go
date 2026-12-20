@@ -307,8 +307,12 @@ func mediaTargets(accounts []Account, equivalences map[string]string) map[string
 			if shouldSkipAccountRelayModel(model.ID) || internalMappedTarget(account, model.ID) {
 				continue
 			}
-			vendor := domain.PublicModelVendor(model.ID, account.Platform)
-			key := vendor + "\x00" + canonicalCatalogDedupKey(model.ID, vendor, equivalences)
+			base := model.ID
+			if snapshot.Complete && snapshot.SourceKind == "live" && slices.Contains(snapshot.DiscoveredModels, model.ID) {
+				base = verifiedLaneBase(account, model.ID, true)
+			}
+			vendor := domain.PublicModelVendor(base, account.Platform)
+			key := vendor + "\x00" + canonicalCatalogDedupKey(base, vendor, equivalences)
 			for _, endpoint := range model.Endpoints {
 				var tasks []string
 				switch endpoint {
@@ -343,8 +347,8 @@ func mediaTargets(accounts []Account, equivalences map[string]string) map[string
 
 // verifiedLaneBase removes a transport-specific tariff suffix for internal
 // matching only. Keep the original wire ID for authorization and billing.
-func verifiedLaneBase(account *Account, model string, eligible map[string]bool) string {
-	if !eligible[model] {
+func verifiedLaneBase(account *Account, model string, eligible bool) string {
+	if !eligible {
 		return model
 	}
 	if account.ModelCatalogState().Result == "credentials_invalid" {
@@ -401,7 +405,7 @@ func buildServedRelayIndex(accounts []Account, equivalences map[string]string) s
 			if shouldSkipAccountRelayModel(spelling) {
 				continue
 			}
-			base := verifiedLaneBase(acc, spelling, eligible)
+			base := verifiedLaneBase(acc, spelling, eligible[spelling])
 			vendor := domain.PublicModelVendor(base, acc.Platform)
 			if equivalent := equivalences[strings.ToLower(base)]; equivalent != "" {
 				vendor = domain.PublicModelVendor(equivalent, acc.Platform)
@@ -928,9 +932,26 @@ func BuildVendorCatalogSyncPlan(in vendorCatalogPlanInput) VendorCatalogSyncPlan
 				}
 			}
 			callable := len(targets) > 0
-			if !callable {
-				// The route table requires a concrete platform. Disabled inventory
-				// records never participate in inference target selection.
+			if !callable && om.inventoryOnly {
+				// Keep discovered names for a future adapter or account refresh, but
+				// do not enable speech/video/etc. from chat-only evidence.
+				pending := relayIdx[slug+"\x00"+om.dedupKey]
+				platforms := make([]string, 0, len(pending))
+				for platform := range pending {
+					platforms = append(platforms, platform)
+				}
+				for _, platform := range relayPriorityOrder(platforms, in.Spec.RelayPriority) {
+					if len(targets) == CompositeTargetMaxCount {
+						break
+					}
+					names := pending[platform]
+					sort.Strings(names)
+					targets = append(targets, CompositeRouteTarget{Position: len(targets), Enabled: true, TargetPlatform: platform, UpstreamModel: names[0]})
+					gp.TargetPlatforms[platform] = struct{}{}
+				}
+			}
+			if len(targets) == 0 {
+				// A disabled inventory row still needs a concrete platform.
 				targets = []CompositeRouteTarget{{Enabled: true, TargetPlatform: PlatformOpenRouter, UpstreamModel: om.canonical}}
 			}
 
@@ -1048,10 +1069,6 @@ func BuildVendorCatalogSyncPlan(in vendorCatalogPlanInput) VendorCatalogSyncPlan
 			cloned.Aliases = cleanAliases
 			cloned.Targets = append([]CompositeRouteTarget(nil), r.Targets...)
 			agg.Routes = append(agg.Routes, cloned)
-			aggAllow[cloned.PublicModel] = struct{}{}
-			for _, a := range cloned.Aliases {
-				aggAllow[a] = struct{}{}
-			}
 		}
 		for _, pc := range vp.PricingCandidates {
 			pkey := strings.ToLower(pc.Platform) + "\x00" + normalizeChannelPricingModelName(pc.Model)
