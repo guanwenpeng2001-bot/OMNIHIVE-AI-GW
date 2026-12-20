@@ -2,9 +2,40 @@ package service
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestVendorCatalogPreservesDormantRoutesWithoutAuthorizingTraffic(t *testing.T) {
+	past := time.Unix(1, 0)
+	const name = "kimi-k2.8-preview"
+	accounts := []Account{
+		{ID: 10, Platform: PlatformWorkBuddy, Status: StatusError, Schedulable: false, Extra: map[string]any{
+			UpstreamModelCatalogStateExtraKey: AccountModelCatalogState{Result: "credentials_invalid", IdentityRevision: 4},
+			UpstreamModelCatalogExtraKey: &AccountModelCatalogSnapshot{SourceKind: "live", Complete: true, IdentityRevision: 4,
+				DiscoveredModels: []string{name}, EligibleModels: []AccountCatalogModel{{ID: name, Endpoints: []string{"chat_completions"}}}},
+		}},
+		{ID: 11, Platform: PlatformCursor, Status: StatusActive, Schedulable: true, AutoPauseOnExpired: true, ExpiresAt: &past,
+			Credentials: map[string]any{"model_mapping": map[string]string{name: name}}},
+	}
+	plan := BuildVendorCatalogSyncPlan(vendorCatalogPlanInput{Spec: VendorCatalogSpec{Vendors: []VendorCatalogEntry{{Slug: "moonshot"}}}, Accounts: accounts})
+	require.Len(t, plan.VendorGroups, 1)
+	require.Len(t, plan.AggregateGroup.Routes, 1)
+	require.Equal(t, name, plan.AggregateGroup.Routes[0].PublicModel)
+	require.Len(t, plan.AggregateGroup.Routes[0].Targets, 2)
+	require.Equal(t, plan.VendorGroups[0].Routes[0].Targets, plan.AggregateGroup.Routes[0].Targets)
+	changes := planAccountGroupBindings(accounts, plan.VendorGroups, map[string]int64{"moonshot": 5}, 2, "omni-all")
+	require.Len(t, changes, 2)
+	for _, change := range changes {
+		require.Equal(t, []int64{2, 5}, change.DesiredIDs)
+	}
+	require.False(t, accounts[0].IsSchedulable())
+	require.False(t, accounts[1].IsSchedulable())
+	require.Nil(t, accounts[0].EffectiveUpstreamModelCatalog())
+	accounts[0].Extra[UpstreamModelCatalogStateExtraKey] = AccountModelCatalogState{Result: "credentials_invalid", IdentityRevision: 5}
+	require.Nil(t, routingInventory(&accounts[0]), "another identity cannot inherit the old catalog")
+}
 
 func TestVendorCatalogKeepsAllVerifiedLanesUnderOnePublicModel(t *testing.T) {
 	const id = "nemotron-3.5-lightning"

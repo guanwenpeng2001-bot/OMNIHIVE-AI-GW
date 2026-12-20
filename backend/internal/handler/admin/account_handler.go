@@ -3844,7 +3844,7 @@ func (h *AccountHandler) GetPlatformModelPresets(c *gin.Context) {
 		return
 	}
 	if h.vendorCatalogSync != nil {
-		h.vendorCatalogSync.SupplementPlatformPresets(presets)
+		presets = h.vendorCatalogSync.SupplementPlatformPresets(presets)
 	}
 	response.Success(c, presets)
 }

@@ -266,21 +266,45 @@ func preferCanonicalModelName(candidate, existing string, candFromFP, existingFr
 	return candidate < existing
 }
 
+// routingInventory is used only to plan configuration, never to authorize a
+// request. A failed credential check must not erase the last successful model
+// list for the same identity. Explicit exclusions and private mappings still win.
+func routingInventory(account *Account) *AccountModelCatalogSnapshot {
+	if account.ModelSelectionDeniesAll() {
+		return nil
+	}
+	if account.ModelCatalogState().Result != "credentials_invalid" {
+		return account.EffectiveUpstreamModelCatalogForCredentialAccount(account.modelCatalogCredentialAccount)
+	}
+	saved := account.GetUpstreamModelCatalog()
+	if saved == nil || saved.SourceKind != "live" || !modelCatalogIdentityMatches(account, account.modelCatalogCredentialAccount, saved) {
+		return nil
+	}
+	var scope AccountModelAllowlist
+	decodeCatalogExtra(account.Extra, UpstreamModelAllowlistExtraKey, &scope)
+	if scope.Enabled && !legacyUpgradeFreeze(scope) {
+		saved.EligibleModels = slices.DeleteFunc(slices.Clone(saved.EligibleModels), func(m AccountCatalogModel) bool {
+			return !slices.Contains(scope.Models, m.ID)
+		})
+	}
+	return saved
+}
+
 // mediaTargets requires both a credential-scoped model listing and a bound
 // adapter. A platform catalog entry alone never enables an inference route.
 func mediaTargets(accounts []Account, equivalences map[string]string) map[string]map[string]string {
 	byTask := map[string]map[string]string{}
 	for i := range accounts {
 		account := &accounts[i]
-		if !account.IsActive() || account.IsShadow() || !isAcceptedVendorTargetPlatform(account.Platform) || account.ModelCatalogState().Result == "credentials_invalid" {
+		if account.IsShadow() || !isAcceptedVendorTargetPlatform(account.Platform) {
 			continue
 		}
-		snapshot := account.EffectiveUpstreamModelCatalogForCredentialAccount(account.modelCatalogCredentialAccount)
+		snapshot := routingInventory(account)
 		if snapshot == nil {
 			continue
 		}
 		for _, model := range snapshot.EligibleModels {
-			if shouldSkipAccountRelayModel(model.ID) {
+			if shouldSkipAccountRelayModel(model.ID) || internalMappedTarget(account, model.ID) {
 				continue
 			}
 			vendor := domain.PublicModelVendor(model.ID, account.Platform)
@@ -323,6 +347,21 @@ func verifiedLaneBase(account *Account, model string, eligible map[string]bool) 
 	if !eligible[model] {
 		return model
 	}
+	if account.ModelCatalogState().Result == "credentials_invalid" {
+		// Preserve a verified free spelling as configuration only. At dispatch
+		// the account must pass current identity, health and tariff checks again.
+		meta, ok := account.GetUpstreamModelMetadata(model)
+		if !ok || meta.Free == nil || !*meta.Free {
+			return model
+		}
+		if account.IsOpenRouterFreeModel(model) || account.IsKiloFree() {
+			return strings.TrimSuffix(model, ":free")
+		}
+		if account.IsOpenCodeZenFree() {
+			return strings.TrimSuffix(model, "-free")
+		}
+		return model
+	}
 	switch {
 	case account.IsOpenRouterFreeModel(model) && verifiedOpenRouterFreeTariff(account, model):
 		return strings.TrimSuffix(model, ":free")
@@ -338,12 +377,15 @@ func buildServedRelayIndex(accounts []Account, equivalences map[string]string) s
 	idx := servedRelayIndex{}
 	for i := range accounts {
 		acc := &accounts[i]
-		if !acc.IsActive() || acc.IsShadow() || acc.ModelCatalogState().Result == "credentials_invalid" || !isAcceptedVendorTargetPlatform(acc.Platform) {
+		if acc.IsShadow() || !isAcceptedVendorTargetPlatform(acc.Platform) || acc.ModelSelectionDeniesAll() {
 			continue
 		}
-		names, _ := acc.ConfiguredPublicModelNames()
+		var names []string
+		if acc.restrictedPublicModels() != nil || len(configuredModelMapping(acc)) > 0 {
+			names, _ = acc.ConfiguredPublicModelNames()
+		}
 		eligible := make(map[string]bool)
-		if snapshot := acc.EffectiveUpstreamModelCatalogForCredentialAccount(acc.modelCatalogCredentialAccount); snapshot != nil {
+		if snapshot := routingInventory(acc); snapshot != nil {
 			for _, member := range snapshot.EligibleModels {
 				if internalMappedTarget(acc, member.ID) {
 					continue
@@ -708,6 +750,33 @@ func vendorGroupDescription(vendor VendorCatalogEntry) string {
 	return fmt.Sprintf("%s 模型。", vendor.DisplayName)
 }
 
+// Account discoveries can precede a registry release. Admit only known public
+// first-party families; never publish private destinations or provider routers.
+func supplementAccountModels(vendor string, models []vendorOfficialModel, idx servedRelayIndex) []vendorOfficialModel {
+	known := make(map[string]bool, len(models))
+	for _, model := range models {
+		known[model.dedupKey] = true
+	}
+	for key := range idx {
+		maker, id, ok := strings.Cut(key, "\x00")
+		if !ok || maker != vendor || known[id] || len(id) > 200 || strings.ContainsAny(id, "/:") || shouldSkipAccountRelayModel(id) {
+			continue
+		}
+		if domain.PublicModelVendor(id, "") != vendor || strings.HasSuffix(id, "-free") {
+			continue
+		}
+		// Keep the short first-party DeepSeek inventory authoritative. A
+		// reseller's dated deployment is not an extra official Flash model.
+		if vendor == "deepseek" {
+			continue
+		}
+		models = append(models, vendorOfficialModel{canonical: id, familyKey: compositeFamilyKey(id), dedupKey: id})
+		known[id] = true
+	}
+	sort.Slice(models, func(i, j int) bool { return models[i].canonical < models[j].canonical })
+	return models
+}
+
 // BuildVendorCatalogSyncPlan computes a pure, deterministic, idempotent plan
 // for all vendor groups, the aggregate group, pricing backfills, and diffs.
 func BuildVendorCatalogSyncPlan(in vendorCatalogPlanInput) VendorCatalogSyncPlan {
@@ -736,6 +805,7 @@ func BuildVendorCatalogSyncPlan(in vendorCatalogPlanInput) VendorCatalogSyncPlan
 		}
 
 		officialModels := collectVendorOfficialModels(vendor, in.Registry, in.Labs, in.V2Registry, in.Spec.RelayEquivalences)
+		officialModels = supplementAccountModels(slug, officialModels, relayIdx)
 		if len(officialModels) == 0 {
 			continue
 		}
@@ -1268,7 +1338,7 @@ func planAccountGroupBindings(
 	changes := make([]VendorAccountBindingChange, 0)
 	for i := range accounts {
 		acc := &accounts[i]
-		if !acc.IsActive() || acc.IsShadow() || acc.ModelCatalogState().Result == "credentials_invalid" {
+		if acc.IsShadow() {
 			continue
 		}
 		targetGids := platformVendorGroupIDs[acc.Platform]

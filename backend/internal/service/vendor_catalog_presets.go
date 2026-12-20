@@ -4,26 +4,45 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
+
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/domain"
 )
 
 // SupplementPlatformPresets extends the administrator's candidate picker only.
 // A provider listing is neither a credential discovery nor an adapter binding.
-func (s *VendorCatalogSyncService) SupplementPlatformPresets(presets []PlatformModelPreset) {
+func (s *VendorCatalogSyncService) SupplementPlatformPresets(presets []PlatformModelPreset) []PlatformModelPreset {
 	if s == nil || s.cfg == nil || !s.cfg.Gateway.VendorCatalogSyncEnabled {
-		return
+		return presets
 	}
 	s.mu.Lock()
-	providers, media := s.lastSnapshot, s.lastV2
+	providers, media, updated := s.lastSnapshot, s.lastV2, s.lastFetchedAt
 	s.mu.Unlock()
+	seenProfiles := make(map[string]bool)
+	for _, p := range presets {
+		seenProfiles[p.Platform+"/"+p.ProviderProfile] = true
+	}
+	// Compatible platforms do not all have a compiled preset. Use only known
+	// profile mappings; never infer a provider from a user-entered hostname.
+	for _, provider := range domain.CompatibleProviders() {
+		for _, mode := range provider.Modes {
+			profile := mode.CapabilityProfile
+			if seenProfiles[provider.ID+"/"+profile] {
+				continue
+			}
+			source := vendorPresetSource(provider.ID, profile)
+			if len(providers[source].Models)+len(media[source].Models) == 0 {
+				continue
+			}
+			seenProfiles[provider.ID+"/"+profile] = true
+			presets = append(presets, PlatformModelPreset{Platform: provider.ID, ProviderProfile: profile,
+				Revision: updated.UTC().Format(time.RFC3339), CheckedAt: updated.UTC().Format(time.RFC3339),
+				CoverageStatus: "partial", SourceRefs: []string{"https://models.dev/api.json"}, Models: []PlatformPresetModel{}})
+		}
+	}
 	for i := range presets {
 		p := &presets[i]
-		profile := p.ProviderProfile
-		if profile == "native" {
-			profile = p.Platform
-			if p.Platform == PlatformHunyuan {
-				profile = "tencent-tokenhub"
-			}
-		}
+		profile := vendorPresetSource(p.Platform, p.ProviderProfile)
 		profiles := []string{profile}
 		if p.Platform == PlatformKimi && profile == "kimi-for-coding" {
 			profiles = []string{"kimi-code-plan-global", "kimi-code-plan-cn"}
@@ -58,4 +77,15 @@ func (s *VendorCatalogSyncService) SupplementPlatformPresets(presets []PlatformM
 			}
 		}
 	}
+	return presets
+}
+
+func vendorPresetSource(platform, profile string) string {
+	if profile == "native" && platform == PlatformHunyuan {
+		return "tencent-tokenhub"
+	}
+	if profile == "native" || profile == platform+"_payg" {
+		return platform
+	}
+	return profile
 }
