@@ -12,6 +12,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/config"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/httpclient"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/util/urlvalidator"
+	"github.com/tidwall/gjson"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -71,8 +73,49 @@ func (s *WorkBuddyOAuthService) endpoint(a *Account) string {
 
 type workBuddyAPIError struct{ Status, Code int }
 
+// workBuddyRefreshRevokedCode is WorkBuddy's answer to a refresh token that was
+// already spent or revoked. It never recovers without a new sign-in.
+const workBuddyRefreshRevokedCode = 12153
+
+const workBuddyReauthRequiredMessage = "WorkBuddy sign-in revoked (401); sign in again"
+
+// WorkBuddy answers 403 code 11140 ("request illegal", displayMsg "account has
+// been restricted due to unusual activity") until a support appeal lifts it.
+const (
+	workBuddyRestrictedCode     = 11140
+	workBuddyRestrictedReason   = "workbuddy_restricted: account restricted for unusual activity (code 11140); appeal in WorkBuddy"
+	workBuddyRestrictedCooldown = 6 * time.Hour
+)
+
+func workBuddyAccountRestricted(body []byte) bool {
+	for _, path := range []string{"code", "error.code", "error.internal_code", "internal_code"} {
+		if gjson.GetBytes(body, path).String() == strconv.Itoa(workBuddyRestrictedCode) {
+			return true
+		}
+	}
+	text := strings.ToLower(string(body))
+	return strings.Contains(text, "restricted due to unusual activity") || strings.Contains(string(body), "账号存在异常行为")
+}
+
 func (e *workBuddyAPIError) Error() string {
+	if e.Code == workBuddyRefreshRevokedCode {
+		// invalid_grant routes the refresh worker to its non-retryable path.
+		return fmt.Sprintf("WorkBuddy refresh token revoked (invalid_grant, HTTP %d, code %d)", e.Status, e.Code)
+	}
 	return fmt.Sprintf("WorkBuddy request rejected (HTTP %d, code %d)", e.Status, e.Code)
+}
+
+// workBuddyRepeatedOAuth401 reports an OAuth account rejected again within an
+// hour after its previous 401 cooldown ended.
+func workBuddyRepeatedOAuth401(a *Account) bool {
+	if a == nil || a.Platform != PlatformWorkBuddy || a.Type != AccountTypeOAuth || a.TempUnschedulableUntil == nil {
+		return false
+	}
+	if time.Since(*a.TempUnschedulableUntil) > time.Hour {
+		return false
+	}
+	reason := a.TempUnschedulableReason
+	return strings.Contains(reason, "(401)") || strings.HasPrefix(reason, "OAuth 401")
 }
 func (s *WorkBuddyOAuthService) call(ctx context.Context, a *Account, proxy, method, path string, body any, headers http.Header) (json.RawMessage, error) {
 	if s == nil || s.cfg == nil {
