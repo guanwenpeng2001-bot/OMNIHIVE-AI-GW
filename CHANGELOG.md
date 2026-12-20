@@ -4,6 +4,12 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.22 - 2026-12-21
+
+### Fixed
+
+- Preserve saved routing order, target enablement, weights, affinity and provider constraints during catalog refresh. Add new targets without promoting a deliberately demoted primary. Apply the same reconciliation to vendor and aggregate groups.
+
 ## 0.3.21 - 2026-12-21
 
 ### Fixed
