@@ -352,7 +352,8 @@ describe('KeysView project-scoped API key group binding guard', () => {
     expect(mocks.listProjectKeyGroups).toHaveBeenCalledWith(
       '4',
       '5',
-      expect.objectContaining({ limit: 100 })
+      expect.objectContaining({ limit: 100 }),
+      expect.any(AbortSignal)
     )
     expect(mocks.getAvailableGroups).not.toHaveBeenCalled()
     expect(wrapper.get<HTMLInputElement>('input[name="key-provider"][value="anthropic"]').element.disabled).toBe(true)
