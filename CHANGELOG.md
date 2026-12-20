@@ -4,6 +4,13 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.18 - 2026-12-20
+
+### Fixed
+
+- Select the correct chat adapter and billing path after a cross-platform fallback. Index exact routes for catalog reads and expose eligible secondary targets even without aliases.
+- Normalize aggregate allowlists once and match verified free embedding IDs while keeping unsupported media routes disabled.
+
 ## 0.3.17 - 2026-12-20
 
 ### Fixed

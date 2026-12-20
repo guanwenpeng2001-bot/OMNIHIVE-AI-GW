@@ -476,7 +476,7 @@ func (s *GatewayService) resolveVisibleModelIDs(ctx context.Context, groupID *in
 				return []string{}, err
 			}
 			copy := *resolver
-			copy.repo = gatewayCatalogRoutes{CompositeModelRouteRepository: resolver.repo, routes: routes}
+			copy.repo = newGatewayCatalogRoutes(resolver.repo, routes)
 			resolver = &copy
 			for _, route := range routes {
 				if route.MatchType != CompositeRouteMatchExact {
@@ -556,7 +556,7 @@ func (s *GatewayService) resolveVisibleModelIDs(ctx context.Context, groupID *in
 					continue
 				}
 				routeCtx = WithCompositeRouteDecision(ctx, decision)
-				if decision.Route != nil && len(decision.Route.Aliases) > 0 {
+				if decision.Route != nil && (len(decision.Route.Aliases) > 0 || len(decision.Targets) > 1) {
 					targets = decision.Targets
 				}
 			}
@@ -634,6 +634,34 @@ func (s *GatewayService) resolveVisibleModelIDs(ctx context.Context, groupID *in
 type gatewayCatalogRoutes struct {
 	CompositeModelRouteRepository
 	routes []CompositeModelRoute
+	byName map[string][]CompositeModelRoute
+	prefix []CompositeModelRoute
+}
+
+// Index only the immutable per-group snapshot. Keep the existing matcher as
+// the authority for exact case, aliases, endpoint precedence and priorities.
+func newGatewayCatalogRoutes(repo CompositeModelRouteRepository, routes []CompositeModelRoute) gatewayCatalogRoutes {
+	index := gatewayCatalogRoutes{CompositeModelRouteRepository: repo, routes: routes, byName: make(map[string][]CompositeModelRoute)}
+	for _, route := range routes {
+		if normalizeCompositeRouteMatchType(route.MatchType) == CompositeRouteMatchPrefix {
+			index.prefix = append(index.prefix, route)
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(route.PublicModel))
+		index.byName[key] = append(index.byName[key], route)
+		for _, alias := range route.Aliases {
+			key := strings.ToLower(strings.TrimSpace(alias))
+			index.byName[key] = append(index.byName[key], route)
+		}
+	}
+	return index
+}
+
+func (r gatewayCatalogRoutes) match(model, endpoint string) (CompositeModelRoute, bool) {
+	if route, ok := matchCompositeRoute(r.byName[strings.ToLower(model)], model, endpoint); ok {
+		return route, true
+	}
+	return matchCompositeRoute(r.prefix, model, endpoint)
 }
 
 func (r gatewayCatalogRoutes) ListByGroup(context.Context, int64, bool) ([]CompositeModelRoute, error) {

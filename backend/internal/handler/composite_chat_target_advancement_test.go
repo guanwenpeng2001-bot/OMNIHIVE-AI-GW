@@ -43,6 +43,7 @@ type compositeChatUpstream struct {
 	models       []string
 	publicModels []string
 	platforms    []string
+	paths        []string
 }
 
 func (upstream *compositeChatUpstream) Do(req *http.Request, _ string, accountID int64, _ int) (*http.Response, error) {
@@ -53,6 +54,7 @@ func (upstream *compositeChatUpstream) Do(req *http.Request, _ string, accountID
 	platform, _ := service.ResolvedTargetPlatformFromContext(req.Context())
 	upstream.publicModels = append(upstream.publicModels, publicModel)
 	upstream.platforms = append(upstream.platforms, platform)
+	upstream.paths = append(upstream.paths, req.URL.Path)
 	payload := `{"id":"chat_ok","object":"chat.completion","model":"wire-second","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`
 	contentType := "application/json"
 	if strings.HasSuffix(req.URL.Path, "/messages") {
@@ -66,7 +68,7 @@ func (upstream *compositeChatUpstream) DoWithTLS(req *http.Request, proxy string
 }
 
 func TestCompositeChatTargetAdvancementHandlers(t *testing.T) {
-	for _, trunk := range []string{"openai_chat", "gateway_chat", "gateway_responses"} {
+	for _, trunk := range []string{"openai_chat", "gateway_chat", "gateway_responses", "gateway_chat_to_commandcode"} {
 		for _, scenario := range []string{"first_empty", "first_unselected", "exhausted"} {
 			t.Run(trunk+"/"+scenario, func(t *testing.T) {
 				cfg := &config.Config{RunMode: config.RunModeSimple}
@@ -74,7 +76,7 @@ func TestCompositeChatTargetAdvancementHandlers(t *testing.T) {
 				groupID := int64(900)
 				group := &service.Group{ID: groupID, Hydrated: true, Platform: service.PlatformComposite, Status: service.StatusActive}
 				secondPlatform, secondModel := service.PlatformAnthropic, "claude-sonnet-4-5"
-				if trunk == "openai_chat" {
+				if trunk == "openai_chat" || trunk == "gateway_chat_to_commandcode" {
 					secondPlatform, secondModel = service.PlatformCommandCode, "wire-second"
 				}
 				targets := []service.CompositeRouteTarget{
@@ -114,7 +116,11 @@ func TestCompositeChatTargetAdvancementHandlers(t *testing.T) {
 				} else {
 					gateway := service.ProvideGatewayService(repo, &heartbeatGroupRepository{group: group}, nil, nil, nil, nil, nil, nil, cfg, nil, nil, service.NewBillingService(cfg, nil), nil, billingCache, nil, upstream, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, receipts)
 					handler := &GatewayHandler{gatewayService: gateway, billingCacheService: billingCache, concurrencyHelper: concurrency, maxAccountSwitches: 2, cfg: cfg}
-					if trunk == "gateway_chat" {
+					if trunk == "gateway_chat_to_commandcode" {
+						handler.openAIGatewayService = service.ProvideOpenAIGatewayService(repo, nil, nil, nil, nil, nil, nil, cfg, nil, nil, service.NewBillingService(cfg, nil), nil, billingCache, upstream, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil, receipts)
+						handler.apiKeyService = &service.APIKeyService{}
+					}
+					if trunk == "gateway_chat" || trunk == "gateway_chat_to_commandcode" {
 						handler.ChatCompletions(client)
 					} else {
 						handler.Responses(client)
@@ -140,6 +146,10 @@ func TestCompositeChatTargetAdvancementHandlers(t *testing.T) {
 				require.Equal(t, []string{secondModel}, upstream.models)
 				require.Equal(t, []string{"Exact.Public-Alias"}, upstream.publicModels)
 				require.Equal(t, []string{secondPlatform}, upstream.platforms)
+				if trunk == "gateway_chat_to_commandcode" {
+					require.Len(t, upstream.paths, 1)
+					require.True(t, strings.HasSuffix(upstream.paths[0], "/chat/completions"), upstream.paths[0])
+				}
 				require.Contains(t, recorder.Body.String(), "ok")
 			})
 		}

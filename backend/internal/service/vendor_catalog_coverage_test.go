@@ -98,6 +98,39 @@ func TestVendorCatalogKeepsAllVerifiedLanesUnderOnePublicModel(t *testing.T) {
 	require.Empty(t, index["nvidia\x00"+id], "do not turn excluded free models into fallback targets")
 }
 
+func TestVendorCatalogVerifiedMediaAndMixedCaseAliases(t *testing.T) {
+	const wire = "nvidia/nemotron-3.5-embed-1b:free"
+	const voice = "heygen/heygen-voice-1-turbo:free"
+	free := true
+	account := Account{Platform: PlatformOpenRouter, Type: AccountTypeAPIKey, Status: StatusActive,
+		Extra: map[string]any{UpstreamModelCatalogExtraKey: &AccountModelCatalogSnapshot{
+			Complete: true, SourceKind: "live", DiscoveredModels: []string{wire, voice},
+			EligibleModels: []AccountCatalogModel{{ID: wire, Endpoints: []string{"embeddings"}}, {ID: voice, Endpoints: []string{"chat_completions"}}},
+		}},
+	}
+	account.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{Models: map[string]UpstreamModelMetadata{
+		wire: {ID: wire, Free: &free}, voice: {ID: voice, Free: &free},
+	}})
+	spec, err := LoadDefaultVendorCatalogSpec()
+	require.NoError(t, err)
+	plan := BuildVendorCatalogSyncPlan(vendorCatalogPlanInput{Spec: spec, Accounts: []Account{account},
+		Registry: map[string]vendorModelsDevProvider{"openrouter": {Models: map[string]vendorModelsDevModel{"moonshotai/Kimi-K3": {}}}},
+		V2Registry: map[string]vendorModelsDevV2Provider{"openrouter": {Models: map[string]vendorModelsDevV2Model{
+			"nvidia/nemotron-3.5-embed-1b": {Type: "embedding"}, "heygen/heygen-voice-1-turbo": {Type: "speech"},
+		}}},
+	})
+	stored, err := normalizeGroupModelAllowlist(plan.AggregateGroup.Allowlist)
+	require.NoError(t, err)
+	require.Equal(t, plan.AggregateGroup.Allowlist, stored)
+	found := map[string]bool{}
+	for _, route := range plan.AggregateGroup.Routes {
+		if route.UpstreamModel == wire || route.UpstreamModel == voice {
+			found[route.UpstreamModel] = route.Enabled
+		}
+	}
+	require.Equal(t, map[string]bool{wire: true, voice: false}, found)
+}
+
 func TestVendorCatalogIndexesBothSelectedAndDiscoveredNames(t *testing.T) {
 	account := Account{Platform: PlatformWorkBuddy, Status: StatusActive,
 		Credentials: map[string]any{"model_mapping": map[string]any{"glm-5.3": "glm-5.3"}},

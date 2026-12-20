@@ -56,7 +56,14 @@ func (r *CompositeRouteResolver) Resolve(ctx context.Context, groupID int64, mod
 		if err != nil {
 			return decision, &compositeRouteResolutionError{stage: "list_routes", cause: err}
 		}
-		if route, ok := matchCompositeRoute(routes, model, endpoint); ok {
+		var route CompositeModelRoute
+		var matched bool
+		if index, ok := r.repo.(gatewayCatalogRoutes); ok && index.byName != nil {
+			route, matched = index.match(model, endpoint)
+		} else {
+			route, matched = matchCompositeRoute(routes, model, endpoint)
+		}
+		if matched {
 			targets := route.EffectiveTargets()
 			if len(targets) == 0 {
 				decision.Reason = "composite route has no enabled target"
@@ -173,7 +180,7 @@ func matchCompositeRoute(routes []CompositeModelRoute, model, endpoint string) (
 		endpointWeight int
 		prefixLen      int
 	}
-	candidates := make([]candidate, 0, len(routes))
+	var candidates []candidate
 	for _, route := range routes {
 		route.Endpoint = normalizeCompositeRouteEndpoint(route.Endpoint)
 		if route.Endpoint != endpoint && route.Endpoint != CompositeRouteEndpointAny {
