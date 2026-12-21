@@ -190,6 +190,11 @@ func resolveOpenCodeSessionID(c *gin.Context, headers http.Header, generate bool
 		return sessionID
 	}
 	if generate {
+		for _, body := range bodies {
+			if seed := deriveOpenAIAnchoredContentSessionSeed(body); seed != "" {
+				return generateSessionUUID(isolateOpenAISessionID(getAPIKeyIDFromContext(c), seed))
+			}
+		}
 		return uuid.NewString()
 	}
 	return ""

@@ -120,6 +120,7 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	anthropicDigestChain := ""
 	anthropicMatchedDigestChain := ""
 	compatPromptCacheInjected := false
+	compatPromptCacheTenantIsolated := false
 	// Native Codex session identity follows the transport and caller session,
 	// not the model catalog. Keep the legacy digest fallback below unchanged.
 	if promptCacheKey == "" && account.Platform == PlatformOpenAI && account.UsesOpenAICodexProtocol() {
@@ -136,6 +137,24 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 		} else if sessionSeed := promptCacheKeyFromAnthropicMetadataSession(&anthropicReq); sessionSeed != "" {
 			promptCacheKey = sessionSeed
 			compatPromptCacheInjected = true
+		}
+	}
+	if supportsCompatibleResponsesPromptCacheKey(account) {
+		explicitSeed := strings.TrimSpace(promptCacheKey)
+		if explicitSeed == "" {
+			explicitSeed = extractClaudeCodeSessionID(c, body)
+		}
+		if explicitSeed == "" {
+			explicitSeed = promptCacheKeyFromAnthropicMetadataSession(&anthropicReq)
+		}
+		if resolved := resolveCompatibleResponsesPromptCacheKey(c, body, explicitSeed, func() string {
+			return deriveAnthropicCompatPromptCacheKey(&anthropicReq, upstreamModel)
+		}); resolved != "" {
+			if promptCacheKey == "" {
+				compatPromptCacheInjected = true
+			}
+			promptCacheKey = resolved
+			compatPromptCacheTenantIsolated = true
 		}
 	}
 	if promptCacheKey == "" && shouldAutoInjectPromptCacheKeyForCompat(upstreamModel) {
@@ -411,7 +430,11 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	// Override session_id with a deterministic UUID derived from the isolated
 	// session key, ensuring different API keys produce different upstream sessions.
 	if account.Platform != PlatformGrok && promptCacheKey != "" {
-		isolatedSessionID := generateSessionUUID(isolateOpenAIUpstreamSessionID(apiKeyID, codexAccountIdentitySource(c, account), promptCacheKey))
+		sessionKey := promptCacheKey
+		if !compatPromptCacheTenantIsolated {
+			sessionKey = isolateOpenAIUpstreamSessionID(apiKeyID, codexAccountIdentitySource(c, account), promptCacheKey)
+		}
+		isolatedSessionID := generateSessionUUID(sessionKey)
 		upstreamReq.Header.Set("session_id", isolatedSessionID)
 		if upstreamReq.Header.Get("conversation_id") != "" {
 			upstreamReq.Header.Set("conversation_id", isolatedSessionID)

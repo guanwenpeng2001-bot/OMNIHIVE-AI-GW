@@ -619,6 +619,15 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		}
 	}
 
+	if !compactPath && supportsCompatibleResponsesPromptCacheKey(account) {
+		if isolated := resolveCompatibleResponsesPromptCacheKey(c, originalBody, promptCacheKey, nil); isolated != "" {
+			if isolated != promptCacheKey {
+				markPatchSet("prompt_cache_key", isolated)
+			}
+			promptCacheKey = isolated
+		}
+	}
+
 	if !SupportsVerbosity(upstreamModel) && gjson.GetBytes(body, "text.verbosity").Exists() {
 		markPatchDelete("text.verbosity")
 	}
@@ -1631,10 +1640,17 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 	// Whitelist passthrough headers
 	for key, values := range c.Request.Header {
 		lowerKey := strings.ToLower(key)
-		if openaiAllowedHeaders[lowerKey] {
-			for _, v := range values {
-				req.Header.Add(key, v)
-			}
+		if !openaiAllowedHeaders[lowerKey] {
+			continue
+		}
+		// Do not forward OpenAI/Codex-internal headers (x-codex-*, originator,
+		// unisolated session_id/conversation_id, x-openai-responses-lite) to
+		// non-OpenAI platforms.
+		if account.Platform != PlatformOpenAI && !openaiCCRawAllowedHeaders[lowerKey] && lowerKey != "content-type" {
+			continue
+		}
+		for _, v := range values {
+			req.Header.Add(key, v)
 		}
 	}
 	if account.Platform == PlatformOpenAI {
@@ -1678,6 +1694,8 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 		// compact 上游是 unary JSON 协议：API-key 账号也显式声明 Accept，
 		// 避免 OpenAI 兼容网关按 SSE 返回（#3777 期望行为 4）。
 		req.Header.Set("accept", "application/json")
+	} else if supportsCompatibleResponsesPromptCacheKey(account) && strings.TrimSpace(promptCacheKey) != "" {
+		req.Header.Set("session_id", generateSessionUUID(strings.TrimSpace(promptCacheKey)))
 	}
 
 	// Apply custom User-Agent if configured
