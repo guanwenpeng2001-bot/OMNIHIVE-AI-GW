@@ -16,6 +16,9 @@ type commandCodeRecoveryRepo struct {
 	permanent      int
 	temporaryUntil time.Time
 	rateUntil      time.Time
+	modelRateKey   string
+	modelRateUntil time.Time
+	modelRateMsg   string
 }
 
 func commandCodeRecoveryAccount() *Account {
@@ -32,6 +35,14 @@ func (repo *commandCodeRecoveryRepo) SetTempUnschedulable(_ context.Context, _ i
 }
 func (repo *commandCodeRecoveryRepo) SetRateLimited(_ context.Context, _ int64, until time.Time) error {
 	repo.rateUntil = until
+	return nil
+}
+func (repo *commandCodeRecoveryRepo) SetModelRateLimit(_ context.Context, _ int64, model string, until time.Time, reason ...string) error {
+	repo.modelRateKey = model
+	repo.modelRateUntil = until
+	if len(reason) > 0 {
+		repo.modelRateMsg = reason[0]
+	}
 	return nil
 }
 

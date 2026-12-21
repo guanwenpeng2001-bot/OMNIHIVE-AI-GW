@@ -506,6 +506,56 @@ func TestChatStreamPartialCountersRemainReviewEvidence(t *testing.T) {
 			require.False(t, scan.UsageKnown)
 			require.Equal(t, tc.input, scan.Usage.InputTokens)
 			require.Equal(t, 2, scan.Usage.OutputTokens)
+			require.NotNil(t, scan.Observation)
+			require.True(t, scan.Observation.InputTokensKnown)
+			require.True(t, scan.Observation.OutputTokensKnown)
 		})
 	}
+}
+
+func TestScanCCStreamHunyuanRequiresTotalTokens(t *testing.T) {
+	body := "data: " + `{"choices":[{"delta":{"content":"hi"}}],"usage":{"prompt_tokens":3,"completion_tokens":4}}` + "\n\ndata: [DONE]\n\n"
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+	scan := (&OpenAIGatewayService{}).scanCCStream(c, &http.Response{Body: io.NopCloser(strings.NewReader(body))}, &Account{Platform: PlatformHunyuan}, "", "", time.Now(), func(*apicompat.ChatCompletionsChunk) {})
+	require.Error(t, scan.Err)
+	require.False(t, scan.UsageKnown)
+
+	bodyWithTotal := "data: " + `{"choices":[{"delta":{"content":"hi"}}],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}` + "\n\ndata: [DONE]\n\n"
+	c2, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c2.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+	scan2 := (&OpenAIGatewayService{}).scanCCStream(c2, &http.Response{Body: io.NopCloser(strings.NewReader(bodyWithTotal))}, &Account{Platform: PlatformHunyuan}, "", "", time.Now(), func(*apicompat.ChatCompletionsChunk) {})
+	require.NoError(t, scan2.Err)
+	require.True(t, scan2.UsageKnown)
+}
+
+func TestLaneAdmissionFailoverErrorAndWorkBuddyComposite400(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	targets := []CompositeRouteTarget{
+		{Enabled: true, TargetPlatform: PlatformWorkBuddy, UpstreamModel: "glm-5"},
+		{Enabled: true, Position: 1, TargetPlatform: PlatformOpenRouter, UpstreamModel: "z-ai/glm-5"},
+	}
+	ctx := WithCompositeRouteTargets(context.Background(), targets)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(ctx)
+	wb := &Account{ID: 7, Platform: PlatformWorkBuddy}
+
+	errPricing, ok := laneAdmissionFailoverError(ctx, c, wb, ErrModelPricingUnavailable, OpsUpstreamErrorEvent{})
+	require.True(t, ok)
+	var failover *UpstreamFailoverError
+	require.ErrorAs(t, errPricing, &failover)
+	require.Equal(t, LanePricingUnavailableReason, failover.Reason)
+	require.Equal(t, http.StatusUnprocessableEntity, failover.ClientStatusCode)
+	require.True(t, failover.ExcludePlatformOnFailover)
+
+	errBudget, ok := laneAdmissionFailoverError(ctx, c, wb, ErrAPIKeyBudgetUnavailable, OpsUpstreamErrorEvent{})
+	require.True(t, ok)
+	require.ErrorAs(t, errBudget, &failover)
+	require.Equal(t, LaneBudgetExceededReason, failover.Reason)
+	require.Equal(t, http.StatusServiceUnavailable, failover.ClientStatusCode)
+	require.True(t, failover.ExcludePlatformOnFailover)
+
+	require.True(t, isCompositeCompatibility400(ctx, wb, "bad request", []byte(`{"code":400,"msg":"bad request"}`)))
+	require.True(t, isCompositeCompatibility400(ctx, wb, "", nil))
+	require.False(t, isCompositeCompatibility400(ctx, wb, "context_length_exceeded", []byte(`{"error":{"message":"context_length_exceeded"}}`)))
+	require.False(t, isCompositeCompatibility400(context.Background(), wb, "bad request", []byte(`{"code":400,"msg":"bad request"}`)))
 }

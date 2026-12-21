@@ -171,13 +171,29 @@ func (s *FailoverState) HandleFailoverError(
 	return s.handleFailure(ctx, gatewayService, accountID, platform, retryLimit, failoverErr, "")
 }
 
+func isLocalAdmissionOrBindingFailover(err *service.UpstreamFailoverError) bool {
+	if err == nil {
+		return false
+	}
+	switch err.Reason {
+	case service.ModelBindingRejectedReason, service.LanePricingUnavailableReason, service.LaneBudgetExceededReason:
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *FailoverState) decide(ctx context.Context, id int64, failure *service.UpstreamFailoverError, policy attempt.RetryPolicy, stop string) attempt.AttemptDecision {
 	if stop == "" && !failure.ShouldRetryNextAccount() {
 		stop = "provider_stop"
 	}
 	d := service.DecideAttempt(ctx, &s.Controller, attempt.Failure{AccountID: id, Retry: policy, StopReason: stop})
 	if d.Action != attempt.Cancel {
-		s.LastFailoverErr = failure
+		// Preserve an earlier real upstream failure over a trailing local
+		// admission or model-binding rejection from a fallback candidate.
+		if s.LastFailoverErr == nil || isLocalAdmissionOrBindingFailover(s.LastFailoverErr) || !isLocalAdmissionOrBindingFailover(failure) {
+			s.LastFailoverErr = failure
+		}
 	}
 	return d
 }
@@ -259,7 +275,10 @@ func (s *FailoverState) HandleSelectionExhausted(ctx context.Context) FailoverAc
 	}
 	if s.LastFailoverErr != nil &&
 		s.LastFailoverErr.StatusCode == http.StatusServiceUnavailable &&
-		s.SwitchCount <= s.MaxSwitches {
+		s.SwitchCount <= s.MaxSwitches &&
+		!isLocalAdmissionOrBindingFailover(s.LastFailoverErr) &&
+		!s.LastFailoverErr.ExcludePlatformOnFailover &&
+		len(s.FailedPlatforms) == 0 {
 
 		// 排除列表全由利润门否决贡献时，清空后会被原样恢复：退避重试拿不到
 		// 任何新候选，而利润否决不推进 SwitchCount，退避条件将永远成立。

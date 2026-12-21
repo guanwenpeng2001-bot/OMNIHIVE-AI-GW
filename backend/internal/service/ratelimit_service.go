@@ -414,7 +414,7 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 	}
 
 	if account.IsCommandCode() {
-		if handled, disable := s.handleCommandCodeError(ctx, account, statusCode, responseBody); handled {
+		if handled, disable := s.handleCommandCodeError(ctx, account, statusCode, responseBody, requestedModel...); handled {
 			return disable
 		}
 	}

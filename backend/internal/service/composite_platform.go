@@ -65,6 +65,8 @@ func WithCompositeRouteDecision(ctx context.Context, decision CompositeRouteDeci
 
 type compositeRouteTargetsKey struct{}
 
+type initialCompositeRouteTargetsKey struct{}
+
 type compositeSelectedTargetKey struct{}
 
 // WithCompositeRouteTargets records the ordered fallback targets resolved for
@@ -106,6 +108,19 @@ func CompositeRouteTargetsFromContext(ctx context.Context) ([]CompositeRouteTarg
 		return nil, false
 	}
 	return targets, true
+}
+
+// InitialCompositeRouteTargetsFromContext returns the full ordered fallback
+// targets prior to any RemainingCompositeTargets narrowing, falling back to
+// CompositeRouteTargetsFromContext when no narrowing has occurred.
+func InitialCompositeRouteTargetsFromContext(ctx context.Context) ([]CompositeRouteTarget, bool) {
+	if ctx == nil {
+		return nil, false
+	}
+	if initial, ok := ctx.Value(initialCompositeRouteTargetsKey{}).([]CompositeRouteTarget); ok && len(initial) > 0 {
+		return initial, true
+	}
+	return CompositeRouteTargetsFromContext(ctx)
 }
 
 type hostedRouteAccountTypeKey struct{}

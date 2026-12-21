@@ -106,6 +106,29 @@ func (s *OpenAIGatewayService) failoverOpenAIUpstreamHTTPError(
 			if s.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, upstreamModel) {
 				return s.newOpenAIAccountFailoverError(account, resp.StatusCode, resp.Header, respBody, upstreamMsg, true, false)
 			}
+			if !IsResponseCommitted(c) && (c == nil || !c.Writer.Written()) {
+				appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+					ProxyID:            opsUpstreamProxyID(account),
+					ProxyName:          opsUpstreamProxyName(account),
+					Platform:           account.Platform,
+					AccountID:          account.ID,
+					AccountName:        account.Name,
+					UpstreamStatusCode: resp.StatusCode,
+					UpstreamRequestID:  resp.Header.Get("x-request-id"),
+					Kind:               "failover",
+					Message:            upstreamMsg,
+				})
+				return &UpstreamFailoverError{
+					StatusCode:             http.StatusForbidden,
+					ResponseBody:           respBody,
+					ResponseHeaders:        resp.Header.Clone(),
+					Reason:                 CommandCodePlanRestrictedReason,
+					RequestScopedTransient: true,
+					Scope:                  GatewayFailureScopeRequest,
+					ClientStatusCode:       http.StatusForbidden,
+					ClientMessage:          firstNonEmpty(upstreamMsg, "Model unavailable on the selected plan"),
+				}
+			}
 			return nil
 		}
 		if isCommandCodeTransientUpstreamError(resp.StatusCode, respBody) {
@@ -316,7 +339,11 @@ func (s *OpenAIGatewayService) sendCCUpstreamRequest(
 	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 	if err != nil {
 		reported := s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false)
-		if errors.Is(err, ErrAccountModelUnsupported) {
+		if errors.Is(err, ErrAccountModelUnsupported) ||
+			errors.Is(err, ErrModelPricingUnavailable) ||
+			errors.Is(err, ErrAPIKeyBudgetExceeded) ||
+			errors.Is(err, ErrAPIKeyBudgetInsufficientBalance) ||
+			errors.Is(err, ErrAPIKeyBudgetUnavailable) {
 			return nil, reported
 		}
 		if owned, _ := ctx.Value(boundedStreamContextKey{}).(bool); owned {
@@ -343,10 +370,17 @@ type ccStreamScanState struct {
 	// Usage 为 include_usage chunk 中最近一次出现的用量（上游可能重复发送，
 	// 总是保留最新值）；终态事件中的用量由调用方在 finalize 阶段自行覆盖。
 	Usage OpenAIUsage
+	// Observation records which token counters were explicitly reported by the
+	// upstream stream so settlement review distinguishes observed zeros from
+	// missing counters.
+	Observation *TokenUsageObservation
 	// FirstTokenMs 为首个实际输出 chunk（排除 usage-only chunk）的到达时延。
 	FirstTokenMs *int
 	// SawDone 表示上游发出了 [DONE] 哨兵。
 	SawDone bool
+	// FailoverErr carries a pre-output provider rejection (e.g. WorkBuddy
+	// first-frame quota error) when the caller has not emitted any client bytes.
+	FailoverErr *UpstreamFailoverError
 	// Err 为 scanner 读错误（客户端 context 取消不属于此类，会原样带出）。
 	// 非 nil 时调用方必须跳过 finalize 并返回 usage-incomplete 错误，避免
 	// 把上游截断伪装成正常收尾。
@@ -366,7 +400,9 @@ func (s *OpenAIGatewayService) scanCCStream(
 	startTime time.Time,
 	emit func(*apicompat.ChatCompletionsChunk),
 ) ccStreamScanState {
-	var st ccStreamScanState
+	observation := &TokenUsageObservation{}
+	st := ccStreamScanState{Observation: observation}
+	hunyuanTotal := false
 
 	maxSize, idle := defaultMaxLineSize, 300*time.Second
 	if s.cfg != nil {
@@ -379,6 +415,7 @@ func (s *OpenAIGatewayService) scanCCStream(
 	}
 	scanner := newUpstreamFrameReader(resp.Body, maxSize, c.Request.Context(), idle)
 	defer scanner.Close()
+	sawUpstreamFrame := false
 	for scanner.Scan() {
 		payload := strings.TrimSpace(scanner.frame.Data)
 		if payload == "[DONE]" {
@@ -388,31 +425,41 @@ func (s *OpenAIGatewayService) scanCCStream(
 		// 观察上游 CC chunk 回显的 model / service_tier（计费以回显为准）。
 		// CC chunk 无 type 字段，按 untyped payload 观察（上游约束：只有终止
 		// 事件与无类型 body 报告实际处理档位）。
+		raw := []byte(payload)
 		if observer := upstreamResponseModelObserverFromContext(c); observer != nil {
-			observer.ObserveOpenAI([]byte(payload), "")
+			observer.ObserveOpenAI(raw, "")
 		}
 
 		if u := extractCCStreamUsage(payload); u != nil {
-			if mistralChatUsageKnown([]byte(payload)) {
+			if mistralChatUsageKnown(raw) {
 				st.Usage = *u
 				st.UsageKnown = true
+				observation.InputTokensKnown = true
+				observation.OutputTokensKnown = true
 			} else if !st.UsageKnown {
 				// Preserve observed counters for review. Separate partial chunks
 				// do not establish a complete, billable usage report.
-				raw := []byte(payload)
 				if _, ok := openRouterCounter(raw, "usage.prompt_tokens"); ok {
 					st.Usage.InputTokens = u.InputTokens
+					observation.InputTokensKnown = true
 				}
 				if _, ok := openRouterCounter(raw, "usage.completion_tokens"); ok {
 					st.Usage.OutputTokens = u.OutputTokens
+					observation.OutputTokensKnown = true
 				}
 				u.InputTokens, u.OutputTokens = 0, 0
 				mergeOpenAIUsageNonZero(&st.Usage, *u)
 			}
+			if account.Platform == PlatformHunyuan && gjson.Get(payload, "usage.total_tokens").Exists() {
+				_, hunyuanTotal = openRouterCounter(raw, "usage.total_tokens")
+			}
 		}
 
 		if account.Platform == PlatformWorkBuddy && (gjson.Get(payload, "error").Exists() || gjson.Get(payload, "code").Int() != 0) {
-			_ = s.workBuddyFailover(c.Request.Context(), account, resp, []byte(payload))
+			wbFailover := s.workBuddyFailover(c.Request.Context(), account, resp, raw)
+			if !sawUpstreamFrame && !observation.InputTokensKnown && !observation.OutputTokensKnown {
+				st.FailoverErr = wbFailover
+			}
 			st.Err = fmt.Errorf("WorkBuddy stream failed")
 			break
 		}
@@ -420,15 +467,16 @@ func (s *OpenAIGatewayService) scanCCStream(
 			st.Err = fmt.Errorf("%s stream failed", account.Platform)
 			break
 		}
-		if err := captureOpenRouterGoogleDetails(c, []byte(payload), true); err != nil {
+		if err := captureOpenRouterGoogleDetails(c, raw, true); err != nil {
 			st.Err = err
 			break
 		}
 		var chunk apicompat.ChatCompletionsChunk
-		if err := json.Unmarshal([]byte(payload), &chunk); err != nil || !gjson.Parse(payload).IsObject() || gjson.Get(payload, "error").Exists() || (!gjson.Get(payload, "choices").IsArray() && !gjson.Get(payload, "usage").IsObject()) {
+		if err := json.Unmarshal(raw, &chunk); err != nil || !gjson.Parse(payload).IsObject() || gjson.Get(payload, "error").Exists() || (!gjson.Get(payload, "choices").IsArray() && !gjson.Get(payload, "usage").IsObject()) {
 			st.Err = fmt.Errorf("invalid upstream Chat Completions event")
 			break
 		}
+		sawUpstreamFrame = true
 		if st.FirstTokenMs == nil && !isOpenAIChatUsageOnlyStreamChunk(payload) && chatChunkStartsResponsesOutput(&chunk) {
 			scanner.Semantic()
 			ms := int(time.Since(startTime).Milliseconds())
@@ -446,6 +494,8 @@ func (s *OpenAIGatewayService) scanCCStream(
 		}
 		st.Err = err
 	}
+	usageKnown := st.UsageKnown && (account.Platform != PlatformHunyuan || hunyuanTotal)
+	st.UsageKnown = usageKnown
 	if st.Err == nil {
 		switch {
 		case !st.SawDone:
@@ -453,6 +503,9 @@ func (s *OpenAIGatewayService) scanCCStream(
 		case !st.UsageKnown:
 			st.Err = errors.New("upstream chat usage is unknown")
 		}
+	}
+	if st.Err != nil && !errors.Is(st.Err, context.Canceled) && c.Request.Context().Err() == nil && st.FailoverErr == nil {
+		recordOpenAIRawStreamTruncation(c, account, requestID, st.Err, "http_error")
 	}
 	return st
 }
@@ -474,8 +527,21 @@ func (s *OpenAIGatewayService) readCCUpstreamJSONResponse(
 	}
 
 	if (account.Platform == PlatformMistral || account.Platform == PlatformOpenRouter || (account.Platform == PlatformWorkBuddy || account.Platform == PlatformKilo)) && !mistralChatUsageKnown(respBody) {
+		setOpsUpstreamError(c, resp.StatusCode, "Upstream chat usage is unknown", "")
+		MarkResponseCommitted(c)
 		writeError(c, http.StatusBadGateway, "upstream_error", "Upstream chat usage is unknown")
 		return nil, OpenAIUsage{}, fmt.Errorf("upstream chat usage is unknown")
+	}
+	var hunyuanUsage *OpenAIUsage
+	if account.Platform == PlatformHunyuan {
+		reported, usageErr := parseHunyuanChatUsage(respBody)
+		if usageErr != nil || reported == nil {
+			setOpsUpstreamError(c, resp.StatusCode, "Upstream usage is unknown", "")
+			MarkResponseCommitted(c)
+			writeError(c, http.StatusBadGateway, "upstream_error", "Upstream usage is unknown")
+			return nil, OpenAIUsage{}, fmt.Errorf("hunyuan usage unknown or invalid: %v", usageErr)
+		}
+		hunyuanUsage = reported
 	}
 	if err := captureOpenRouterGoogleDetails(c, respBody, false); err != nil {
 		return nil, OpenAIUsage{}, err
@@ -492,7 +558,9 @@ func (s *OpenAIGatewayService) readCCUpstreamJSONResponse(
 	}
 
 	usage := OpenAIUsage{}
-	if parsed, ok := extractOpenAIUsageFromJSONBytes(respBody); ok {
+	if hunyuanUsage != nil {
+		usage = *hunyuanUsage
+	} else if parsed, ok := extractOpenAIUsageFromJSONBytes(respBody); ok {
 		usage = parsed
 	}
 	return &ccResp, usage, nil

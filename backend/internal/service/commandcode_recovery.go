@@ -35,7 +35,7 @@ func isCommandCodeInvalidCredential(status int, body []byte) bool {
 }
 
 // This runs after pool/custom-code gates and explicit temporary rules.
-func (s *RateLimitService) handleCommandCodeError(ctx context.Context, account *Account, status int, body []byte) (handled, disable bool) {
+func (s *RateLimitService) handleCommandCodeError(ctx context.Context, account *Account, status int, body []byte, requestedModel ...string) (handled, disable bool) {
 	if isCommandCodeInvalidCredential(status, body) {
 		message := "Command Code authentication failed"
 		if !ctxkey.PrivateGatewayContent(ctx) {
@@ -54,10 +54,17 @@ func (s *RateLimitService) handleCommandCodeError(ctx context.Context, account *
 		s.notifyAccountSchedulingBlocked(account, until, "commandcode_payment_required")
 		return true, true
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusBadRequest:
-		// Plan/model restrictions, edge failures and unknown denials do not
-		// establish account-wide credential failure. The documented 422
-		// cmd_zdr_no_providers stays with the default flow so an operator's
-		// explicit custom error-code policy keeps its meaning.
+		// Plan/model restrictions do not disable the account globally, but
+		// recording a model-scoped cooldown prevents immediately re-selecting
+		// the same lower-plan account for that model.
+		if status == http.StatusForbidden && commandCodePlanError(status, body) != "" {
+			if model := tempUnschedulableModel(ctx, requestedModel); model != "" && s.accountRepo != nil {
+				until := time.Now().Add(30 * time.Minute)
+				if err := s.accountRepo.SetModelRateLimit(ctx, account.ID, model, until, "commandcode_model_not_in_plan"); err != nil {
+					slog.Warn("commandcode_plan_model_cooldown_failed", "account_id", account.ID, "model", model, "error", err)
+				}
+			}
+		}
 		return true, false
 	case http.StatusTooManyRequests:
 		winner := pickLatestResetSchedulingCandidate(commandCodeUsageWindows(account, time.Now()), 100, time.Now())
