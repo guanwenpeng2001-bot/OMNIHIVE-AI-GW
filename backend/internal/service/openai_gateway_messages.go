@@ -137,6 +137,23 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 			compatPromptCacheInjected = true
 		}
 	}
+	if supportsCompatibleResponsesPromptCacheKey(account) {
+		explicitSeed := strings.TrimSpace(promptCacheKey)
+		if explicitSeed == "" {
+			explicitSeed = extractClaudeCodeSessionID(c, body)
+		}
+		if explicitSeed == "" {
+			explicitSeed = promptCacheKeyFromAnthropicMetadataSession(&anthropicReq)
+		}
+		if resolved := resolveCompatibleResponsesPromptCacheKey(c, body, explicitSeed, func() string {
+			return deriveAnthropicCompatPromptCacheKey(&anthropicReq, upstreamModel)
+		}); resolved != "" {
+			if promptCacheKey == "" {
+				compatPromptCacheInjected = true
+			}
+			promptCacheKey = resolved
+		}
+	}
 	if promptCacheKey == "" && shouldAutoInjectPromptCacheKeyForCompat(upstreamModel) {
 		promptCacheKey = promptCacheKeyFromAnthropicMetadataSession(&anthropicReq)
 		if promptCacheKey == "" {

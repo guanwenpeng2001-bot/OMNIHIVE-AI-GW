@@ -80,6 +80,7 @@ func (s *GatewayService) ForwardAsResponses(
 		writeResponsesError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, fmt.Errorf("convert responses to anthropic: %w", err)
 	}
+	applyChatCompletionsAnthropicAutoCacheWithPricing(ctx, s.billingService, s.channelService, account, mappedModel, body, anthropicReq)
 
 	// 3. Force upstream streaming (Anthropic works best with streaming)
 	anthropicReq.Stream = true

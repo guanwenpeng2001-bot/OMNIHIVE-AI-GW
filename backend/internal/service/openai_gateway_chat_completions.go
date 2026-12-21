@@ -232,6 +232,17 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 			promptCacheKey = isolateOpenAISessionID(getAPIKeyIDFromContext(c), promptCacheKey)
 			compatPromptCacheTenantIsolated = true
 		}
+	} else if !isResponsesShape && supportsCompatibleResponsesPromptCacheKey(account) {
+		if promptCacheKey == "" {
+			promptCacheKey = resolveCompatibleResponsesPromptCacheKey(c, body, "", func() string {
+				return deriveCompatPromptCacheKey(&chatReq, upstreamModel)
+			})
+			compatPromptCacheInjected = promptCacheKey != ""
+			compatPromptCacheTenantIsolated = compatPromptCacheInjected
+		} else if !compatPromptCacheTenantIsolated {
+			promptCacheKey = isolateOpenAISessionID(getAPIKeyIDFromContext(c), promptCacheKey)
+			compatPromptCacheTenantIsolated = true
+		}
 	}
 
 	// 3. Build the upstream (Responses API) body.

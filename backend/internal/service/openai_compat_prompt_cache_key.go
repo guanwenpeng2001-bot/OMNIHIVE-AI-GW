@@ -6,10 +6,45 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/gin-gonic/gin"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/apicompat"
 )
 
 const compatPromptCacheKeyPrefix = "compat_cc_"
+
+// supportsCompatibleResponsesPromptCacheKey reports whether a non-OpenAI
+// /v1/responses upstream accepts prompt_cache_key for server-side KV-cache
+// routing across all catalog models (not just gpt-5/codex). Native CN
+// /v1/responses endpoints are intentionally excluded so strict schemas are not
+// sent unknown fields.
+func supportsCompatibleResponsesPromptCacheKey(account *Account) bool {
+	if account == nil || account.Type != AccountTypeAPIKey {
+		return false
+	}
+	return account.IsCommandCode() || account.IsOpenCodeGo()
+}
+
+// resolveCompatibleResponsesPromptCacheKey derives a tenant-isolated,
+// turn-stable prompt_cache_key for compatible /v1/responses upstreams.
+// Precedence: explicit caller seed -> explicit request session header/body ->
+// anchored content seed (model + tools + system + first user message) ->
+// optional protocol-specific fallback.
+func resolveCompatibleResponsesPromptCacheKey(c *gin.Context, body []byte, explicitSeed string, fallbackSeed func() string) string {
+	raw := strings.TrimSpace(explicitSeed)
+	if raw == "" {
+		raw = ExplicitRequestSessionID(c, body)
+	}
+	if raw == "" {
+		raw = deriveOpenAIAnchoredContentSessionSeed(body)
+	}
+	if raw == "" && fallbackSeed != nil {
+		raw = strings.TrimSpace(fallbackSeed())
+	}
+	if raw == "" {
+		return ""
+	}
+	return isolateOpenAISessionID(getAPIKeyIDFromContext(c), raw)
+}
 
 func shouldAutoInjectPromptCacheKeyForCompat(model string) bool {
 	trimmed := strings.TrimSpace(strings.ToLower(model))
