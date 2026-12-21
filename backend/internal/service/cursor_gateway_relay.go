@@ -173,6 +173,9 @@ func (gateway *CursorGatewayService) forwardRelay(ctx context.Context, requestCo
 			return nil, err
 		}
 	}
+	if inbound == APIProtocolAnthropic && upstream != APIProtocolAnthropic {
+		request = request.WithContext(context.WithValue(request.Context(), translatedChatKey{}, account.ID))
+	}
 	response, err := generationHTTP(request, account.ID, func(request *http.Request) (*http.Response, error) {
 		return cursor.Do(gateway.relayClient, request, false)
 	})

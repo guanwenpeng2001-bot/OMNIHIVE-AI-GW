@@ -330,6 +330,17 @@ func mergeAnthropicUsage(dst *ClaudeUsage, src apicompat.AnthropicUsage) {
 	if src.OutputTokens > 0 {
 		dst.OutputTokens = src.OutputTokens
 	}
+	if src.CacheCreation != nil {
+		if src.CacheCreation.Ephemeral5mInputTokens > 0 {
+			dst.CacheCreation5mTokens = src.CacheCreation.Ephemeral5mInputTokens
+		}
+		if src.CacheCreation.Ephemeral1hInputTokens > 0 {
+			dst.CacheCreation1hTokens = src.CacheCreation.Ephemeral1hInputTokens
+		}
+		if dst.CacheCreationInputTokens == 0 && (dst.CacheCreation5mTokens > 0 || dst.CacheCreation1hTokens > 0) {
+			dst.CacheCreationInputTokens = dst.CacheCreation5mTokens + dst.CacheCreation1hTokens
+		}
+	}
 }
 
 // handleResponsesBufferedStreamingResponse reads all Anthropic SSE events from

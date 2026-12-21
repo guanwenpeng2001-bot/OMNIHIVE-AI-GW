@@ -91,6 +91,10 @@ func (gateway *OpenAIGatewayService) forwardOpenRouterNative(ctx context.Context
 	original := strings.TrimSpace(modelField.String())
 	mapped := resolveOpenAIForwardModel(account, original, defaultMappedModel)
 	outbound := ReplaceModelInBody(body, mapped)
+	strippedCacheControl := false
+	if protocol == APIProtocolAnthropic && wireBodyHasCacheControl(outbound) && shouldStripUnpricedCacheControl(ctx, gateway.billingService, gateway.channelService, account.Platform, mapped, nil) {
+		outbound, strippedCacheControl = stripAnthropicCacheControl(outbound)
+	}
 	base, err := gateway.validateUpstreamBaseURL(openRouterProtocolBase(account, protocol))
 	if err != nil {
 		return nil, err
@@ -104,6 +108,9 @@ func (gateway *OpenAIGatewayService) forwardOpenRouterNative(ctx context.Context
 	}
 	network, headersReceived, closeNetwork := boundedStreamContext(WithHTTPUpstreamRedirectsDisabled(ctx), streamHeaderTimeout(gateway.cfg, true))
 	defer closeNetwork()
+	if strippedCacheControl {
+		network = context.WithValue(network, strippedCacheControlKey{}, account.ID)
+	}
 	upstream, err := http.NewRequestWithContext(network, http.MethodPost, account.buildOpenAIEndpointURL(base, endpoint), bytes.NewReader(outbound))
 	if err != nil {
 		return nil, err

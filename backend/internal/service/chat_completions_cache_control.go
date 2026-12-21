@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 
@@ -14,17 +15,22 @@ func isClaudeAnthropicModel(model string) bool {
 	return strings.Contains(strings.ToLower(strings.TrimSpace(model)), "claude")
 }
 
-// applyChatCompletionsAnthropicAutoCache configures top-level automatic prompt
-// caching on an Anthropic Messages request converted from OpenAI Chat
-// Completions for Anthropic API-key upstreams serving Claude models.
+// applyChatCompletionsAnthropicAutoCacheWithPricing configures top-level
+// automatic prompt caching on an Anthropic Messages request converted from
+// OpenAI Chat Completions for Anthropic API-key upstreams serving Claude models,
+// gated on resolved cache-write pricing for the selected platform and model.
 //
 // OAuth/SetupToken accounts follow the Claude Code mimicry breakpoint pipeline,
 // and non-API-key upstreams (such as Vertex or Bedrock) or non-Claude models
 // are left untouched. If the incoming Chat Completions payload explicitly sets
 // top-level cache_control to null or false, automatic injection is skipped; if
 // it supplies an ephemeral cache_control object, that object (including its
-// trimmed ttl) is preserved.
-func applyChatCompletionsAnthropicAutoCache(
+// trimmed ttl) is preserved only when an explicit 1h cache-write tariff is
+// configured (otherwise 1h falls back to standard 5m ephemeral caching).
+func applyChatCompletionsAnthropicAutoCacheWithPricing(
+	ctx context.Context,
+	billing *BillingService,
+	channels *ChannelService,
 	account *Account,
 	mappedModel string,
 	chatBody []byte,
@@ -47,6 +53,13 @@ func applyChatCompletionsAnthropicAutoCache(
 				cc.Type = strings.TrimSpace(cc.Type)
 				cc.TTL = strings.TrimSpace(cc.TTL)
 				if cc.Type == "ephemeral" {
+					has5m, hasExplicit1h := resolveAutoCacheWritePricing(ctx, billing, channels, account.Platform, mappedModel, nil)
+					if !has5m {
+						return
+					}
+					if strings.EqualFold(cc.TTL, "1h") && !hasExplicit1h {
+						cc.TTL = ""
+					}
 					anthropicReq.CacheControl = &cc
 					return
 				}
@@ -54,6 +67,10 @@ func applyChatCompletionsAnthropicAutoCache(
 		}
 	}
 
+	has5m, _ := resolveAutoCacheWritePricing(ctx, billing, channels, account.Platform, mappedModel, nil)
+	if !has5m {
+		return
+	}
 	anthropicReq.CacheControl = &apicompat.AnthropicCacheControl{
 		Type: "ephemeral",
 	}

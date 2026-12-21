@@ -110,6 +110,7 @@ func TestTranslatedChatCacheHintOnlyAppliesToActualWire(t *testing.T) {
 		want       int
 	}{
 		{7, "/v1/chat/completions", `{"model":"m","messages":[]}`, 0},
+		{7, "/v1/chat/completions", `{"model":"m","messages":[{"role":"user","content":"explain cache_control in Anthropic"}]}`, 0},
 		{7, "/v1/responses", `{"model":"m","input":[]}`, 0},
 		{7, "/v1/responses", `{"model":"m","input":[{"cache_control":{"type":"ephemeral"}}]}`, 32000},
 		{7, "/v1/messages", `{"model":"m"}`, 32000},
@@ -122,6 +123,10 @@ func TestTranslatedChatCacheHintOnlyAppliesToActualWire(t *testing.T) {
 		require.Equal(t, original.InputTokens, got.InputTokens)
 		require.Equal(t, original.OutputTokens, got.OutputTokens)
 	}
+	strippedCtx := context.WithValue(t.Context(), strippedCacheControlKey{}, int64(7))
+	require.Equal(t, 0, translatedChatEstimate(withTPMWire(strippedCtx, []byte(`{"model":"m","messages":[{"role":"user","content":"cache_control text"}]}`), "/v1/messages"), 7, original).CacheCreationTokens)
+	require.Equal(t, 32000, translatedChatEstimate(withTPMWire(strippedCtx, []byte(`{"model":"m","cache_control":{"type":"ephemeral"}}`), "/v1/messages"), 7, original).CacheCreationTokens)
+	require.Equal(t, 32000, translatedChatEstimate(withTPMWire(strippedCtx, []byte(`{"model":"m"}`), "/v1/messages"), 8, original).CacheCreationTokens)
 	for _, platform := range []string{PlatformCursor, PlatformGemini, PlatformAntigravity} {
 		nativeCtx := withNativeLaneModel(t.Context(), &Account{ID: 7, Platform: platform}, "m")
 		require.Equal(t, 0, translatedChatEstimate(nativeCtx, 7, original).CacheCreationTokens)
@@ -182,4 +187,55 @@ func TestCompositePaidCeilingFallsBackToLaneQuoteWhenBalanceLimited(t *testing.T
 	require.Equal(t, relay.Platform, plan.selectedPrice.Load().provider)
 	// Failover to the unaffordable official fallback must still be rejected without bypassing budget.
 	require.ErrorIs(t, plan.admitPublicModelLane(WithResolvedTargetPlatform(ctx, official.Platform), 43), ErrAPIKeyBudgetUnavailable)
+}
+
+func TestCompositePaidCeilingHandlesTranslatedNullCacheWriteFallback(t *testing.T) {
+	const model = "deepseek-flash"
+	relay := &Account{ID: 42, Platform: PlatformWorkBuddy, Type: AccountTypeOAuth}
+	official := &Account{ID: 43, Platform: PlatformDeepseek, Type: AccountTypeAPIKey}
+	// Both platforms lack cache_write_price, while inbound /v1/messages carried cache_control.
+	group := &Group{ID: 7, Platform: PlatformComposite, RateMultiplier: 1, ModelPricing: []ChannelModelPricing{
+		{Platform: relay.Platform, Models: []string{model}, BillingMode: BillingModeToken, InputPrice: priceFactNumber(1e-6), OutputPrice: priceFactNumber(1e-6)},
+		{Platform: official.Platform, Models: []string{model}, BillingMode: BillingModeToken, InputPrice: priceFactNumber(3e-6), OutputPrice: priceFactNumber(3e-6)},
+	}}
+	plan := NewGatewayRequestPlan(GatewayRequestSpec{Model: model, Protocol: "anthropic", UserID: 1, APIKeyID: 2, ExecutionID: "fallback-null-cw"})
+	plan.billing = NewBillingService(&config.Config{}, nil)
+	plan.catalogRepo = &mockAccountRepoForPlatform{accountsByID: map[int64]*Account{42: relay, 43: official}}
+	plan.budgetPlatform = PlatformComposite
+	plan.budgetEstimate = &RequestBudgetEstimate{Group: group, InputTokens: 1000, OutputTokens: 1000, CacheCreationTokens: 1000, SkipKeyBudget: true}
+
+	baseCtx := WithGatewayRequestPlan(t.Context(), plan)
+	baseCtx = WithCompositeRouteTargets(baseCtx, []CompositeRouteTarget{
+		{TargetPlatform: relay.Platform, UpstreamModel: model, Enabled: true},
+		{TargetPlatform: official.Platform, UpstreamModel: model, Enabled: true},
+	})
+	// Primary translated attempt (relay) reserves ceiling covering the costlier official fallback.
+	relayCtx := context.WithValue(withTPMWire(WithResolvedTargetPlatform(baseCtx, relay.Platform), []byte(`{"model":"deepseek-flash","messages":[]}`), "/v1/chat/completions"), translatedChatKey{}, relay.ID)
+	require.NoError(t, plan.admitPublicModelLane(relayCtx, relay.ID))
+	require.Equal(t, "0.00600000", plan.selectedPrice.Load().amount.String())
+
+	// Failover to official translated attempt succeeds within the reserved ceiling.
+	officialCtx := context.WithValue(withTPMWire(WithResolvedTargetPlatform(baseCtx, official.Platform), []byte(`{"model":"deepseek-flash","messages":[]}`), "/v1/chat/completions"), translatedChatKey{}, official.ID)
+	require.NoError(t, plan.admitPublicModelLane(officialCtx, official.ID))
+	require.Equal(t, official.Platform, plan.selectedPrice.Load().provider)
+}
+
+func TestDirectGroupDeferredCacheAdmissionClearsTranslatedWire(t *testing.T) {
+	const model = "minimax-m4"
+	account := &Account{ID: 55, Platform: PlatformWorkBuddy, Type: AccountTypeOAuth}
+	group := &Group{ID: 12, Platform: PlatformWorkBuddy, RateMultiplier: 1, ModelPricing: []ChannelModelPricing{
+		{Platform: PlatformWorkBuddy, Models: []string{model}, BillingMode: BillingModeToken, InputPrice: priceFactNumber(1e-6), OutputPrice: priceFactNumber(2e-6)},
+	}}
+	plan := NewGatewayRequestPlan(GatewayRequestSpec{Model: model, Protocol: "anthropic", UserID: 1, APIKeyID: 2, ExecutionID: "direct-wb"})
+	plan.billing = NewBillingService(&config.Config{}, nil)
+	plan.catalogRepo = &mockAccountRepoForPlatform{accountsByID: map[int64]*Account{55: account}}
+	plan.budgetPlatform = PlatformWorkBuddy
+	plan.deferredLaneAdmission = true
+	plan.budgetEstimate = &RequestBudgetEstimate{Group: group, InputTokens: 1000, OutputTokens: 1000, CacheCreationTokens: 1000, SkipKeyBudget: true}
+
+	ctx := withTPMWire(WithGatewayRequestPlan(t.Context(), plan), []byte(`{"model":"minimax-m4","messages":[]}`), "/v1/chat/completions")
+	ctx = context.WithValue(ctx, translatedChatKey{}, account.ID)
+	require.NoError(t, plan.admitPublicModelLane(ctx, account.ID))
+	require.True(t, plan.BudgetAdmitted())
+	require.Equal(t, "0.00300000", plan.selectedPrice.Load().amount.String())
 }

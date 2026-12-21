@@ -89,32 +89,33 @@ type GatewayRequestPlan struct {
 	// rateLimitCounted 是本逻辑请求的用户级 RPM 计数名额；rateLimitScopes 是已经
 	// 计过数的分组维度。重试/账号切换/同组兜底复用同一个请求计划，因此不会把
 	// 同一个逻辑请求重复计成多次（T3-2.13）。
-	rateLimitCounted   atomic.Bool
-	rateLimitScopes    map[int64]struct{}
-	projectBudget      ProjectBudgetCoordinator
-	budgetScope        scope.Authorized
-	projectRef         string
-	projectHold        *money.Money
-	projectReleased    bool
-	balanceBudgetCheck func(context.Context, *money.Money) error
-	selectedPrice      atomic.Pointer[requestLanePricing]
-	embeddingsPrice    atomic.Pointer[embeddingsPricing]
-	embeddingsBudget   *money.Money
-	budgetEstimate     *RequestBudgetEstimate
-	budgetPlatform     string
-	budgetRate         func(context.Context, int64, int64, float64) float64
-	frozenRate         atomic.Pointer[requestGroupRate]
-	keyBudgetAmount    *money.Money
-	budgetHold         *KeyBudgetReservation
-	budgetAdmitted     bool
-	tpmAttempts        map[int]*tpmPlanAttempt
-	tpmSequence        int
-	tpmRejection       error
-	catalogRepo        AccountRepository
-	affinityState      *AffinityBindingState
-	bindingAccountID   int64
-	binding            func(context.Context) error
-	bindingClear       func(context.Context) error
+	rateLimitCounted      atomic.Bool
+	rateLimitScopes       map[int64]struct{}
+	projectBudget         ProjectBudgetCoordinator
+	budgetScope           scope.Authorized
+	projectRef            string
+	projectHold           *money.Money
+	projectReleased       bool
+	balanceBudgetCheck    func(context.Context, *money.Money) error
+	selectedPrice         atomic.Pointer[requestLanePricing]
+	embeddingsPrice       atomic.Pointer[embeddingsPricing]
+	embeddingsBudget      *money.Money
+	budgetEstimate        *RequestBudgetEstimate
+	budgetPlatform        string
+	budgetRate            func(context.Context, int64, int64, float64) float64
+	frozenRate            atomic.Pointer[requestGroupRate]
+	keyBudgetAmount       *money.Money
+	budgetHold            *KeyBudgetReservation
+	budgetAdmitted        bool
+	deferredLaneAdmission bool
+	tpmAttempts           map[int]*tpmPlanAttempt
+	tpmSequence           int
+	tpmRejection          error
+	catalogRepo           AccountRepository
+	affinityState         *AffinityBindingState
+	bindingAccountID      int64
+	binding               func(context.Context) error
+	bindingClear          func(context.Context) error
 }
 
 type gatewayPlanLease struct {
@@ -427,12 +428,14 @@ func (p *GatewayRequestPlan) ReserveBudget(ctx context.Context, estimate Request
 		platform = channelLookupPlatform(ctx, estimate.Group.Platform)
 	}
 	composite := estimate.Group != nil && estimate.Group.Platform == PlatformComposite
-	if p.store != nil && (publicModelPricingPlatform(platform) || composite) && estimate.Meter == nil && !estimate.frozenJob && !estimate.InputOnly && playgroundPriceFromContext(ctx) == nil {
+	deferredDirect := estimate.CacheCreationTokens > 0 && p.spec.Protocol == "anthropic" && estimate.Group != nil && platform != "" && platform != PlatformAnthropic
+	if p.store != nil && (publicModelPricingPlatform(platform) || composite || deferredDirect) && estimate.Meter == nil && !estimate.frozenJob && !estimate.InputOnly && playgroundPriceFromContext(ctx) == nil {
 		if estimate.InvalidBounds {
 			return ErrAPIKeyBudgetUnavailable
 		}
 		p.budgetPlatform = platform
 		p.budgetEstimate = &estimate
+		p.deferredLaneAdmission = deferredDirect
 		return nil
 	}
 	return p.reserveBudgetLocked(ctx, estimate)

@@ -222,9 +222,23 @@ func TestBudgetUpperBoundIncludesCandidatesAndHighestCacheWriteRate(t *testing.T
 	group := &Group{ID: 1, ModelPricing: []ChannelModelPricing{{Models: []string{"bound-model"}, InputPrice: &input, OutputPrice: &output, CacheWritePrice: &write, CacheWrite1hPrice: &write1h}}}
 	plan := NewGatewayRequestPlan(GatewayRequestSpec{})
 	plan.billing = NewBillingService(nil, nil)
+	// All 100 input tokens are cached: 0*input + 100*max(input, write1h) + 300*output = 0.0016.
 	amount := plan.estimateBudgetHold(t.Context(), RequestBudgetEstimate{Model: "bound-model", Group: group, InputTokens: 100, OutputTokens: 300, CacheCreationTokens: 100})
 	require.NotNil(t, amount)
-	require.Equal(t, "0.00170000", amount.String())
+	require.Equal(t, "0.00160000", amount.String())
+
+	// Partial cache split: 100 non-cached * 1e-6 + 100 cached * 10e-6 + 300 * 2e-6 = 0.0017.
+	partial := plan.estimateBudgetHold(t.Context(), RequestBudgetEstimate{Model: "bound-model", Group: group, InputTokens: 200, OutputTokens: 300, CacheCreationTokens: 100})
+	require.NotNil(t, partial)
+	require.Equal(t, "0.00170000", partial.String())
+
+	// When cache_write_price < input_price (e.g. explicitly free cache write), the
+	// hold still reserves at least 1.0x input_price on the cached slice.
+	freeWrite := 0.0
+	groupFreeWrite := &Group{ID: 2, ModelPricing: []ChannelModelPricing{{Models: []string{"bound-model"}, InputPrice: &input, OutputPrice: &output, CacheWritePrice: &freeWrite}}}
+	floorHold := plan.estimateBudgetHold(t.Context(), RequestBudgetEstimate{Model: "bound-model", Group: groupFreeWrite, InputTokens: 100, OutputTokens: 300, CacheCreationTokens: 100})
+	require.NotNil(t, floorHold)
+	require.Equal(t, "0.00070000", floorHold.String())
 }
 
 func TestGatewayBudgetModelUnknownRequiresBillingAndRegistryEvidence(t *testing.T) {
