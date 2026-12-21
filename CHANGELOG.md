@@ -6,10 +6,19 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## 0.3.23 - 2026-12-21
 
+### Added
+
+- Sync concrete channel-platform groups alongside composite routing groups so API keys can bind directly to individual providers (such as Command Code, Anthropic Direct, OpenAI Direct, and DeepSeek Direct). Load all paginated key groups and classify domestic and relay providers in the key creation dialog.
+- Add server-side WorkBuddy daily auto check-in and manual check-in API/UI support.
+- Enable automatic Anthropic prompt caching for Chat Completions requests targeting Claude models.
+
 ### Fixed
 
-- Preserve the original request budget while evaluating translated Chat attempts without cache directives that did not reach the upstream. Keep the actual usage and settlement price checks unchanged.
-- Preserve assistant history when translating WorkBuddy reasoning fields. Classify provider rejection envelopes without exposing request or response payloads.
+- Persist V2 sticky session affinity on normal account selection, keep warm composite channels preferred across turns, clear failed attempt bindings on failover, and recognize session headers across mainstream agent harnesses.
+- Enable cross-platform 400 compatibility failover, normalize WorkBuddy reasoning and tool schemas, guard nil gin contexts in response commit checks, and clear dropped cache-creation hints across translated transports.
+- Preserve the original request budget while evaluating translated Chat attempts without cache directives that did not reach the upstream, and fall back to the lane quote when a composite ceiling reservation exceeds available balance.
+- Classify WorkBuddy refresh revocation (code 12153) as non-retryable, escalate repeated OAuth 401 failures to re-authentication required, and cool down restricted accounts (403 code 11140) without tripping the generic 403 counter.
+- Map client-canceled `/v1/usage` and API key authentication cancellations to HTTP 499 instead of 503.
 
 ## 0.3.22 - 2026-12-21
 
