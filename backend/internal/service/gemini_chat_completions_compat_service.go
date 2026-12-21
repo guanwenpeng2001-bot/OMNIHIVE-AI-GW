@@ -27,6 +27,7 @@ func (s *GeminiMessagesCompatService) ForwardAsChatCompletions(
 	account *Account,
 	body []byte,
 ) (*ForwardResult, error) {
+	body, _ = SanitizeCorruptBase64Images(body)
 	startTime := time.Now()
 
 	var ccReq apicompat.ChatCompletionsRequest

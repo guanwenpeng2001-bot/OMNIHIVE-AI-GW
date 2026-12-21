@@ -20,6 +20,7 @@ import (
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/antigravity"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/ctxkey"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/logger"
+	"github.com/tidwall/gjson"
 )
 
 // antigravityRetryLoopParams 重试循环的参数
@@ -1122,6 +1123,7 @@ type handleModelRateLimitParams struct {
 	prefix          string
 	account         *Account
 	statusCode      int
+	headers         http.Header
 	body            []byte
 	cache           GatewayCache
 	groupID         int64
@@ -1189,8 +1191,16 @@ func (s *AntigravityGatewayService) handleModelRateLimit(p *handleModelRateLimit
 // setModelRateLimitAndClearSession 设置模型限流并清除粘性会话
 func (s *AntigravityGatewayService) setModelRateLimitAndClearSession(p *handleModelRateLimitParams, info *antigravitySmartRetryInfo) {
 	resetAt := time.Now().Add(info.RetryDelay)
+	// A longer upstream Retry-After header wins over the body retry delay.
+	if p.statusCode == http.StatusTooManyRequests {
+		if headerReset := ParseHTTPHeaderRetryAfterResetAt(p.headers); headerReset != nil {
+			if headerAt := time.Unix(*headerReset, 0); headerAt.After(resetAt) {
+				resetAt = headerAt
+			}
+		}
+	}
 	logger.LegacyPrintf("service.antigravity_gateway", "%s status=%d model_rate_limited model=%s account=%d reset_in=%v",
-		p.prefix, p.statusCode, info.ModelName, p.account.ID, info.RetryDelay)
+		p.prefix, p.statusCode, info.ModelName, p.account.ID, time.Until(resetAt).Round(time.Second))
 
 	s.setAntigravityModelRateLimits(p.ctx, s.accountRepo, p.account, info.ModelName, p.prefix, p.statusCode, resetAt, false)
 
@@ -1244,6 +1254,7 @@ func (s *AntigravityGatewayService) handleUpstreamError(
 		prefix:          prefix,
 		account:         account,
 		statusCode:      statusCode,
+		headers:         headers,
 		body:            body,
 		cache:           s.cache,
 		groupID:         groupID,
@@ -1266,7 +1277,15 @@ func (s *AntigravityGatewayService) handleUpstreamError(
 			logger.LegacyPrintf("service.antigravity_gateway", "[Antigravity-Debug] 429 response body: %s", truncateString(string(body), maxBytes))
 		}
 
-		resetAt := ParseGeminiRateLimitResetTime(body)
+		bodyResetAt := ParseGeminiRateLimitResetTime(body)
+		headerResetAt := ParseHTTPHeaderRetryAfterResetAt(headers)
+		resetAt := laterResetTimestamp(bodyResetAt, headerResetAt)
+		if bodyResetAt == nil && headerResetAt == nil && !antigravityBodyHasErrorDetails(body) {
+			if plan := GatewayRequestPlanFromContext(ctx); plan != nil && !plan.ClaimAntigravityBare429Cooldown() {
+				logger.LegacyPrintf("service.antigravity_gateway", "%s status=429 bare_429_cascade_guarded account=%d (skipping duplicate pool cooldown)", prefix, account.ID)
+				return nil
+			}
+		}
 		defaultDur := s.getDefaultRateLimitDuration()
 
 		// 尝试解析模型 key 并设置模型级限流
@@ -1329,4 +1348,48 @@ func (s *AntigravityGatewayService) resolveResetTime(resetAt *int64, defaultDur 
 		return time.Unix(*resetAt, 0)
 	}
 	return time.Now().Add(defaultDur)
+}
+
+func laterResetTimestamp(a, b *int64) *int64 {
+	if a == nil {
+		return b
+	}
+	if b == nil {
+		return a
+	}
+	if *b > *a {
+		return b
+	}
+	return a
+}
+
+// antigravityBodyHasErrorDetails reports whether a 429 body carries structured
+// rate-limit evidence (RetryInfo, QuotaFailure, or an ErrorInfo reason about
+// quota/rate limits). Generic RequestInfo/DebugInfo details attached by Google
+// frontends do not count, so such responses are still treated as bare 429s.
+// Both object and streaming JSON-array envelopes are accepted.
+func antigravityBodyHasErrorDetails(body []byte) bool {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
+		return false
+	}
+	root := gjson.ParseBytes(trimmed)
+	if root.IsArray() {
+		root = root.Get("0")
+	}
+	found := false
+	root.Get("error.details").ForEach(func(_, detail gjson.Result) bool {
+		typ := detail.Get("@type").String()
+		switch {
+		case strings.HasSuffix(typ, "google.rpc.RetryInfo"), strings.HasSuffix(typ, "google.rpc.QuotaFailure"):
+			found = true
+		case strings.HasSuffix(typ, "google.rpc.ErrorInfo"):
+			reason := strings.ToUpper(detail.Get("reason").String())
+			if strings.Contains(reason, "RATE_LIMIT") || strings.Contains(reason, "QUOTA") || strings.Contains(reason, "CAPACITY") || strings.Contains(reason, "RESOURCE_EXHAUSTED") {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
 }

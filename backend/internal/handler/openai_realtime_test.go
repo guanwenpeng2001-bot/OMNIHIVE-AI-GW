@@ -166,7 +166,11 @@ func TestOpenAIRealtimeDialErrorAttribution(t *testing.T) {
 		(&OpenAIGatewayHandler{}).openAIRealtimeDialError(request, &service.UpstreamFailoverError{StatusCode: status, ResponseBody: body, ResponseHeaders: http.Header{"Retry-After": {"7"}, "Authorization": {"secret"}, "Set-Cookie": {"secret"}}})
 		require.Equal(t, status, writer.Code)
 		require.Equal(t, string(body), writer.Body.String())
-		require.Equal(t, "7", writer.Header().Get("Retry-After"))
+		if status == 429 {
+			require.Equal(t, "7", writer.Header().Get("Retry-After"))
+		} else {
+			require.Empty(t, writer.Header().Get("Retry-After"), "Retry-After must not leak on non-throttling statuses")
+		}
 		require.Empty(t, writer.Header().Get("Authorization"))
 		require.Empty(t, writer.Header().Get("Set-Cookie"))
 	}

@@ -117,6 +117,7 @@ type antigravityClientWriter struct {
 	w                gin.ResponseWriter
 	flusher          http.Flusher
 	disconnected     bool
+	wrote            bool   // set after this writer emitted protocol bytes
 	prefix           string // 日志前缀，标识来源方法
 	beforeFirstWrite func()
 }
@@ -131,7 +132,11 @@ func (cw *antigravityClientWriter) Write(p []byte) bool {
 		return false
 	}
 	cw.prepareFirstWrite()
-	if n, err := cw.w.Write(p); err != nil || n != len(p) {
+	n, err := cw.w.Write(p)
+	if n > 0 {
+		cw.wrote = true
+	}
+	if err != nil || n != len(p) {
 		cw.markDisconnected()
 		return false
 	}
@@ -145,7 +150,11 @@ func (cw *antigravityClientWriter) Fprintf(format string, args ...any) bool {
 		return false
 	}
 	cw.prepareFirstWrite()
-	if _, err := fmt.Fprintf(cw.w, format, args...); err != nil {
+	n, err := fmt.Fprintf(cw.w, format, args...)
+	if n > 0 {
+		cw.wrote = true
+	}
+	if err != nil {
 		cw.markDisconnected()
 		return false
 	}
@@ -154,6 +163,12 @@ func (cw *antigravityClientWriter) Fprintf(format string, args ...any) bool {
 }
 
 func (cw *antigravityClientWriter) Disconnected() bool { return cw.disconnected }
+
+// Written reports whether this writer emitted stream bytes itself. Keepalive
+// bytes written by other components before the forward are not counted.
+func (cw *antigravityClientWriter) Written() bool {
+	return cw != nil && cw.wrote
+}
 
 func (cw *antigravityClientWriter) prepareFirstWrite() {
 	if cw.beforeFirstWrite == nil {

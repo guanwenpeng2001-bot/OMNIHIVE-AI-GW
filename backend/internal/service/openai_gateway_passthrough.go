@@ -867,7 +867,10 @@ func writeOpenAIPassthroughErrorHeaders(dst, src http.Header) {
 	}
 	rawRetryAfter := strings.TrimSpace(src.Get("Retry-After"))
 	if validOpenAIPassthroughRetryAfter(rawRetryAfter, time.Now()) {
-		dst.Set("Retry-After", rawRetryAfter)
+		// Cap multi-hour provider quotas so client fallback chains are not stalled.
+		if clamped := ClampDownstreamRetryAfter(src, DefaultMaxDownstreamRetryAfterSeconds); clamped != "" {
+			dst.Set("Retry-After", clamped)
+		}
 	}
 }
 

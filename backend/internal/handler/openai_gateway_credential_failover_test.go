@@ -277,7 +277,7 @@ func TestFailoverExhaustionRejectsSecretBearingRetryAfter(t *testing.T) {
 	require.NotContains(t, recorder.Body.String(), "must-not-leak")
 }
 
-func TestFailoverExhaustionRejectsFarFutureRetryAfterDate(t *testing.T) {
+func TestFailoverExhaustionClampsFarFutureRetryAfterDate(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
@@ -291,23 +291,68 @@ func TestFailoverExhaustionRejectsFarFutureRetryAfterDate(t *testing.T) {
 	}, false)
 
 	require.Equal(t, http.StatusTooManyRequests, recorder.Code)
-	require.Empty(t, recorder.Header().Get("Retry-After"))
+	require.Equal(t, "300", recorder.Header().Get("Retry-After"))
 }
 
 func TestFailoverExhaustionAllowsBoundedRetryAfterDate(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	recorder := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(recorder)
-	h := &OpenAIGatewayHandler{}
-	retryAfter := time.Now().Add(time.Hour).UTC().Format(http.TimeFormat)
+	t.Run("within cap preserves HTTP-date verbatim", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		h := &OpenAIGatewayHandler{}
+		retryAfter := time.Now().Add(2 * time.Minute).UTC().Format(http.TimeFormat)
 
-	h.handleFailoverExhausted(c, &service.UpstreamFailoverError{
-		StatusCode:      http.StatusTooManyRequests,
-		ResponseHeaders: http.Header{"Retry-After": []string{retryAfter}},
-	}, false)
+		h.handleFailoverExhausted(c, &service.UpstreamFailoverError{
+			StatusCode:      http.StatusTooManyRequests,
+			ResponseHeaders: http.Header{"Retry-After": []string{retryAfter}},
+		}, false)
 
-	require.Equal(t, http.StatusTooManyRequests, recorder.Code)
-	require.Equal(t, retryAfter, recorder.Header().Get("Retry-After"))
+		require.Equal(t, http.StatusTooManyRequests, recorder.Code)
+		require.Equal(t, retryAfter, recorder.Header().Get("Retry-After"))
+	})
+
+	t.Run("above cap clamps HTTP-date and delta-seconds to 300s", func(t *testing.T) {
+		for _, hdr := range []string{
+			time.Now().Add(time.Hour).UTC().Format(http.TimeFormat),
+			"86400",
+		} {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			h := &OpenAIGatewayHandler{}
+
+			h.handleFailoverExhausted(c, &service.UpstreamFailoverError{
+				StatusCode:      http.StatusTooManyRequests,
+				ResponseHeaders: http.Header{"Retry-After": []string{hdr}},
+			}, false)
+
+			require.Equal(t, http.StatusTooManyRequests, recorder.Code)
+			require.Equal(t, "300", recorder.Header().Get("Retry-After"))
+		}
+	})
+
+	t.Run("omits Retry-After on capacity shedding and non-429 responses", func(t *testing.T) {
+		recCap := httptest.NewRecorder()
+		cCap, _ := gin.CreateTestContext(recCap)
+		(&OpenAIGatewayHandler{}).handleFailoverExhausted(cCap, &service.UpstreamFailoverError{
+			StatusCode:             http.StatusServiceUnavailable,
+			RequestScopedTransient: true,
+			ClientStatusCode:       http.StatusServiceUnavailable,
+			ClientMessage:          "temporarily overloaded",
+			ResponseBody:           []byte(`{"error":{"code":"server_is_overloaded","message":"The server is overloaded"}}`),
+			ResponseHeaders:        http.Header{"Retry-After": []string{"60"}},
+		}, false)
+		require.Equal(t, http.StatusServiceUnavailable, recCap.Code)
+		require.Empty(t, recCap.Header().Get("Retry-After"))
+
+		rec502 := httptest.NewRecorder()
+		c502, _ := gin.CreateTestContext(rec502)
+		(&OpenAIGatewayHandler{}).handleFailoverExhausted(c502, &service.UpstreamFailoverError{
+			StatusCode:      http.StatusBadGateway,
+			ResponseHeaders: http.Header{"Retry-After": []string{"60"}},
+		}, false)
+		require.Equal(t, http.StatusBadGateway, rec502.Code)
+		require.Empty(t, rec502.Header().Get("Retry-After"))
+	})
 }
 
 func TestOpsClassificationTreatsCredentialFailureAsAuthNotInference(t *testing.T) {

@@ -10,6 +10,8 @@ import (
 	"net/http/httptrace"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -62,40 +64,141 @@ func (t *uploadStallGuardTransport) timeout() time.Duration {
 }
 
 func (t *uploadStallGuardTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	resp, err := t.try(req)
-	var stalled ErrUpstreamUploadStalled
-	if !errors.As(err, &stalled) || req.GetBody == nil {
+	resp, state, err := t.try(req)
+	if err == nil || req.Context().Err() != nil {
 		return resp, err
 	}
-
-	// The wedged connection was dropped before the full request body could be
-	// delivered, so retry once on a fresh connection. If the pool briefly hands
-	// out the just-closed connection, retry a few times against closed-conn errors.
-	for attempt := 0; req.Context().Err() == nil; attempt++ {
-		body, gerr := req.GetBody()
-		if gerr != nil {
-			return nil, stalled
-		}
-		again := req.Clone(req.Context())
-		again.Body = body
-		resp, err = t.try(again)
-		if err == nil || attempt >= 3 || (!errors.Is(err, net.ErrClosed) && !strings.Contains(err.Error(), "use of closed network connection")) {
-			return resp, err
-		}
-		timer := time.NewTimer(20 * time.Millisecond)
-		select {
-		case <-req.Context().Done():
-			timer.Stop()
-			return nil, req.Context().Err()
-		case <-timer.C:
-		}
+	bodyless := req.Body == nil || req.Body == http.NoBody
+	if req.GetBody == nil && !bodyless {
+		return resp, err
 	}
-	return nil, stalled
+	var stalled ErrUpstreamUploadStalled
+	if errors.As(err, &stalled) && req.GetBody != nil {
+		// The wedged connection was dropped before the full request body could be
+		// delivered, so retry once on a fresh connection. If the pool briefly hands
+		// out the just-closed connection, retry a few times against closed-conn errors.
+		for attempt := 0; req.Context().Err() == nil; attempt++ {
+			body, gerr := req.GetBody()
+			if gerr != nil {
+				return nil, stalled
+			}
+			again := req.Clone(req.Context())
+			again.Body = body
+			resp, _, err = t.try(again)
+			if err == nil || attempt >= 3 || (!errors.Is(err, net.ErrClosed) && !strings.Contains(err.Error(), "use of closed network connection")) {
+				return resp, err
+			}
+			timer := time.NewTimer(20 * time.Millisecond)
+			select {
+			case <-req.Context().Done():
+				timer.Stop()
+				return nil, req.Context().Err()
+			case <-timer.C:
+			}
+		}
+		return nil, stalled
+	}
+
+	// Single same-account replay on connection drops that provably happened
+	// before the upstream could process the request: HTTP/2 REFUSED_STREAM, or a
+	// reset/EOF on a reused idle connection before any request bytes reached the
+	// wire. Fresh-dial / TLS handshake / proxy CONNECT errors (reused == false)
+	// must bubble up untouched so proxy-group failover rotates immediately.
+	if isReplayableConnectionReset(err, state.wroteAny, state.reused) {
+		again := req.Clone(req.Context())
+		if !bodyless {
+			body, gerr := req.GetBody()
+			if gerr != nil {
+				return nil, err
+			}
+			again.Body = body
+		}
+		resp, _, retryErr := t.try(again)
+		return resp, retryErr
+	}
+
+	return resp, err
 }
 
-func (t *uploadStallGuardTransport) try(req *http.Request) (*http.Response, error) {
+type uploadTryState struct {
+	wroteAny bool
+	reused   bool
+}
+
+func isReplayableConnectionReset(err error, wroteAny, reused bool) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return false
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "dial" {
+		return false
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	for _, veto := range []string{
+		"dial tcp",
+		"proxyconnect",
+		"tls:",
+		"no such host",
+		"connection refused",
+		"no route to host",
+		"network is unreachable",
+		"i/o timeout",
+	} {
+		if strings.Contains(lower, veto) {
+			return false
+		}
+	}
+	// RFC 9113 §8.7: REFUSED_STREAM guarantees the server performed no processing.
+	if strings.Contains(lower, "refused_stream") {
+		return true
+	}
+	if wroteAny || !reused {
+		return false
+	}
+	if errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	for _, marker := range []string{
+		"goaway",
+		"connection reset by peer",
+		"broken pipe",
+		"unexpected eof",
+		"http2: client connection lost",
+		"http2: server sent goaway",
+		"use of closed network connection",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *uploadStallGuardTransport) try(req *http.Request) (*http.Response, uploadTryState, error) {
 	if req.Body == nil || req.Body == http.NoBody {
-		return t.base.RoundTrip(req)
+		var wroteAny, reused atomic.Bool
+		trace := &httptrace.ClientTrace{
+			GotConn: func(info httptrace.GotConnInfo) {
+				if info.Reused {
+					reused.Store(true)
+				}
+			},
+			WroteHeaders: func() { wroteAny.Store(true) },
+			WroteRequest: func(httptrace.WroteRequestInfo) { wroteAny.Store(true) },
+		}
+		resp, err := t.base.RoundTrip(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
+		return resp, uploadTryState{wroteAny: wroteAny.Load(), reused: reused.Load()}, err
 	}
 	after := t.timeout()
 	ctx, cancel := context.WithCancelCause(req.Context())
@@ -113,9 +216,14 @@ func (t *uploadStallGuardTransport) try(req *http.Request) (*http.Response, erro
 	watched := st.watch(req.Body)
 	trace := &httptrace.ClientTrace{
 		GotConn: func(info httptrace.GotConnInfo) {
+			if info.Reused {
+				st.reused.Store(true)
+			}
 			st.setConn(info.Conn)
 		},
+		WroteHeaders: func() { st.wroteAny.Store(true) },
 		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			st.wroteAny.Store(true)
 			if info.Err == nil {
 				st.stop()
 			}
@@ -137,25 +245,26 @@ func (t *uploadStallGuardTransport) try(req *http.Request) (*http.Response, erro
 
 	resp, err := t.base.RoundTrip(out)
 	st.stop()
+	state := uploadTryState{wroteAny: st.wroteAny.Load(), reused: st.reused.Load()}
 	if err != nil {
 		cause := context.Cause(ctx)
 		cancel(nil)
 		var stalled ErrUpstreamUploadStalled
 		if errors.As(cause, &stalled) {
 			<-dropped
-			return nil, stalled
+			return nil, uploadTryState{}, stalled
 		}
-		return nil, err
+		return nil, state, err
 	}
 	if resp.Body == nil {
 		cancel(nil)
-		return resp, nil
+		return resp, state, nil
 	}
 	resp.Body = &uploadStallCancelBody{
 		ReadCloser: resp.Body,
 		cancel:     func() { cancel(nil) },
 	}
-	return resp, nil
+	return resp, state, nil
 }
 
 type uploadStallCancelBody struct {
@@ -173,6 +282,11 @@ func (b *uploadStallCancelBody) Close() error {
 type uploadStallTry struct {
 	after   time.Duration
 	onStall func()
+
+	// wroteAny is set once request headers or body bytes may have reached
+	// the wire; after that a connection error is not provably pre-processing.
+	wroteAny atomic.Bool
+	reused   atomic.Bool
 
 	mu   sync.Mutex
 	cur  *uploadStallBody
@@ -238,6 +352,9 @@ func (b *uploadStallBody) Read(p []byte) (int, error) {
 	b.mu.Unlock()
 
 	n, err := b.ReadCloser.Read(p)
+	if n > 0 && b.st != nil {
+		b.st.wroteAny.Store(true)
+	}
 
 	b.mu.Lock()
 	defer b.mu.Unlock()

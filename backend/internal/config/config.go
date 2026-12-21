@@ -1152,6 +1152,11 @@ type GatewayConfig struct {
 	// Antigravity 429 fallback 限流时间（分钟），解析重置时间失败时使用
 	AntigravityFallbackCooldownMinutes int `mapstructure:"antigravity_fallback_cooldown_minutes"`
 
+	// RetryAfterMaxSeconds caps downstream Retry-After headers forwarded from
+	// upstream 429 responses (default 300 seconds). Internal account cooldowns
+	// always keep the full uncapped upstream reset window.
+	RetryAfterMaxSeconds int `mapstructure:"retry_after_max_seconds"`
+
 	// Scheduling: 账号调度相关配置
 	Scheduling GatewaySchedulingConfig `mapstructure:"scheduling"`
 
@@ -2511,6 +2516,7 @@ func setDefaults() {
 	// Gateway
 	viper.SetDefault("gateway.response_header_timeout", 600)      // 600秒(10分钟)等待上游响应头，LLM高负载时可能排队较久
 	viper.SetDefault("gateway.generation_deadline_seconds", 1800) // 1800秒(30分钟)单次生成请求总墙钟上限
+	viper.SetDefault("gateway.retry_after_max_seconds", 300)      // 下游429 Retry-After封顶秒数，避免多小时配额阻塞客户端切换
 	viper.SetDefault("gateway.session_affinity_enabled", true)
 	viper.SetDefault("gateway.affinity_hmac_key", "")
 	viper.SetDefault("gateway.affinity_hmac_key_version", "")

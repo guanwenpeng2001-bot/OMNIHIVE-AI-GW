@@ -1444,9 +1444,18 @@ func TestWriteOpenAIPassthroughErrorHeaders_StrictRetryAfter(t *testing.T) {
 		{name: "zero", raw: "0"},
 		{name: "negative delay", raw: "-1"},
 		{name: "uint64 overflow", raw: "18446744073709551616"},
-		{name: "future http date", raw: now.Add(time.Hour).Format(http.TimeFormat), want: true},
+		{name: "future http date within cap", raw: now.Add(2 * time.Minute).Format(http.TimeFormat), want: true},
 		{name: "past http date", raw: now.Add(-time.Hour).Format(http.TimeFormat)},
 	}
+
+	t.Run("long delays are capped", func(t *testing.T) {
+		dst := http.Header{}
+		writeOpenAIPassthroughErrorHeaders(dst, http.Header{"Retry-After": []string{"86400"}})
+		require.Equal(t, "300", dst.Get("Retry-After"))
+		dst = http.Header{}
+		writeOpenAIPassthroughErrorHeaders(dst, http.Header{"Retry-After": []string{now.Add(time.Hour).Format(http.TimeFormat)}})
+		require.Equal(t, "300", dst.Get("Retry-After"))
+	})
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

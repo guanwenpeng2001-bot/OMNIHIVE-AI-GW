@@ -100,6 +100,12 @@ func (a *antigravityResponsesStreamAdapter) WriteError(writer *antigravityClient
 		return
 	}
 	state.CompletedSent = true
+	if state.ResponseID == "" {
+		state.ResponseID = fmt.Sprintf("resp_err_%d", time.Now().UnixNano())
+	}
+	if state.Created == 0 {
+		state.Created = time.Now().Unix()
+	}
 	event := apicompat.ResponsesStreamEvent{
 		Type:           "response.failed",
 		SequenceNumber: state.SequenceNumber,
@@ -132,6 +138,7 @@ type antigravityCompatStreamSession struct {
 	processor      *antigravity.StreamingProcessor
 	adapter        antigravityCompatStreamAdapter
 	writer         *antigravityClientWriter
+	ctx            *gin.Context
 	usage          *ClaudeUsage
 	pendingEvents  []apicompat.AnthropicStreamEvent
 	firstTokenMs   *int
@@ -172,7 +179,7 @@ func (s *antigravityCompatStreamSession) finish() (*antigravityStreamResult, err
 	mergeAntigravityCompatUsage(s.usage, usage)
 	s.consumeClaudeEvents(finalEvents)
 	if !s.hasMeaningfulData() && !s.writer.Disconnected() {
-		return nil, antigravityCompatEmptyStreamError()
+		return nil, s.noContentError()
 	}
 	s.adapter.Finalize(s.writer)
 	return s.result(s.writer.Disconnected()), nil
@@ -297,6 +304,7 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStream(
 		c.Status(http.StatusOK)
 	}
 	session := newAntigravityCompatStreamSession(originalModel, startTime, adapter, writer)
+	session.ctx = c
 	events, stopScanner, maxLineSize := s.startAntigravityCompatScanner(resp.Body)
 	defer stopScanner()
 
@@ -321,7 +329,7 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStream(
 		case event, open := <-events:
 			if !open {
 				if !session.hasMeaningfulData() && !writer.Disconnected() {
-					return nil, antigravityCompatEmptyStreamError()
+					return nil, session.noContentError()
 				}
 				if !session.sawStop {
 					writeAntigravityCompatStreamError(c, adapter, writer, "incomplete_stream")
@@ -341,7 +349,7 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStream(
 				return session.collectResult(true), nil
 			}
 			if !session.hasMeaningfulData() {
-				return nil, antigravityCompatEmptyStreamError()
+				return nil, session.noContentError()
 			}
 			logger.LegacyPrintf("service.antigravity_gateway", "Stream data interval timeout (%s)", prefix)
 			writeAntigravityCompatStreamError(c, adapter, writer, "stream_timeout")
@@ -439,7 +447,7 @@ func (s *AntigravityGatewayService) handleAntigravityCompatReadError(
 	prefix string,
 ) (*antigravityStreamResult, error) {
 	if !session.hasMeaningfulData() && !session.writer.Disconnected() {
-		return nil, antigravityCompatEmptyStreamError()
+		return nil, session.noContentError()
 	}
 	if disconnect, handled := handleStreamReadError(err, session.writer.Disconnected(), prefix); handled {
 		return session.collectResult(disconnect), nil
@@ -464,6 +472,29 @@ func writeAntigravityCompatStreamError(
 		c.Set(apicompat.ResponsesTerminalSentKey, true)
 	}
 	MarkResponseCommitted(c)
+}
+
+var errAntigravityCommittedNoContent = errors.New("antigravity committed stream ended without content")
+
+// noContentError classifies a stream that produced no meaningful content. When
+// this session already emitted protocol frames the response cannot be replaced,
+// so a terminal stream error is written and the committed sentinel is returned;
+// otherwise the attempt is still replaceable and fails over.
+func (s *antigravityCompatStreamSession) noContentError() error {
+	if s.writer.Written() {
+		if s.ctx != nil {
+			writeAntigravityCompatStreamError(s.ctx, s.adapter, s.writer, "empty_stream")
+		} else {
+			s.adapter.WriteError(s.writer, "empty_stream")
+		}
+		return antigravityCompatCommittedNoContentError()
+	}
+	return antigravityCompatEmptyStreamError()
+}
+
+func antigravityCompatCommittedNoContentError() error {
+	logger.LegacyPrintf("service.antigravity_gateway", "Antigravity compatibility stream committed headers/keepalive without content, releasing sticky binding")
+	return errAntigravityCommittedNoContent
 }
 
 func antigravityCompatEmptyStreamError() error {

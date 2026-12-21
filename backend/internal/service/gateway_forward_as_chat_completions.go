@@ -32,6 +32,7 @@ func (s *GatewayService) ForwardAsChatCompletions(
 	body []byte,
 	parsed *ParsedRequest,
 ) (*ForwardResult, error) {
+	body, _ = SanitizeCorruptBase64Images(body)
 	startTime := time.Now()
 
 	// 1. Parse Chat Completions request

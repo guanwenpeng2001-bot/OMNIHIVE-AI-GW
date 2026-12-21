@@ -59,6 +59,7 @@ func (s *AntigravityGatewayService) ForwardAsChatCompletions(
 	body []byte,
 	_ *ParsedRequest,
 ) (*ForwardResult, error) {
+	body, _ = SanitizeCorruptBase64Images(body)
 	if err := s.validateAntigravityCompatAccount(c, account); err != nil {
 		return nil, err
 	}
@@ -109,6 +110,7 @@ func (s *AntigravityGatewayService) ForwardAsResponses(
 	body []byte,
 	_ *ParsedRequest,
 ) (*ForwardResult, error) {
+	body, _ = SanitizeCorruptBase64Images(body)
 	if err := s.validateAntigravityCompatAccount(c, account); err != nil {
 		return nil, err
 	}
@@ -413,6 +415,9 @@ func (s *AntigravityGatewayService) consumeAntigravityCompatResponse(
 		c.Header("x-request-id", requestID)
 	}
 	streamResult, err := s.consumeAntigravityCompatSuccess(c, call, resp)
+	if errors.Is(err, errAntigravityCommittedNoContent) {
+		ClearFailedAttemptStickyBinding(ctx, account.ID)
+	}
 	if streamResult == nil {
 		return nil, err
 	}
