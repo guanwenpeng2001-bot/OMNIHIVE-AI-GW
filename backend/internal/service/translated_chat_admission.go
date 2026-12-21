@@ -19,7 +19,7 @@ func translatedChatEstimate(ctx context.Context, accountID int64, estimate Reque
 		return estimate
 	}
 	if native, ok := ctx.Value(nativeLaneKey{}).(nativeLaneModel); ok && native.accountID == accountID &&
-		(native.platform == PlatformCursor || native.platform == PlatformGemini) {
+		(native.platform == PlatformCursor || native.platform == PlatformGemini || native.platform == PlatformAntigravity) {
 		estimate.CacheCreationTokens = 0
 		return estimate
 	}

@@ -86,9 +86,13 @@ func (s *GeminiMessagesStream) Observe(geminiResp map[string]any, onText func())
 				s.openBlockType = kind
 				s.openBlockIndex = s.nextBlockIndex
 				s.nextBlockIndex++
+				block := map[string]any{"type": kind, kind: ""}
+				if kind == "thinking" {
+					block["signature"] = ""
+				}
 				s.emit("content_block_start", map[string]any{
 					"type": "content_block_start", "index": s.openBlockIndex,
-					"content_block": map[string]any{"type": kind, kind: ""},
+					"content_block": block,
 				})
 			}
 			if thought && signature != "" {
