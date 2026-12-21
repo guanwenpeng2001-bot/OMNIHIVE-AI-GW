@@ -4,6 +4,22 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.24 - 2026-12-21
+
+### Added
+
+- Propagate stable, tenant-isolated `prompt_cache_key` and deterministic `session_id` headers across Chat-to-Responses, Responses-to-Responses, and Messages-to-Responses for compatible Responses upstreams (Command Code, OpenCode Go) across all catalog models, and derive deterministic content-anchored `X-OpenCode-Session` fallbacks before generating random UUIDs.
+- Enable pricing-gated automatic Anthropic prompt caching (`cache_control`) on Responses-to-Anthropic forwarding paths, matching Chat-to-Anthropic behavior.
+- Add configurable downstream `Retry-After` clamping (`gateway.retry_after_max_seconds`, default 300s) across all error paths including OpenAI passthrough and realtime handshakes.
+
+### Fixed
+
+- Close cache-write pricing admission gaps across direct and composite lanes, prevent double-counted budget holds by separating cached/non-cached input estimates, strip unpriced `cache_control` directives on OpenRouter and CN native Anthropic paths, and propagate 5m/1h TTL cache-creation usage.
+- Fix Command Code 403 `MODEL_NOT_IN_PLAN` model-scoped cooldowns and failover, lane pricing/budget failover classification, composite all-targets exhaustion diagnostics, strict stream usage enforcement (including Hunyuan `total_tokens`), pre-generation rejection attempt accounting, and late WorkBuddy quota failover.
+- Always emit `signature` fields on Anthropic thinking blocks, guard HTTP upload stalls (90s), restrict same-account connection-reset replays to HTTP/2 `REFUSED_STREAM` or pre-write resets on reused pooled connections, and strip Codex-internal headers from non-OpenAI upstreams.
+- Guard Antigravity bare 429 responses against pool-wide cooldown cascades, honor longer `Retry-After` headers on structured model rate limits, and classify Antigravity compatibility streams with no content cleanly (failing over before output, or emitting a terminal error and releasing sticky affinity after output).
+- Replace structurally truncated inline base64 images in place across Anthropic, Chat Completions, Responses, and Gemini request bodies without perturbing valid payloads or prompt cache prefixes.
+
 ## 0.3.23 - 2026-12-21
 
 ### Added
