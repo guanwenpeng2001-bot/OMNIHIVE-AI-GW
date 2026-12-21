@@ -195,6 +195,7 @@ func TestSanitizeCorruptBase64Images_ToleratesValidVariants(t *testing.T) {
 		"jpeg with trailing newline": `{"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":"` + base64.StdEncoding.EncodeToString(jpegWithWhitespace) + `"}}]}]}`,
 		"gif with trailing newline":  `{"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/gif","data":"` + base64.StdEncoding.EncodeToString(gifWithWhitespace) + `"}}]}]}`,
 		"gemini url-safe base64":     `{"contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"image/png","data":"` + urlSafePNG + `"}}]}]}`,
+		"non-magic valid base64":     `{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,AQID"}}]}]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			raw := []byte(body)
@@ -203,4 +204,13 @@ func TestSanitizeCorruptBase64Images_ToleratesValidVariants(t *testing.T) {
 			require.Equal(t, raw, out)
 		})
 	}
+
+	t.Run("invalid or empty base64 is still sanitized", func(t *testing.T) {
+		for _, bad := range []string{"", "!!!not-base64!!!"} {
+			raw := []byte(`{"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + bad + `"}}]}]}`)
+			out, changed := SanitizeCorruptBase64Images(raw)
+			require.True(t, changed)
+			require.Contains(t, string(out), omittedCorruptedImageText)
+		}
+	})
 }

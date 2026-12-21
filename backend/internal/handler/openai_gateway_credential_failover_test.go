@@ -334,10 +334,12 @@ func TestFailoverExhaustionAllowsBoundedRetryAfterDate(t *testing.T) {
 		recCap := httptest.NewRecorder()
 		cCap, _ := gin.CreateTestContext(recCap)
 		(&OpenAIGatewayHandler{}).handleFailoverExhausted(cCap, &service.UpstreamFailoverError{
-			StatusCode:       http.StatusServiceUnavailable,
-			ClientStatusCode: http.StatusServiceUnavailable,
-			ClientMessage:    "temporarily overloaded",
-			ResponseHeaders:  http.Header{"Retry-After": []string{"60"}},
+			StatusCode:             http.StatusServiceUnavailable,
+			RequestScopedTransient: true,
+			ClientStatusCode:       http.StatusServiceUnavailable,
+			ClientMessage:          "temporarily overloaded",
+			ResponseBody:           []byte(`{"error":{"message":"Selected model is at capacity"}}`),
+			ResponseHeaders:        http.Header{"Retry-After": []string{"60"}},
 		}, false)
 		require.Equal(t, http.StatusServiceUnavailable, recCap.Code)
 		require.Empty(t, recCap.Header().Get("Retry-After"))

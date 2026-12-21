@@ -133,11 +133,14 @@ func (c *closeTrackConn) Close() error {
 }
 
 func TestUploadStallGuardReplaysEstablishedConnectionResetOnce(t *testing.T) {
-	t.Run("replays once on pre-write ECONNRESET and succeeds", func(t *testing.T) {
+	t.Run("replays once on pre-write ECONNRESET on reused connection and succeeds", func(t *testing.T) {
 		var attempts atomic.Int32
 		base := uploadStallRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 			n := attempts.Add(1)
 			if n == 1 {
+				if trace := httptrace.ContextClientTrace(req.Context()); trace != nil && trace.GotConn != nil {
+					trace.GotConn(httptrace.GotConnInfo{Reused: true})
+				}
 				return nil, syscall.ECONNRESET
 			}
 			body, err := io.ReadAll(req.Body)
@@ -152,6 +155,20 @@ func TestUploadStallGuardReplaysEstablishedConnectionResetOnce(t *testing.T) {
 		require.NoError(t, err)
 		defer func() { _ = resp.Body.Close() }()
 		require.EqualValues(t, 2, attempts.Load())
+	})
+
+	t.Run("does not replay EOF on fresh connection or TLS handshake drop", func(t *testing.T) {
+		var attempts atomic.Int32
+		base := uploadStallRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			attempts.Add(1)
+			return nil, io.EOF
+		})
+		tr := &uploadStallGuardTransport{base: base, stallAfter: time.Second}
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://example.test/v1/models", nil)
+		require.NoError(t, err)
+		_, err = tr.RoundTrip(req)
+		require.ErrorIs(t, err, io.EOF)
+		require.EqualValues(t, 1, attempts.Load())
 	})
 
 	t.Run("replays once on HTTP/2 REFUSED_STREAM even after WroteRequest", func(t *testing.T) {
@@ -199,6 +216,9 @@ func TestUploadStallGuardReplaysEstablishedConnectionResetOnce(t *testing.T) {
 				var attempts atomic.Int32
 				base := uploadStallRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 					attempts.Add(1)
+					if trace := httptrace.ContextClientTrace(req.Context()); trace != nil && trace.GotConn != nil {
+						trace.GotConn(httptrace.GotConnInfo{Reused: true})
+					}
 					tc.write(req)
 					return nil, syscall.ECONNRESET
 				})

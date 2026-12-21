@@ -2516,6 +2516,7 @@ func setDefaults() {
 	// Gateway
 	viper.SetDefault("gateway.response_header_timeout", 600)      // 600秒(10分钟)等待上游响应头，LLM高负载时可能排队较久
 	viper.SetDefault("gateway.generation_deadline_seconds", 1800) // 1800秒(30分钟)单次生成请求总墙钟上限
+	viper.SetDefault("gateway.retry_after_max_seconds", 300)      // 下游429 Retry-After封顶秒数，避免多小时配额阻塞客户端切换
 	viper.SetDefault("gateway.session_affinity_enabled", true)
 	viper.SetDefault("gateway.affinity_hmac_key", "")
 	viper.SetDefault("gateway.affinity_hmac_key_version", "")

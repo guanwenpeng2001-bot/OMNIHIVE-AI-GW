@@ -100,6 +100,12 @@ func (a *antigravityResponsesStreamAdapter) WriteError(writer *antigravityClient
 		return
 	}
 	state.CompletedSent = true
+	if state.ResponseID == "" {
+		state.ResponseID = fmt.Sprintf("resp_err_%d", time.Now().UnixNano())
+	}
+	if state.Created == 0 {
+		state.Created = time.Now().Unix()
+	}
 	event := apicompat.ResponsesStreamEvent{
 		Type:           "response.failed",
 		SequenceNumber: state.SequenceNumber,

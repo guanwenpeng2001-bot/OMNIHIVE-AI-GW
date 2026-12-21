@@ -64,7 +64,7 @@ func (t *uploadStallGuardTransport) timeout() time.Duration {
 }
 
 func (t *uploadStallGuardTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	resp, wroteAny, err := t.try(req)
+	resp, state, err := t.try(req)
 	if err == nil || req.Context().Err() != nil {
 		return resp, err
 	}
@@ -101,10 +101,10 @@ func (t *uploadStallGuardTransport) RoundTrip(req *http.Request) (*http.Response
 
 	// Single same-account replay on connection drops that provably happened
 	// before the upstream could process the request: HTTP/2 REFUSED_STREAM, or a
-	// reset/EOF before any request bytes reached the wire. Once headers or body
-	// bytes were written the upstream may already be generating (and billing),
-	// so those failures are returned to the caller unchanged.
-	if isReplayableConnectionReset(err, wroteAny) {
+	// reset/EOF on a reused idle connection before any request bytes reached the
+	// wire. Fresh-dial / TLS handshake / proxy CONNECT errors (reused == false)
+	// must bubble up untouched so proxy-group failover rotates immediately.
+	if isReplayableConnectionReset(err, state.wroteAny, state.reused) {
 		again := req.Clone(req.Context())
 		if !bodyless {
 			body, gerr := req.GetBody()
@@ -120,7 +120,12 @@ func (t *uploadStallGuardTransport) RoundTrip(req *http.Request) (*http.Response
 	return resp, err
 }
 
-func isReplayableConnectionReset(err error, wroteAny bool) bool {
+type uploadTryState struct {
+	wroteAny bool
+	reused   bool
+}
+
+func isReplayableConnectionReset(err error, wroteAny, reused bool) bool {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
@@ -155,7 +160,7 @@ func isReplayableConnectionReset(err error, wroteAny bool) bool {
 	if strings.Contains(lower, "refused_stream") {
 		return true
 	}
-	if wroteAny {
+	if wroteAny || !reused {
 		return false
 	}
 	if errors.Is(err, syscall.ECONNRESET) ||
@@ -180,15 +185,20 @@ func isReplayableConnectionReset(err error, wroteAny bool) bool {
 	return false
 }
 
-func (t *uploadStallGuardTransport) try(req *http.Request) (*http.Response, bool, error) {
+func (t *uploadStallGuardTransport) try(req *http.Request) (*http.Response, uploadTryState, error) {
 	if req.Body == nil || req.Body == http.NoBody {
-		var wroteAny atomic.Bool
+		var wroteAny, reused atomic.Bool
 		trace := &httptrace.ClientTrace{
+			GotConn: func(info httptrace.GotConnInfo) {
+				if info.Reused {
+					reused.Store(true)
+				}
+			},
 			WroteHeaders: func() { wroteAny.Store(true) },
 			WroteRequest: func(httptrace.WroteRequestInfo) { wroteAny.Store(true) },
 		}
 		resp, err := t.base.RoundTrip(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
-		return resp, wroteAny.Load(), err
+		return resp, uploadTryState{wroteAny: wroteAny.Load(), reused: reused.Load()}, err
 	}
 	after := t.timeout()
 	ctx, cancel := context.WithCancelCause(req.Context())
@@ -206,6 +216,9 @@ func (t *uploadStallGuardTransport) try(req *http.Request) (*http.Response, bool
 	watched := st.watch(req.Body)
 	trace := &httptrace.ClientTrace{
 		GotConn: func(info httptrace.GotConnInfo) {
+			if info.Reused {
+				st.reused.Store(true)
+			}
 			st.setConn(info.Conn)
 		},
 		WroteHeaders: func() { st.wroteAny.Store(true) },
@@ -232,25 +245,26 @@ func (t *uploadStallGuardTransport) try(req *http.Request) (*http.Response, bool
 
 	resp, err := t.base.RoundTrip(out)
 	st.stop()
+	state := uploadTryState{wroteAny: st.wroteAny.Load(), reused: st.reused.Load()}
 	if err != nil {
 		cause := context.Cause(ctx)
 		cancel(nil)
 		var stalled ErrUpstreamUploadStalled
 		if errors.As(cause, &stalled) {
 			<-dropped
-			return nil, false, stalled
+			return nil, uploadTryState{}, stalled
 		}
-		return nil, st.wroteAny.Load(), err
+		return nil, state, err
 	}
 	if resp.Body == nil {
 		cancel(nil)
-		return resp, st.wroteAny.Load(), nil
+		return resp, state, nil
 	}
 	resp.Body = &uploadStallCancelBody{
 		ReadCloser: resp.Body,
 		cancel:     func() { cancel(nil) },
 	}
-	return resp, st.wroteAny.Load(), nil
+	return resp, state, nil
 }
 
 type uploadStallCancelBody struct {
@@ -272,6 +286,7 @@ type uploadStallTry struct {
 	// wroteAny is set once request headers or body bytes may have reached
 	// the wire; after that a connection error is not provably pre-processing.
 	wroteAny atomic.Bool
+	reused   atomic.Bool
 
 	mu   sync.Mutex
 	cur  *uploadStallBody

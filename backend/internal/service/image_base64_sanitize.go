@@ -115,7 +115,7 @@ func corruptImageReplacement(v gjson.Result, role string) ([]byte, bool) {
 	case "image":
 		// Anthropic: {"type":"image","source":{"type":"base64","media_type":"...","data":"..."}}
 		if v.Get("source.type").String() == "base64" &&
-			!isValidInlineBase64Image(v.Get("source.media_type").String(), v.Get("source.data").String(), false) {
+			!isValidInlineBase64Image(v.Get("source.data").String(), false) {
 			return textBlock("text"), true
 		}
 	case "image_url":
@@ -124,12 +124,12 @@ func corruptImageReplacement(v gjson.Result, role string) ([]byte, bool) {
 		if urlStr == "" && v.Get("image_url").Type == gjson.String {
 			urlStr = v.Get("image_url").String()
 		}
-		if mediaType, b64, ok := parseBase64ImageDataURI(urlStr); ok && !isValidInlineBase64Image(mediaType, b64, false) {
+		if _, b64, ok := parseBase64ImageDataURI(urlStr); ok && !isValidInlineBase64Image(b64, false) {
 			return textBlock("text"), true
 		}
 	case "input_image":
 		// Responses: {"type":"input_image","image_url":"data:image/...;base64,..."}
-		if mediaType, b64, ok := parseBase64ImageDataURI(v.Get("image_url").String()); ok && !isValidInlineBase64Image(mediaType, b64, false) {
+		if _, b64, ok := parseBase64ImageDataURI(v.Get("image_url").String()); ok && !isValidInlineBase64Image(b64, false) {
 			if role == "assistant" {
 				return textBlock("output_text"), true
 			}
@@ -149,7 +149,7 @@ func corruptImageReplacement(v gjson.Result, role string) ([]byte, bool) {
 		if !strings.HasPrefix(strings.ToLower(mimeType), "image/") {
 			continue
 		}
-		if !isValidInlineBase64Image(mimeType, inline.Get("data").String(), true) {
+		if !isValidInlineBase64Image(inline.Get("data").String(), true) {
 			out, _ := json.Marshal(map[string]string{"text": omittedCorruptedImageText})
 			return out, true
 		}
@@ -177,7 +177,7 @@ func parseBase64ImageDataURI(uri string) (mediaType, payload string, ok bool) {
 // isValidInlineBase64Image decodes rawB64 and checks structural framing.
 // allowURLSafe additionally accepts URL-safe base64, which protobuf JSON
 // (Gemini inlineData) permits.
-func isValidInlineBase64Image(mediaType, rawB64 string, allowURLSafe bool) bool {
+func isValidInlineBase64Image(rawB64 string, allowURLSafe bool) bool {
 	cleaned := stripBase64Whitespace(rawB64)
 	if cleaned == "" {
 		return false
@@ -186,12 +186,12 @@ func isValidInlineBase64Image(mediaType, rawB64 string, allowURLSafe bool) bool 
 	if !ok {
 		return false
 	}
-	if len(decoded) < 8 {
-		return false
-	}
 
-	// Detect structural format by magic bytes first (handles mislabeled MIME types
-	// such as a valid JPEG labeled image/png).
+	// Detect structural format by magic bytes (handles mislabeled MIME types
+	// such as a valid JPEG labeled image/png). Only recognized PNG/JPEG/GIF/WebP
+	// payloads are checked for truncation; other valid base64 payloads (exotic
+	// formats like HEIC/AVIF/BMP/SVG or minimal fixtures) are left untouched so
+	// we never falsely discard valid images.
 	if hasPNGHeader(decoded) {
 		return isValidPNGFraming(decoded)
 	}
@@ -204,16 +204,7 @@ func isValidInlineBase64Image(mediaType, rawB64 string, allowURLSafe bool) bool 
 	if hasWebPHeader(decoded) {
 		return isValidWebPFraming(decoded)
 	}
-
-	// If MIME explicitly claims one of the 4 common formats whose header didn't
-	// match any known magic above, the payload is corrupt. Leave exotic image
-	// types (avif/heic/bmp/tiff) untouched when valid base64.
-	switch strings.ToLower(strings.TrimSpace(mediaType)) {
-	case "image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp":
-		return false
-	default:
-		return true
-	}
+	return true
 }
 
 func decodeInlineBase64(cleaned string, allowURLSafe bool) ([]byte, bool) {
@@ -252,12 +243,12 @@ func stripBase64Whitespace(s string) string {
 var pngMagic = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
 
 func hasPNGHeader(data []byte) bool {
-	return len(data) >= len(pngMagic) && bytes.Equal(data[:len(pngMagic)], pngMagic)
+	return len(data) >= 4 && bytes.Equal(data[:4], pngMagic[:4])
 }
 
 func isValidPNGFraming(data []byte) bool {
 	// Minimal valid PNG: 8-byte signature + 25-byte IHDR + 12-byte IEND = 45 bytes
-	if len(data) < 33 {
+	if len(data) < 33 || !bytes.Equal(data[:len(pngMagic)], pngMagic) {
 		return false
 	}
 	if string(data[12:16]) != "IHDR" {
