@@ -120,6 +120,9 @@ func (s *OpenAIGatewayService) handleOpenAIUpstreamTransportError(ctx context.Co
 	if errors.Is(err, ErrAccountModelUnsupported) {
 		return modelBindingRejectedFailover(c, account, err, OpsUpstreamErrorEvent{Passthrough: passthrough}, openAIModelBindingRejectedBody)
 	}
+	if laneErr, ok := laneAdmissionFailoverError(ctx, c, account, err, OpsUpstreamErrorEvent{Passthrough: passthrough}); ok {
+		return laneErr
+	}
 	if IsAttemptAdmissionError(err) || isClientCanceledTransportError(ctx, err) {
 		return err
 	}

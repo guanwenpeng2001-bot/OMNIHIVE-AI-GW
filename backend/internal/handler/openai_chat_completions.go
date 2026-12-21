@@ -437,7 +437,11 @@ func (h *OpenAIGatewayHandler) chatCompletions(c *gin.Context, native service.Qi
 							h.ensureForwardErrorResponse(c, streamStarted)
 							return
 						}
-						h.handleFailoverExhausted(c, failoverErr, streamStarted)
+						exhaustedErr := attempts.LastFailoverErr
+						if exhaustedErr == nil {
+							exhaustedErr = failoverErr
+						}
+						h.handleFailoverExhausted(c, exhaustedErr, streamStarted)
 						return
 					case attempt.RetrySame:
 						continue
@@ -449,6 +453,14 @@ func (h *OpenAIGatewayHandler) chatCompletions(c *gin.Context, native service.Qi
 						zap.Int("max_switches", maxAccountSwitches),
 					)
 					continue
+				}
+				if errors.Is(err, context.Canceled) || failoverClientGone(c) || (result != nil && result.ClientDisconnect) {
+					reqLog.Info("openai_chat_completions.forward_aborted_client_disconnected",
+						zap.Int64("account_id", account.ID),
+						zap.Error(err),
+					)
+					submitChatUsage(result)
+					return
 				}
 				h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, attemptForwardModel, false, nil), false, nil, err)
 				upstreamErrorAlreadyCommunicated := openAIForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err)

@@ -682,6 +682,26 @@ func TestHandleFailoverError_ContextCanceled(t *testing.T) {
 	})
 }
 
+func TestHandleFailoverError_PreservesUpstreamFailureOverTrailingLocalAdmission(t *testing.T) {
+	mock := &mockTempUnscheduler{}
+	fs := NewFailoverState(3, false)
+	upstreamErr := &service.UpstreamFailoverError{StatusCode: http.StatusBadGateway, ResponseBody: []byte(`{"error":{"message":"upstream down"}}`)}
+	localErr := &service.UpstreamFailoverError{
+		StatusCode:       http.StatusUnprocessableEntity,
+		Reason:           service.LanePricingUnavailableReason,
+		ClientStatusCode: http.StatusUnprocessableEntity,
+		ClientMessage:    "No applicable pricing is available for this model",
+	}
+
+	action := fs.HandleFailoverError(context.Background(), mock, 10, service.PlatformOpenRouter, 0, upstreamErr)
+	require.Equal(t, FailoverContinue, action)
+	require.Equal(t, upstreamErr, fs.LastFailoverErr)
+
+	action = fs.HandleFailoverError(context.Background(), mock, 20, service.PlatformWorkBuddy, 0, localErr)
+	require.Equal(t, FailoverContinue, action)
+	require.Equal(t, upstreamErr, fs.LastFailoverErr, "trailing local admission error must not overwrite earlier upstream failure")
+}
+
 // ---------------------------------------------------------------------------
 // HandleFailoverError — FailedAccountIDs 跟踪
 // ---------------------------------------------------------------------------

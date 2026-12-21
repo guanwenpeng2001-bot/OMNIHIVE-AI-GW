@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -56,6 +57,18 @@ func (s *OpenAIGatewayService) forwardAnthropicViaRawChatCompletions(
 	// 2. Anthropic → Chat Completions (direct, no Responses intermediary)
 	chatReq, err := apicompat.AnthropicToChatCompletionsRequest(&anthropicReq)
 	if err != nil {
+		var capErr *apicompat.ChatToolCapabilityError
+		if errors.As(err, &capErr) && hasAlternateCompositePlatform(ctx, account.Platform) {
+			return nil, &UpstreamFailoverError{
+				StatusCode:                http.StatusBadRequest,
+				Reason:                    RequestCompatibilityRejectedReason,
+				Scope:                     GatewayFailureScopeRequest,
+				NextAccountAction:         NextAccountRetry,
+				ExcludePlatformOnFailover: true,
+				ClientStatusCode:          http.StatusBadRequest,
+				ClientMessage:             err.Error(),
+			}
+		}
 		writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, fmt.Errorf("convert anthropic to chat completions: %w", err)
 	}
@@ -281,6 +294,15 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropic(
 	usage := scan.Usage
 
 	if scan.Err != nil {
+		if scan.FailoverErr != nil && !c.Writer.Written() {
+			GatewayRequestPlanFromContext(c.Request.Context()).MarkLastAttemptPreGenerationRejected()
+			return nil, scan.FailoverErr
+		}
+		clientAborted := clientDisconnected || c.Request.Context().Err() != nil || errors.Is(scan.Err, context.Canceled)
+		retErr := newOpenAIUpstreamStreamReadError(scan.Err)
+		if clientAborted {
+			retErr = context.Canceled
+		}
 		// Broken upstream read: skip finalization so no synthetic message_stop
 		// masks the truncation, and surface the error to flag usage incomplete
 		// (mirrors forwardResponsesViaRawChatCompletions).
@@ -289,6 +311,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropic(
 			RequestID:                   requestID,
 			UpstreamHeaders:             resp.Header,
 			Usage:                       usage,
+			TokenUsageObservation:       scan.Observation,
 			Model:                       originalModel,
 			BillingModel:                billingModel,
 			UpstreamModel:               upstreamModel,
@@ -298,8 +321,8 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropic(
 			Stream:                      true,
 			Duration:                    time.Since(startTime),
 			FirstTokenMs:                scan.FirstTokenMs,
-			ClientDisconnect:            clientDisconnected || c.Request.Context().Err() != nil,
-		}, fmt.Errorf("stream usage incomplete: %w", scan.Err)
+			ClientDisconnect:            clientAborted,
+		}, retErr
 	}
 
 	// Finalize: close open blocks + emit message_delta/message_stop.
@@ -323,6 +346,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropic(
 		RequestID:                   requestID,
 		UpstreamHeaders:             resp.Header,
 		Usage:                       usage,
+		TokenUsageObservation:       scan.Observation,
 		Model:                       originalModel,
 		BillingModel:                billingModel,
 		UpstreamModel:               upstreamModel,

@@ -303,3 +303,51 @@ func TestClassifySelectionFailureError_StillUpgradesNonModelNotFoundFallback(t *
 	require.Equal(t, "rate_limit_error", got.ErrType)
 	require.False(t, got.ModelNotFound)
 }
+
+type perPlatformDiagnoser struct {
+	calls []fakeDiagnoseCall
+	byKey map[string]service.ModelAvailabilityDiagnosis
+}
+
+func (p *perPlatformDiagnoser) DiagnoseModelAvailabilityForPlatform(
+	_ context.Context,
+	groupID *int64,
+	model, platform string,
+) service.ModelAvailabilityDiagnosis {
+	p.calls = append(p.calls, fakeDiagnoseCall{GroupID: groupID, Model: model, Platform: platform})
+	return p.byKey[platform+"|"+model]
+}
+
+func TestClassifyNoAccountError_CompositeChecksAllTargetsWithUpstreamModels(t *testing.T) {
+	apiKey := &service.APIKey{GroupID: ptrInt64(9)}
+	targets := []service.CompositeRouteTarget{
+		{Enabled: true, TargetPlatform: service.PlatformGrok, UpstreamModel: "grok-4.7"},
+		{Enabled: true, Position: 1, TargetPlatform: service.PlatformOpenRouter, UpstreamModel: "x-ai/grok-4.7"},
+	}
+
+	t.Run("returns 503 when fallback target supports mapped model", func(t *testing.T) {
+		c := newTestGinContextWithRequest()
+		c.Request = c.Request.WithContext(service.WithCompositeRouteTargets(c.Request.Context(), targets))
+		diag := &perPlatformDiagnoser{byKey: map[string]service.ModelAvailabilityDiagnosis{
+			service.PlatformGrok + "|grok-4.7":            {HasAccountsInPool: true, HasModelSupport: false},
+			service.PlatformOpenRouter + "|x-ai/grok-4.7": {HasAccountsInPool: true, HasModelSupport: true},
+		}}
+		cls := classifyNoAccountErrorFromGin(c, diag, apiKey, "grok-4.7", "grok-4.7", service.PlatformGrok)
+		require.Equal(t, http.StatusServiceUnavailable, cls.Status)
+		require.False(t, cls.ModelNotFound)
+		require.Len(t, diag.calls, 2)
+	})
+
+	t.Run("returns 404 when no target supports the model", func(t *testing.T) {
+		c := newTestGinContextWithRequest()
+		c.Request = c.Request.WithContext(service.WithCompositeRouteTargets(c.Request.Context(), targets))
+		diag := &perPlatformDiagnoser{byKey: map[string]service.ModelAvailabilityDiagnosis{
+			service.PlatformGrok + "|grok-4.7":            {HasAccountsInPool: true, HasModelSupport: false},
+			service.PlatformOpenRouter + "|x-ai/grok-4.7": {HasAccountsInPool: true, HasModelSupport: false},
+		}}
+		cls := classifyNoAccountErrorFromGin(c, diag, apiKey, "grok-4.7", "grok-4.7", service.PlatformGrok)
+		require.Equal(t, http.StatusNotFound, cls.Status)
+		require.True(t, cls.ModelNotFound)
+		require.Len(t, diag.calls, 2)
+	})
+}

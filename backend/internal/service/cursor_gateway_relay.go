@@ -177,6 +177,9 @@ func (gateway *CursorGatewayService) forwardRelay(ctx context.Context, requestCo
 		return cursor.Do(gateway.relayClient, request, false)
 	})
 	if err != nil {
+		if laneErr, ok := laneAdmissionFailoverError(ctx, requestContext, account, err, OpsUpstreamErrorEvent{}); ok {
+			return nil, laneErr
+		}
 		return nil, cursorFailover(err)
 	}
 	defer func() {

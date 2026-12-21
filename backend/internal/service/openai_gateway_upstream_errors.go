@@ -643,6 +643,50 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		return nil, fmt.Errorf("upstream error: %d (passthrough rule matched) message=%s", resp.StatusCode, upstreamMsg)
 	}
 
+	if account.IsCommandCode() && commandCodePlanError(resp.StatusCode, body) != "" {
+		var reqModel string
+		if len(requestedModel) > 0 {
+			reqModel = strings.TrimSpace(requestedModel[0])
+		}
+		if reqModel == "" {
+			reqModel, _, _ = extractOpenAIRequestMetaFromBody(requestBody)
+			reqModel = canonicalOpenAIAccountSchedulingModel(account, reqModel)
+		}
+		s.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, body, reqModel)
+		if !IsResponseCommitted(c) && (c == nil || !c.Writer.Written()) {
+			appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+				ProxyID:            opsUpstreamProxyID(account),
+				ProxyName:          opsUpstreamProxyName(account),
+				Platform:           account.Platform,
+				AccountID:          account.ID,
+				AccountName:        account.Name,
+				UpstreamStatusCode: resp.StatusCode,
+				UpstreamRequestID:  resp.Header.Get("x-request-id"),
+				Kind:               "failover",
+				Message:            upstreamMsg,
+				Detail:             upstreamDetail,
+			})
+			return nil, &UpstreamFailoverError{
+				StatusCode:             http.StatusForbidden,
+				ResponseBody:           body,
+				ResponseHeaders:        resp.Header.Clone(),
+				Reason:                 CommandCodePlanRestrictedReason,
+				RequestScopedTransient: true,
+				Scope:                  GatewayFailureScopeRequest,
+				ClientStatusCode:       http.StatusForbidden,
+				ClientMessage:          firstNonEmpty(upstreamMsg, "Model unavailable on the selected plan"),
+			}
+		}
+		MarkResponseCommitted(c)
+		c.JSON(resp.StatusCode, gin.H{
+			"error": gin.H{
+				"type":    "permission_error",
+				"message": firstNonEmpty(upstreamMsg, "Model unavailable on the selected plan"),
+			},
+		})
+		return nil, fmt.Errorf("commandcode plan restriction: %s", upstreamMsg)
+	}
+
 	// Check custom error codes
 	if !account.ShouldHandleErrorCode(resp.StatusCode) {
 		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
@@ -849,13 +893,38 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 	}
 
 	if account.IsCommandCode() && commandCodePlanError(resp.StatusCode, body) != "" {
+		var modelForCooldown string
+		if len(requestedModel) > 0 {
+			modelForCooldown = requestedModel[0]
+		}
+		if c != nil && c.Request != nil {
+			s.handleOpenAIAccountUpstreamError(c.Request.Context(), account, resp.StatusCode, resp.Header, body, modelForCooldown)
+		}
 		if c != nil && c.Request != nil && !IsResponseCommitted(c) && !c.Writer.Written() {
-			if _, remaining := RemainingCompositeTargets(c.Request.Context()); remaining {
-				// This entitlement only rejects the current account for this model.
-				// Keep the next target subject to normal eligibility and pricing.
-				return nil, &UpstreamFailoverError{StatusCode: http.StatusForbidden,
-					RequestScopedTransient: true, Scope: GatewayFailureScopeRequest,
-					ClientStatusCode: http.StatusForbidden, ClientMessage: "Model unavailable on the selected plan"}
+			appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+				ProxyID:            opsUpstreamProxyID(account),
+				ProxyName:          opsUpstreamProxyName(account),
+				Platform:           account.Platform,
+				AccountID:          account.ID,
+				AccountName:        account.Name,
+				UpstreamStatusCode: resp.StatusCode,
+				UpstreamRequestID:  resp.Header.Get("x-request-id"),
+				Kind:               "failover",
+				Message:            upstreamMsg,
+				Detail:             upstreamDetail,
+			})
+			// This entitlement only rejects the current account for this model.
+			// Allow failover to sibling accounts or remaining composite targets,
+			// subject to normal eligibility and pricing.
+			return nil, &UpstreamFailoverError{
+				StatusCode:             http.StatusForbidden,
+				ResponseBody:           body,
+				ResponseHeaders:        resp.Header.Clone(),
+				Reason:                 CommandCodePlanRestrictedReason,
+				RequestScopedTransient: true,
+				Scope:                  GatewayFailureScopeRequest,
+				ClientStatusCode:       http.StatusForbidden,
+				ClientMessage:          firstNonEmpty(upstreamMsg, "Model unavailable on the selected plan"),
 			}
 		}
 		MarkResponseCommitted(c)

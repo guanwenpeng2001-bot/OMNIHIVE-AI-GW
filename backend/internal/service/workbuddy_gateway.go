@@ -102,7 +102,10 @@ func workBuddyCooldownUntil(header http.Header, now time.Time) time.Time {
 	return now.Add(time.Minute)
 }
 
-type workBuddyStreamError struct{ payload []byte }
+type workBuddyStreamError struct {
+	payload   []byte
+	generated bool
+}
 
 func (*workBuddyStreamError) Error() string { return "WorkBuddy stream returned an error" }
 
@@ -150,7 +153,7 @@ func aggregateWorkBuddyChat(r io.Reader) ([]byte, error) {
 			return nil, fmt.Errorf("invalid WorkBuddy SSE chunk: %w", err)
 		}
 		if chunk["error"] != nil || gjson.Get(payload, "code").Int() != 0 || workBuddyQuotaError(200, []byte(payload)) {
-			return nil, &workBuddyStreamError{payload: []byte(payload)}
+			return nil, &workBuddyStreamError{payload: []byte(payload), generated: len(choices) > 0 || usage}
 		}
 		for _, key := range []string{"id", "model", "created", "system_fingerprint", "service_tier"} {
 			if v, ok := chunk[key]; ok {
@@ -281,6 +284,7 @@ func (s *OpenAIGatewayService) normalizeWorkBuddyResponse(ctx context.Context, a
 		}
 		resp.Body = io.NopCloser(bytes.NewReader(body))
 		if failure := s.workBuddyFailover(ctx, a, resp, body); failure != nil {
+			GatewayRequestPlanFromContext(ctx).MarkLastAttemptPreGenerationRejected()
 			return nil, failure
 		}
 		if resp.StatusCode < 400 {
@@ -303,10 +307,12 @@ func (s *OpenAIGatewayService) normalizeWorkBuddyResponse(ctx context.Context, a
 			data := []byte(strings.TrimSpace(strings.TrimPrefix(line, "data:")))
 			if failure := s.workBuddyFailover(ctx, a, resp, data); failure != nil {
 				_ = original.Close()
+				GatewayRequestPlanFromContext(ctx).MarkLastAttemptPreGenerationRejected()
 				return nil, failure
 			}
 			if gjson.GetBytes(data, "error").Exists() || gjson.GetBytes(data, "code").Int() != 0 {
 				_ = original.Close()
+				GatewayRequestPlanFromContext(ctx).MarkLastAttemptPreGenerationRejected()
 				sanitized := workBuddyPublicRejection(data)
 				msg := strings.TrimSpace(extractUpstreamErrorMessage(sanitized))
 				if isCompositeCompatibility400(ctx, a, msg, sanitized) {
@@ -348,8 +354,9 @@ func (s *OpenAIGatewayService) normalizeWorkBuddyResponse(ctx context.Context, a
 	_ = resp.Body.Close()
 	if err != nil {
 		var upstream *workBuddyStreamError
-		if errors.As(err, &upstream) {
+		if errors.As(err, &upstream) && !upstream.generated {
 			if failure := s.workBuddyFailover(ctx, a, resp, upstream.payload); failure != nil {
+				GatewayRequestPlanFromContext(ctx).MarkLastAttemptPreGenerationRejected()
 				return nil, failure
 			}
 		}

@@ -390,14 +390,22 @@ func (gateway *CursorGatewayService) forwardChat(ctx context.Context, requestCon
 	if sendBindingError != nil {
 		err = sendBindingError
 	}
-	if err != nil && !errors.Is(err, ErrAccountModelUnsupported) {
-		appendCursorNativeFailure(ctx, requestContext, account, "native_run", err, runDiagnostic)
-	}
-	if err != nil && !emitted {
+	if err != nil && !emitted && text.Len() == 0 && thinking.Len() == 0 && len(toolCalls) == 0 {
 		if errors.Is(err, ErrAccountModelUnsupported) {
 			return nil, modelBindingRejectedFailover(requestContext, account, err, OpsUpstreamErrorEvent{}, gatewayModelBindingRejectedBody)
 		}
+		if laneErr, ok := laneAdmissionFailoverError(ctx, requestContext, account, err, OpsUpstreamErrorEvent{}); ok {
+			return nil, laneErr
+		}
+		appendCursorNativeFailure(ctx, requestContext, account, "native_run", err, runDiagnostic)
+		var connect *cursor.ConnectError
+		if errors.As(err, &connect) && connect.Code == "resource_exhausted" {
+			GatewayRequestPlanFromContext(ctx).MarkLastAttemptPreGenerationRejected()
+		}
 		return nil, cursorFailover(err)
+	}
+	if err != nil && !errors.Is(err, ErrAccountModelUnsupported) {
+		appendCursorNativeFailure(ctx, requestContext, account, "native_run", err, runDiagnostic)
 	}
 	if text.Len() == 0 && thinking.Len() == 0 && len(toolCalls) == 0 && usage.Estimated && err == nil {
 		return nil, cursorFailover(fmt.Errorf("cursor: empty response"))

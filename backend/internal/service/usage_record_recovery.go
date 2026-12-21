@@ -67,6 +67,17 @@ func (p *GatewayRequestPlan) ReviewInterruptedStream(ctx context.Context) {
 	p.persistUnresolvedUsage(ctx, true)
 }
 
+// MarkLastAttemptPreGenerationRejected records that the most recent HTTP 200
+// attempt ended in a proven protocol-level rejection before generation (such as
+// Connect-RPC resource_exhausted or a WorkBuddy first-frame quota/400 error),
+// preventing ReviewFailedGeneration from writing a phantom unresolved receipt.
+func (p *GatewayRequestPlan) MarkLastAttemptPreGenerationRejected() {
+	if p == nil || p.budget == nil {
+		return
+	}
+	p.budget.markLastAttemptProtocolRejected()
+}
+
 // ReviewFailedGeneration closes an accepted non-stream attempt whose adapter
 // failed before handing any usage evidence to settlement.
 func (p *GatewayRequestPlan) ReviewFailedGeneration(ctx context.Context) {

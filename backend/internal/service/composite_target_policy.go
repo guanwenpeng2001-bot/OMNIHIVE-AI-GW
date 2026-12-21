@@ -370,6 +370,9 @@ func RemainingCompositeTargets(ctx context.Context) (context.Context, bool) {
 	if err == nil {
 		for i, target := range targets {
 			if target == selected && i+1 < len(targets) {
+				if _, saved := ctx.Value(initialCompositeRouteTargetsKey{}).([]CompositeRouteTarget); !saved {
+					ctx = context.WithValue(ctx, initialCompositeRouteTargetsKey{}, append([]CompositeRouteTarget(nil), targets...))
+				}
 				return WithCompositeRouteTargets(ctx, targets[i+1:]), true
 			}
 		}

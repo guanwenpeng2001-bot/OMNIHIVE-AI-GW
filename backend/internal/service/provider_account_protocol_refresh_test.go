@@ -210,8 +210,17 @@ func TestCommandCodeResponsesUpstreamRejections(t *testing.T) {
 			_, err := openAIClientToolsTestService(upstream).Forward(context.Background(), ctx, account, body)
 			require.Error(t, err)
 			require.Equal(t, DefaultCommandCodeBaseURL+"/responses", upstream.lastReq.URL.String())
-			require.Equal(t, status, recorder.Code)
-			require.Contains(t, recorder.Body.String(), "actual upstream rejection")
+			if status == http.StatusForbidden {
+				var failover *UpstreamFailoverError
+				require.ErrorAs(t, err, &failover)
+				require.Equal(t, CommandCodePlanRestrictedReason, failover.Reason)
+				require.Equal(t, status, failover.ClientStatusCode)
+				require.Contains(t, failover.ClientMessage, "actual upstream rejection")
+				require.False(t, ctx.Writer.Written())
+			} else {
+				require.Equal(t, status, recorder.Code)
+				require.Contains(t, recorder.Body.String(), "actual upstream rejection")
+			}
 		})
 	}
 }

@@ -81,6 +81,21 @@ type AttemptBudget struct {
 	turn           int
 }
 
+func (b *AttemptBudget) markLastAttemptProtocolRejected() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.attempts) == 0 {
+		return
+	}
+	last := b.attempts[len(b.attempts)-1]
+	if last.Outcome == "transport_response" && last.Status >= 200 && last.Status < 300 {
+		last.Outcome = "protocol_rejected"
+	}
+}
+
 // A WebSocket connection is long-lived; only a new client logical turn may
 // renew its budget. Reconnects and retries of the same turn cannot renew it.
 func WithStreamAttemptBudget(ctx context.Context) context.Context {
@@ -308,7 +323,7 @@ func interruptGeneration(ctx context.Context, accountID int64, silentFirstOutput
 		return
 	}
 	r := b.attempts[len(b.attempts)-1]
-	if r.AccountID != accountID || r.Outcome == "not_sent" || r.Outcome == "rejected" {
+	if r.AccountID != accountID || r.Outcome == "not_sent" || r.Outcome == "rejected" || r.Outcome == "protocol_rejected" {
 		return
 	}
 	r.Outcome = "unknown"
@@ -393,7 +408,7 @@ func AttemptDecisionBudget(ctx context.Context) attempt.Budget {
 // A known rejection declines generation even though a physical send occurred.
 func generationAcceptance(outcome string, status int) attempt.Acceptance {
 	switch outcome {
-	case "not_sent":
+	case "not_sent", "protocol_rejected":
 		return attempt.NotSent
 	case "rejected":
 		switch status {
