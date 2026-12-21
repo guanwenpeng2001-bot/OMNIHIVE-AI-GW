@@ -488,6 +488,19 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 				shouldDisable = true
 				break
 			}
+			// WorkBuddy access tokens outlive their expires_at when the session is
+			// revoked elsewhere, so the refresh worker never picks them up. A second
+			// 401 after the cooldown means the sign-in is gone; stop rotating it back
+			// into live traffic every cooldown window.
+			if workBuddyRepeatedOAuth401(authAccount) {
+				msg := workBuddyReauthRequiredMessage
+				if diagnostic != "" {
+					msg += ": " + diagnostic
+				}
+				s.handleAuthError(ctx, authAccount, msg)
+				shouldDisable = true
+				break
+			}
 			// 2. 临时不可调度，替代 SetError（保持 status=active 让刷新服务能拾取）
 			// 注意：此处不再写回 account.Credentials/expires_at。
 			// 原实现使用请求开始时的 account 快照整列覆盖 credentials JSONB（见
@@ -1011,6 +1024,16 @@ func buildForbiddenErrorMessage(prefix string, upstreamMsg string, responseBody 
 func (s *RateLimitService) handle403(ctx context.Context, account *Account, upstreamMsg string, responseBody []byte) (shouldDisable bool) {
 	if account.Platform == PlatformAntigravity {
 		return s.handleAntigravity403(ctx, account, upstreamMsg, responseBody)
+	}
+	// WorkBuddy 11140 is an account restriction lifted only by a support appeal.
+	// Keep it out of live traffic without consuming the escalating 403 counter.
+	if account.Platform == PlatformWorkBuddy && workBuddyAccountRestricted(responseBody) {
+		until := time.Now().Add(workBuddyRestrictedCooldown)
+		s.notifyAccountSchedulingBlocked(account, until, "workbuddy_restricted")
+		if err := s.accountRepo.SetTempUnschedulable(ctx, account.ID, until, workBuddyRestrictedReason); err != nil {
+			slog.Warn("workbuddy_restricted_set_temp_unschedulable_failed", "account_id", account.ID, "error", err)
+		}
+		return true
 	}
 	// Kimi reports its transient per-account concurrency/business limit as a 403.
 	// Keep the normal 403 failover signal (true), but never feed this exact message
