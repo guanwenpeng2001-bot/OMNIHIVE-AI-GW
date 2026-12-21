@@ -55,7 +55,7 @@ func (p *GatewayRequestPlan) admitPublicModelLane(ctx context.Context, accountID
 		platform = p.budgetPlatform
 	}
 	composite := p.budgetEstimate != nil && p.budgetEstimate.Group != nil && p.budgetEstimate.Group.Platform == PlatformComposite
-	if !publicModelPricingPlatform(platform) && !composite {
+	if !publicModelPricingPlatform(platform) && !composite && !p.deferredLaneAdmission {
 		p.selectedPrice.Store(nil)
 		return nil
 	}
@@ -90,6 +90,12 @@ func (p *GatewayRequestPlan) admitPublicModelLane(ctx context.Context, accountID
 	}
 
 	estimate := translatedChatEstimate(ctx, accountID, *p.budgetEstimate)
+	if estimate.CacheCreationTokens == 0 {
+		if wire, ok := ctx.Value(tpmWireKey{}).(tpmWireRequest); ok && len(wire.body) > 0 && wireBodyHasCacheControl(wire.body) {
+			input, _, _ := NormalizeBudgetEstimateBounds(estimate)
+			estimate.CacheCreationTokens = input
+		}
+	}
 	estimate.Model = model
 	resolver := NewModelPricingResolver(p.channels, p.billing)
 	_, _, base := NormalizeBudgetEstimateBounds(estimate)
@@ -244,8 +250,20 @@ func (p *GatewayRequestPlan) compositePaidCeiling(ctx context.Context, estimate 
 			continue
 		}
 		fallback := requestLanePricing{model: model, provider: target.TargetPlatform, resolved: resolved, resolver: lane.resolver, multiplier: lane.multiplier}
-		estimate.Model = model
-		if cost := p.estimateBudgetHoldForLane(targetCtx, estimate, &fallback); cost != nil && cost.Amount().Compare(ceiling.Amount()) > 0 {
+		targetEstimate := estimate
+		targetEstimate.Model = model
+		if compositeTargetDropsCacheControl(p.spec.Protocol, target) {
+			targetEstimate.CacheCreationTokens = 0
+		}
+		cost := p.estimateBudgetHoldForLane(targetCtx, targetEstimate, &fallback)
+		if cost == nil && targetEstimate.CacheCreationTokens > 0 {
+			// A fallback target without cache_write pricing may still serve this
+			// route once its transport drops or strips cache_control; include its
+			// input-rate quote so failover is not stranded below the ceiling.
+			targetEstimate.CacheCreationTokens = 0
+			cost = p.estimateBudgetHoldForLane(targetCtx, targetEstimate, &fallback)
+		}
+		if cost != nil && cost.Amount().Compare(ceiling.Amount()) > 0 {
 			ceiling = cost
 		}
 	}

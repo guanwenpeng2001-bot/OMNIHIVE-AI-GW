@@ -104,10 +104,11 @@ type GatewayRequestPlan struct {
 	budgetPlatform     string
 	budgetRate         func(context.Context, int64, int64, float64) float64
 	frozenRate         atomic.Pointer[requestGroupRate]
-	keyBudgetAmount    *money.Money
-	budgetHold         *KeyBudgetReservation
-	budgetAdmitted     bool
-	tpmAttempts        map[int]*tpmPlanAttempt
+	keyBudgetAmount       *money.Money
+	budgetHold            *KeyBudgetReservation
+	budgetAdmitted        bool
+	deferredLaneAdmission bool
+	tpmAttempts           map[int]*tpmPlanAttempt
 	tpmSequence        int
 	tpmRejection       error
 	catalogRepo        AccountRepository
@@ -427,12 +428,14 @@ func (p *GatewayRequestPlan) ReserveBudget(ctx context.Context, estimate Request
 		platform = channelLookupPlatform(ctx, estimate.Group.Platform)
 	}
 	composite := estimate.Group != nil && estimate.Group.Platform == PlatformComposite
-	if p.store != nil && (publicModelPricingPlatform(platform) || composite) && estimate.Meter == nil && !estimate.frozenJob && !estimate.InputOnly && playgroundPriceFromContext(ctx) == nil {
+	deferredDirect := estimate.CacheCreationTokens > 0 && p.spec.Protocol == "anthropic" && estimate.Group != nil && platform != "" && platform != PlatformAnthropic
+	if p.store != nil && (publicModelPricingPlatform(platform) || composite || deferredDirect) && estimate.Meter == nil && !estimate.frozenJob && !estimate.InputOnly && playgroundPriceFromContext(ctx) == nil {
 		if estimate.InvalidBounds {
 			return ErrAPIKeyBudgetUnavailable
 		}
 		p.budgetPlatform = platform
 		p.budgetEstimate = &estimate
+		p.deferredLaneAdmission = deferredDirect
 		return nil
 	}
 	return p.reserveBudgetLocked(ctx, estimate)
@@ -453,18 +456,27 @@ func (p *GatewayRequestPlan) reserveBudgetLocked(ctx context.Context, estimate R
 	if amount == nil && !estimate.frozenJob {
 		amount = p.estimateBudgetHold(ctx, estimate)
 	}
-	if estimate.SkipKeyBudget && amount != nil {
-		if p.balanceBudgetCheck != nil {
-			if err := p.balanceBudgetCheck(ctx, amount); err != nil {
-				return err
+	if estimate.SkipKeyBudget {
+		needsBalanceCheck := p.balanceBudgetCheck != nil || (!estimate.SkipBalanceHold && p.requestBalanceCache() != nil)
+		if needsBalanceCheck && amount == nil {
+			if p.billing != nil && GatewayBudgetModelUnknown(p, estimate) {
+				return ErrGatewayBudgetModelNotFound
 			}
-		} else if !estimate.SkipBalanceHold {
-			payer := p.spec.UserID
-			if p.store != nil && p.execution.Scope.FundingUserID > 0 {
-				payer = p.execution.Scope.FundingUserID
-			}
-			if err := p.requestBalanceCache().checkBalanceUpperBound(ctx, payer, amount); err != nil {
-				return err
+			return ErrAPIKeyBudgetUnavailable
+		}
+		if amount != nil {
+			if p.balanceBudgetCheck != nil {
+				if err := p.balanceBudgetCheck(ctx, amount); err != nil {
+					return err
+				}
+			} else if !estimate.SkipBalanceHold {
+				payer := p.spec.UserID
+				if p.store != nil && p.execution.Scope.FundingUserID > 0 {
+					payer = p.execution.Scope.FundingUserID
+				}
+				if err := p.requestBalanceCache().checkBalanceUpperBound(ctx, payer, amount); err != nil {
+					return err
+				}
 			}
 		}
 	}

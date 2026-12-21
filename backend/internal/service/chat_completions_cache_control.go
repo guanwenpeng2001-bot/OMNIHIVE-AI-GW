@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 
@@ -30,6 +31,23 @@ func applyChatCompletionsAnthropicAutoCache(
 	chatBody []byte,
 	anthropicReq *apicompat.AnthropicRequest,
 ) {
+	applyChatCompletionsAnthropicAutoCacheWithPricing(context.Background(), nil, nil, account, mappedModel, chatBody, anthropicReq)
+}
+
+// applyChatCompletionsAnthropicAutoCacheWithPricing applies automatic prompt
+// caching only when the resolved tariff for the selected platform and model
+// prices cache writes. An explicit 1h TTL is preserved only when an explicit
+// 1h cache-write tariff is configured; otherwise it falls back to standard 5m
+// ephemeral caching so 1h writes are never silently under-billed at 5m rates.
+func applyChatCompletionsAnthropicAutoCacheWithPricing(
+	ctx context.Context,
+	billing *BillingService,
+	channels *ChannelService,
+	account *Account,
+	mappedModel string,
+	chatBody []byte,
+	anthropicReq *apicompat.AnthropicRequest,
+) {
 	if account == nil || anthropicReq == nil || anthropicReq.CacheControl != nil {
 		return
 	}
@@ -47,6 +65,13 @@ func applyChatCompletionsAnthropicAutoCache(
 				cc.Type = strings.TrimSpace(cc.Type)
 				cc.TTL = strings.TrimSpace(cc.TTL)
 				if cc.Type == "ephemeral" {
+					has5m, hasExplicit1h := resolveAutoCacheWritePricing(ctx, billing, channels, account.Platform, mappedModel, nil)
+					if !has5m {
+						return
+					}
+					if strings.EqualFold(cc.TTL, "1h") && !hasExplicit1h {
+						cc.TTL = ""
+					}
 					anthropicReq.CacheControl = &cc
 					return
 				}
@@ -54,6 +79,10 @@ func applyChatCompletionsAnthropicAutoCache(
 		}
 	}
 
+	has5m, _ := resolveAutoCacheWritePricing(ctx, billing, channels, account.Platform, mappedModel, nil)
+	if !has5m {
+		return
+	}
 	anthropicReq.CacheControl = &apicompat.AnthropicCacheControl{
 		Type: "ephemeral",
 	}

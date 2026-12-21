@@ -317,10 +317,16 @@ func doCatalogCheckedGeneration(upstream HTTPUpstream, repo AccountRepository, r
 				model, _, _ = strings.Cut(suffix, ":")
 			}
 		}
-		if err := validateAccountForwardModel(request.Context(), repo, account, model, "generate_content"); err != nil {
+		isMessagesPath := strings.HasSuffix(request.URL.Path, "/messages") ||
+			(account.Platform == PlatformAntigravity && account.Type == AccountTypeUpstream)
+		endpoint := "generate_content"
+		if isMessagesPath {
+			endpoint = "messages"
+		}
+		if err := validateAccountForwardModel(request.Context(), repo, account, model, endpoint); err != nil {
 			return nil, err
 		}
-		if account.Platform == PlatformGemini || account.Platform == PlatformAntigravity {
+		if account.Platform == PlatformGemini || (account.Platform == PlatformAntigravity && !isMessagesPath) {
 			request = request.WithContext(withNativeLaneModel(request.Context(), account, model))
 		}
 	}

@@ -147,8 +147,10 @@ func (p *GatewayRequestPlan) estimateBudgetHoldForLane(ctx context.Context, e Re
 	if resolved.pricingErr != nil || (!p.billing.hasProviderTokenPrice(ctx, in.Provider, e.Model) && resolved.descriptor == nil && resolved.Source != PricingSourceChannel && resolved.Source != PricingSourceGroup && !strings.HasPrefix(resolved.Source, "official_free:")) {
 		return nil
 	}
+	cached := min(max(e.CacheCreationTokens, 0), input)
+	nonCached := input - cached
 	cost, err := p.billing.CalculateCostUnified(CostInput{Ctx: ctx, Model: e.Model, Provider: in.Provider, Group: e.Group, GroupID: key.GroupID, Resolver: resolver, Resolved: resolved, RateMultiplier: multiplier,
-		Tokens: UsageTokens{InputTokens: input, OutputTokens: output, CacheCreationTokens: e.CacheCreationTokens}, RequestCount: 1, PricingAt: p.spec.PricingAt, ServiceTier: e.ServiceTier, ReasoningEffort: e.ReasoningEffort, LongContextBillingEnabled: longContext})
+		Tokens: UsageTokens{InputTokens: nonCached, OutputTokens: output, CacheCreationTokens: cached}, RequestCount: 1, PricingAt: p.spec.PricingAt, ServiceTier: e.ServiceTier, ReasoningEffort: e.ReasoningEffort, LongContextBillingEnabled: longContext})
 	if err != nil || cost == nil || (cost.PricingState != PricingStatePriced && cost.PricingState != PricingStateFree) || !validBillingNumber(cost.ActualCost) {
 		return nil
 	}
@@ -169,10 +171,14 @@ func (p *GatewayRequestPlan) estimateBudgetHoldForLane(ctx context.Context, e Re
 		// long-context tier. Discounts cannot reduce the admission upper bound.
 		inputRate := math.Max(rate.InputPricePerToken, rate.InputPricePerTokenPriority)
 		outputRate := math.Max(rate.OutputPricePerToken, rate.OutputPricePerTokenPriority)
-		exact := decimal.NewFromInt(int64(input)).Mul(decimal.NewFromFloat(inputRate)).Add(decimal.NewFromInt(int64(output)).Mul(decimal.NewFromFloat(outputRate)))
 		writeRate := math.Max(rate.CacheCreationPricePerToken, rate.CacheCreationPricePerTokenPriority)
 		writeRate = math.Max(writeRate, math.Max(rate.CacheCreation5mPrice, rate.CacheCreation1hPrice))
-		exact = exact.Add(decimal.NewFromInt(int64(e.CacheCreationTokens)).Mul(decimal.NewFromFloat(writeRate)))
+		// Cached tokens cannot cost less than regular input tokens if the
+		// upstream does not create a cache entry (or if writeRate < inputRate).
+		effectiveCachedRate := math.Max(inputRate, writeRate)
+		exact := decimal.NewFromInt(int64(nonCached)).Mul(decimal.NewFromFloat(inputRate)).
+			Add(decimal.NewFromInt(int64(output)).Mul(decimal.NewFromFloat(outputRate))).
+			Add(decimal.NewFromInt(int64(cached)).Mul(decimal.NewFromFloat(effectiveCachedRate)))
 		for _, factor := range []float64{multiplier, math.Max(1, snap.TimeMultiplier), math.Max(1, snap.ReasoningMultiplier)} {
 			exact = exact.Mul(decimal.NewFromFloat(factor))
 		}

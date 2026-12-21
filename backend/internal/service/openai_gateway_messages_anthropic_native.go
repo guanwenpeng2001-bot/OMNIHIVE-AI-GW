@@ -75,6 +75,10 @@ func (s *OpenAIGatewayService) forwardAnthropicViaNativeAnthropicEndpoint(
 	// 无法接受的 web-search 历史块（GLM/Kimi/DeepSeek 对 server_tool_use 400）。
 	body = StripEmptyTextBlocks(body)
 	body = FilterWebSearchHistoryBlocks(body, upstreamModel)
+	strippedCacheControl := false
+	if wireBodyHasCacheControl(body) && shouldStripUnpricedCacheControl(ctx, s.billingService, s.channelService, account.Platform, upstreamModel, nil) {
+		body, strippedCacheControl = stripAnthropicCacheControl(body)
+	}
 
 	logger.LegacyPrintf("service.gateway", "[CN Anthropic 直通] account=%d(%s) platform=%s model=%s upstream=%s stream=%v",
 		account.ID, account.Name, account.Platform, originalModel, upstreamModel, clientStream)
@@ -98,6 +102,9 @@ func (s *OpenAIGatewayService) forwardAnthropicViaNativeAnthropicEndpoint(
 	releaseUpstreamCtx()
 	if err != nil {
 		return nil, err
+	}
+	if strippedCacheControl {
+		upstreamReq = upstreamReq.WithContext(context.WithValue(upstreamReq.Context(), strippedCacheControlKey{}, account.ID))
 	}
 
 	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
@@ -591,6 +598,8 @@ func claudeUsageToOpenAIUsage(u *ClaudeUsage) OpenAIUsage {
 		InputTokens:              u.InputTokens + u.CacheCreationInputTokens + u.CacheReadInputTokens,
 		OutputTokens:             u.OutputTokens,
 		CacheCreationInputTokens: u.CacheCreationInputTokens,
+		CacheCreation5mTokens:    u.CacheCreation5mTokens,
+		CacheCreation1hTokens:    u.CacheCreation1hTokens,
 		CacheReadInputTokens:     u.CacheReadInputTokens,
 	}
 }

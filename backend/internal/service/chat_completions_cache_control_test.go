@@ -3,8 +3,10 @@
 package service
 
 import (
+	"context"
 	"testing"
 
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/config"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/apicompat"
 	"github.com/stretchr/testify/require"
 )
@@ -53,4 +55,76 @@ func TestApplyChatCompletionsAnthropicAutoCache(t *testing.T) {
 		applyChatCompletionsAnthropicAutoCache(apiKeyAcc, "deepseek-chat", plainBody, reqNonClaude)
 		require.Nil(t, reqNonClaude.CacheControl)
 	})
+
+	t.Run("gates injection on resolved cache_write and explicit 1h pricing", func(t *testing.T) {
+		billing := NewBillingService(&config.Config{}, nil)
+		inPrice, outPrice, cw5m, cw1h := 1e-6, 2e-6, 1.25e-6, 2e-6
+
+		unpricedCWGroup := &Group{ID: 1, Platform: PlatformAnthropic, ModelPricing: []ChannelModelPricing{
+			{Platform: PlatformAnthropic, Models: []string{"claude-sonnet-4-6"}, BillingMode: BillingModeToken, InputPrice: &inPrice, OutputPrice: &outPrice},
+		}}
+		planNoCW := NewGatewayRequestPlan(GatewayRequestSpec{Model: "claude-sonnet-4-6"})
+		planNoCW.budgetEstimate = &RequestBudgetEstimate{Group: unpricedCWGroup}
+		reqNoCW := &apicompat.AnthropicRequest{Model: "claude-sonnet-4-6"}
+		applyChatCompletionsAnthropicAutoCacheWithPricing(WithGatewayRequestPlan(context.Background(), planNoCW), billing, nil, apiKeyAcc, "claude-sonnet-4-6", plainBody, reqNoCW)
+		require.Nil(t, reqNoCW.CacheControl, "must skip auto-cache when cache_write_price is nil")
+
+		only5mGroup := &Group{ID: 2, Platform: PlatformAnthropic, ModelPricing: []ChannelModelPricing{
+			{Platform: PlatformAnthropic, Models: []string{"claude-sonnet-4-6"}, BillingMode: BillingModeToken, InputPrice: &inPrice, OutputPrice: &outPrice, CacheWritePrice: &cw5m},
+		}}
+		plan5m := NewGatewayRequestPlan(GatewayRequestSpec{Model: "claude-sonnet-4-6"})
+		plan5m.budgetEstimate = &RequestBudgetEstimate{Group: only5mGroup}
+		body1h := []byte(`{"model":"claude-sonnet-4-6","cache_control":{"type":"ephemeral","ttl":"1h"}}`)
+		req5m := &apicompat.AnthropicRequest{Model: "claude-sonnet-4-6"}
+		applyChatCompletionsAnthropicAutoCacheWithPricing(WithGatewayRequestPlan(context.Background(), plan5m), billing, nil, apiKeyAcc, "claude-sonnet-4-6", body1h, req5m)
+		require.NotNil(t, req5m.CacheControl)
+		require.Equal(t, "ephemeral", req5m.CacheControl.Type)
+		require.Empty(t, req5m.CacheControl.TTL, "must downgrade 1h TTL to default 5m when cache_write_1h_price is absent")
+
+		bothGroup := &Group{ID: 3, Platform: PlatformAnthropic, ModelPricing: []ChannelModelPricing{
+			{Platform: PlatformAnthropic, Models: []string{"claude-sonnet-4-6"}, BillingMode: BillingModeToken, InputPrice: &inPrice, OutputPrice: &outPrice, CacheWritePrice: &cw5m, CacheWrite1hPrice: &cw1h},
+		}}
+		planBoth := NewGatewayRequestPlan(GatewayRequestSpec{Model: "claude-sonnet-4-6"})
+		planBoth.budgetEstimate = &RequestBudgetEstimate{Group: bothGroup}
+		reqBoth := &apicompat.AnthropicRequest{Model: "claude-sonnet-4-6"}
+		applyChatCompletionsAnthropicAutoCacheWithPricing(WithGatewayRequestPlan(context.Background(), planBoth), billing, nil, apiKeyAcc, "claude-sonnet-4-6", body1h, reqBoth)
+		require.NotNil(t, reqBoth.CacheControl)
+		require.Equal(t, "1h", reqBoth.CacheControl.TTL)
+	})
+}
+
+func TestMergeAnthropicUsageAndClaudeUsageToOpenAIUsagePreserveTTLBreakdown(t *testing.T) {
+	t.Parallel()
+
+	var dst ClaudeUsage
+	mergeAnthropicUsage(&dst, apicompat.AnthropicUsage{
+		InputTokens:              100,
+		OutputTokens:             50,
+		CacheReadInputTokens:     20,
+		CacheCreationInputTokens: 300,
+		CacheCreation: &apicompat.AnthropicCacheCreation{
+			Ephemeral5mInputTokens: 100,
+			Ephemeral1hInputTokens: 200,
+		},
+	})
+	require.Equal(t, 100, dst.CacheCreation5mTokens)
+	require.Equal(t, 200, dst.CacheCreation1hTokens)
+
+	oai := claudeUsageToOpenAIUsage(&dst)
+	require.Equal(t, 420, oai.InputTokens)
+	require.Equal(t, 300, oai.CacheCreationInputTokens)
+	require.Equal(t, 100, oai.CacheCreation5mTokens)
+	require.Equal(t, 200, oai.CacheCreation1hTokens)
+	require.Equal(t, 20, oai.CacheReadInputTokens)
+}
+
+func TestStripAnthropicCacheControl(t *testing.T) {
+	t.Parallel()
+
+	raw := []byte(`{"model":"m","cache_control":{"type":"ephemeral"},"system":[{"type":"text","text":"sys","cache_control":{"type":"ephemeral"}}],"tools":[{"name":"t","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":[{"type":"text","text":"literal cache_control stays","cache_control":{"type":"ephemeral"}}]}]}`)
+	require.True(t, wireBodyHasCacheControl(raw))
+	stripped, changed := stripAnthropicCacheControl(raw)
+	require.True(t, changed)
+	require.False(t, wireBodyHasCacheControl(stripped))
+	require.Contains(t, string(stripped), "literal cache_control stays")
 }
