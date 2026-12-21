@@ -268,6 +268,9 @@ func TestUploadStallGuardReplaysEstablishedConnectionResetOnce(t *testing.T) {
 		var attempts atomic.Int32
 		base := uploadStallRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 			attempts.Add(1)
+			if trace := httptrace.ContextClientTrace(req.Context()); trace != nil && trace.GotConn != nil {
+				trace.GotConn(httptrace.GotConnInfo{Reused: true})
+			}
 			return nil, errors.New("http2: server sent GOAWAY and closed the connection")
 		})
 		tr := &uploadStallGuardTransport{base: base, stallAfter: time.Second}

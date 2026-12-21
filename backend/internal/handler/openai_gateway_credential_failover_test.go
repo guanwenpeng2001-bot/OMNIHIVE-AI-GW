@@ -338,7 +338,7 @@ func TestFailoverExhaustionAllowsBoundedRetryAfterDate(t *testing.T) {
 			RequestScopedTransient: true,
 			ClientStatusCode:       http.StatusServiceUnavailable,
 			ClientMessage:          "temporarily overloaded",
-			ResponseBody:           []byte(`{"error":{"message":"Selected model is at capacity"}}`),
+			ResponseBody:           []byte(`{"error":{"code":"server_is_overloaded","message":"The server is overloaded"}}`),
 			ResponseHeaders:        http.Header{"Retry-After": []string{"60"}},
 		}, false)
 		require.Equal(t, http.StatusServiceUnavailable, recCap.Code)

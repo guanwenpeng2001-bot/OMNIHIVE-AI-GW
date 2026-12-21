@@ -1084,6 +1084,10 @@ func TestAntigravityCompatNoContentClassification(t *testing.T) {
 		err := session.noContentError()
 		require.ErrorIs(t, err, errAntigravityCommittedNoContent)
 		require.True(t, IsResponseCommitted(c))
-		requireAntigravityResponsesFailure(t, recorder.Body.String(), "empty_stream")
+		require.True(t, c.GetBool(apicompat.ResponsesTerminalSentKey))
+		body := recorder.Body.String()
+		require.Contains(t, body, `"type":"response.failed"`)
+		require.Contains(t, body, `"status":"failed"`)
+		require.Contains(t, body, `"message":"empty_stream"`)
 	})
 }
