@@ -974,6 +974,12 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			} else if account.Platform == service.PlatformAntigravity && account.Type != service.AccountTypeAPIKey {
 				result, err = h.forwardAntigravityMessages(requestCtx, c, account, attemptBody, hasBoundSession)
+			} else if account.Platform == service.PlatformGemini {
+				if h.geminiCompatService == nil {
+					err = errors.New("gemini messages compat service unavailable")
+				} else {
+					result, err = h.geminiCompatService.Forward(requestCtx, c, account, attemptBody)
+				}
 			} else {
 				if account.IsCursor() {
 					if account.Type == service.AccountTypeUpstream {
@@ -1670,8 +1676,53 @@ func (h *GatewayHandler) handleFailoverExhausted(c *gin.Context, failoverErr *se
 		h.handleStreamingAwareError(c, failoverErr.ClientStatusCode, string(service.ModelBindingRejectedReason), failoverErr.ClientMessage, streamStarted)
 		return
 	}
+	if failoverErr != nil && failoverErr.Reason == service.CommandCodePlanRestrictedReason {
+		status := failoverErr.ClientStatusCode
+		if status <= 0 {
+			status = http.StatusForbidden
+		}
+		msg := strings.TrimSpace(failoverErr.ClientMessage)
+		if msg == "" {
+			msg = "Model unavailable on the selected plan"
+		}
+		service.SetOpsUpstreamError(c, status, msg, "")
+		h.handleStreamingAwareError(c, status, "permission_error", msg, streamStarted)
+		return
+	}
+	if failoverErr != nil && failoverErr.Reason == service.LanePricingUnavailableReason {
+		status := failoverErr.ClientStatusCode
+		if status <= 0 {
+			status = http.StatusUnprocessableEntity
+		}
+		msg := strings.TrimSpace(failoverErr.ClientMessage)
+		if msg == "" {
+			msg = "No applicable pricing is available for this model"
+		}
+		h.handleStreamingAwareError(c, status, string(service.LanePricingUnavailableReason), msg, streamStarted)
+		return
+	}
+	if failoverErr != nil && failoverErr.Reason == service.LaneBudgetExceededReason {
+		status := failoverErr.ClientStatusCode
+		if status <= 0 {
+			status = http.StatusServiceUnavailable
+		}
+		errType := "api_error"
+		if status == http.StatusTooManyRequests || status == http.StatusPaymentRequired {
+			errType = "rate_limit_error"
+		}
+		msg := strings.TrimSpace(failoverErr.ClientMessage)
+		if msg == "" {
+			msg = "Request budget check unavailable"
+		}
+		h.handleStreamingAwareError(c, status, errType, msg, streamStarted)
+		return
+	}
 	if failoverErr != nil && failoverErr.TPM != nil {
 		writeGatewayTPMError(c, failoverErr.TPM)
+		return
+	}
+	if failoverErr == nil {
+		h.handleStreamingAwareError(c, http.StatusBadGateway, "api_error", "Upstream request failed", streamStarted)
 		return
 	}
 	statusCode := failoverErr.StatusCode

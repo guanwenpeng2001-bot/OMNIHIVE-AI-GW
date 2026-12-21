@@ -1031,7 +1031,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 							h.ensureForwardErrorResponse(c, streamStarted)
 							return
 						}
-						h.handleFailoverExhausted(c, failoverErr, streamStarted)
+						exhaustedErr := attempts.LastFailoverErr
+						if exhaustedErr == nil {
+							exhaustedErr = failoverErr
+						}
+						h.handleFailoverExhausted(c, exhaustedErr, streamStarted)
 						return
 					case attempt.RetrySame:
 						continue
@@ -1625,7 +1629,11 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 							h.ensureAnthropicErrorResponse(c, streamStarted)
 							return
 						}
-						h.handleAnthropicFailoverExhausted(c, failoverErr, streamStarted)
+						exhaustedErr := attempts.LastFailoverErr
+						if exhaustedErr == nil {
+							exhaustedErr = failoverErr
+						}
+						h.handleAnthropicFailoverExhausted(c, exhaustedErr, streamStarted)
 						return
 					case attempt.RetrySame:
 						continue
@@ -1738,8 +1746,53 @@ func (h *OpenAIGatewayHandler) handleAnthropicFailoverExhausted(c *gin.Context, 
 		h.anthropicStreamingAwareError(c, failoverErr.ClientStatusCode, string(service.ModelBindingRejectedReason), failoverErr.ClientMessage, streamStarted)
 		return
 	}
+	if failoverErr != nil && failoverErr.Reason == service.CommandCodePlanRestrictedReason {
+		status := failoverErr.ClientStatusCode
+		if status <= 0 {
+			status = http.StatusForbidden
+		}
+		msg := strings.TrimSpace(failoverErr.ClientMessage)
+		if msg == "" {
+			msg = "Model unavailable on the selected plan"
+		}
+		service.SetOpsUpstreamError(c, status, msg, "")
+		h.anthropicStreamingAwareError(c, status, "permission_error", msg, streamStarted)
+		return
+	}
+	if failoverErr != nil && failoverErr.Reason == service.LanePricingUnavailableReason {
+		status := failoverErr.ClientStatusCode
+		if status <= 0 {
+			status = http.StatusUnprocessableEntity
+		}
+		msg := strings.TrimSpace(failoverErr.ClientMessage)
+		if msg == "" {
+			msg = "No applicable pricing is available for this model"
+		}
+		h.anthropicStreamingAwareError(c, status, string(service.LanePricingUnavailableReason), msg, streamStarted)
+		return
+	}
+	if failoverErr != nil && failoverErr.Reason == service.LaneBudgetExceededReason {
+		status := failoverErr.ClientStatusCode
+		if status <= 0 {
+			status = http.StatusServiceUnavailable
+		}
+		errType := "api_error"
+		if status == http.StatusTooManyRequests || status == http.StatusPaymentRequired {
+			errType = "rate_limit_error"
+		}
+		msg := strings.TrimSpace(failoverErr.ClientMessage)
+		if msg == "" {
+			msg = "Request budget check unavailable"
+		}
+		h.anthropicStreamingAwareError(c, status, errType, msg, streamStarted)
+		return
+	}
 	if failoverErr != nil && failoverErr.TPM != nil {
 		writeGatewayTPMError(c, failoverErr.TPM)
+		return
+	}
+	if failoverErr == nil {
+		h.anthropicStreamingAwareError(c, http.StatusBadGateway, "api_error", "Upstream request failed", streamStarted)
 		return
 	}
 	if failoverErr != nil && failoverErr.IsCredentialFailure() {
@@ -3546,6 +3599,47 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 	}
 	if failoverErr != nil && failoverErr.Reason == service.ModelBindingRejectedReason {
 		h.handleStreamingAwareError(c, failoverErr.ClientStatusCode, string(service.ModelBindingRejectedReason), failoverErr.ClientMessage, streamStarted)
+		return
+	}
+	if failoverErr != nil && failoverErr.Reason == service.CommandCodePlanRestrictedReason {
+		status := failoverErr.ClientStatusCode
+		if status <= 0 {
+			status = http.StatusForbidden
+		}
+		msg := strings.TrimSpace(failoverErr.ClientMessage)
+		if msg == "" {
+			msg = "Model unavailable on the selected plan"
+		}
+		service.SetOpsUpstreamError(c, status, msg, "")
+		h.handleStreamingAwareError(c, status, "permission_error", msg, streamStarted)
+		return
+	}
+	if failoverErr != nil && failoverErr.Reason == service.LanePricingUnavailableReason {
+		status := failoverErr.ClientStatusCode
+		if status <= 0 {
+			status = http.StatusUnprocessableEntity
+		}
+		msg := strings.TrimSpace(failoverErr.ClientMessage)
+		if msg == "" {
+			msg = "No applicable pricing is available for this model"
+		}
+		h.handleStreamingAwareError(c, status, string(service.LanePricingUnavailableReason), msg, streamStarted)
+		return
+	}
+	if failoverErr != nil && failoverErr.Reason == service.LaneBudgetExceededReason {
+		status := failoverErr.ClientStatusCode
+		if status <= 0 {
+			status = http.StatusServiceUnavailable
+		}
+		errType := "server_error"
+		if status == http.StatusTooManyRequests || status == http.StatusPaymentRequired {
+			errType = "rate_limit_error"
+		}
+		msg := strings.TrimSpace(failoverErr.ClientMessage)
+		if msg == "" {
+			msg = "Request budget check unavailable"
+		}
+		h.handleStreamingAwareError(c, status, errType, msg, streamStarted)
 		return
 	}
 	if failoverErr != nil && failoverErr.TPM != nil {

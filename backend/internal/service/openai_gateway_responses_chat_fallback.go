@@ -305,6 +305,15 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 	})
 
 	if scan.Err != nil {
+		if scan.FailoverErr != nil && !semanticCommitted && !c.Writer.Written() {
+			GatewayRequestPlanFromContext(c.Request.Context()).MarkLastAttemptPreGenerationRejected()
+			return nil, scan.FailoverErr
+		}
+		clientAborted := clientDisconnected || c.Request.Context().Err() != nil || errors.Is(scan.Err, context.Canceled)
+		retErr := newOpenAIUpstreamStreamReadError(scan.Err)
+		if clientAborted {
+			retErr = context.Canceled
+		}
 		// The upstream accepted the request, so the attempt may already be billed
 		// and cannot be replayed. Report it as interrupted for settlement review.
 		// Buffered prelude events stay unsent, so the handler can still return a
@@ -314,6 +323,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 			RequestID:                   requestID,
 			UpstreamHeaders:             resp.Header,
 			Usage:                       scan.Usage,
+			TokenUsageObservation:       scan.Observation,
 			Model:                       originalModel,
 			BillingModel:                billingModel,
 			UpstreamModel:               upstreamModel,
@@ -322,9 +332,9 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 			ServiceTier:                 resolvedOpenAIUpstreamServiceTier(c, serviceTier),
 			Stream:                      true,
 			Duration:                    time.Since(startTime),
-			ClientDisconnect:            clientDisconnected || c.Request.Context().Err() != nil,
+			ClientDisconnect:            clientAborted,
 			FirstTokenMs:                scan.FirstTokenMs,
-		}, fmt.Errorf("stream usage incomplete: %w", scan.Err)
+		}, retErr
 	}
 	if err := state.ValidateToolCallArguments(); err != nil {
 		return &OpenAIForwardResult{
@@ -368,6 +378,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 		RequestID:                   requestID,
 		UpstreamHeaders:             resp.Header,
 		Usage:                       scan.Usage,
+		TokenUsageObservation:       scan.Observation,
 		Model:                       originalModel,
 		BillingModel:                billingModel,
 		UpstreamModel:               upstreamModel,

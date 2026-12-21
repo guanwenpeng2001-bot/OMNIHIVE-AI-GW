@@ -3,12 +3,14 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/config"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/model"
@@ -189,8 +191,11 @@ func TestCommandCodeGatewayPlanErrorAllIngresses(t *testing.T) {
 				}
 				require.Error(t, err)
 				var failover *UpstreamFailoverError
-				require.NotErrorAs(t, err, &failover)
-				require.Equal(t, 403, c.Writer.Status())
+				require.ErrorAs(t, err, &failover)
+				require.Equal(t, CommandCodePlanRestrictedReason, failover.Reason)
+				require.Equal(t, http.StatusForbidden, failover.ClientStatusCode)
+				require.True(t, failover.RequestScopedTransient)
+				require.False(t, c.Writer.Written())
 			})
 		}
 	}
@@ -270,5 +275,33 @@ func TestCommandCodePlanDenialBeforeRemainingCompositeTarget(t *testing.T) {
 	var failure *UpstreamFailoverError
 	require.ErrorAs(t, err, &failure)
 	require.True(t, failure.RequestScopedTransient)
+	require.Equal(t, CommandCodePlanRestrictedReason, failure.Reason)
 	require.False(t, c.Writer.Written())
+}
+
+func TestCommandCodePlanDenialSetsModelRateLimitAndFailsOver(t *testing.T) {
+	repo := &commandCodeRecoveryRepo{}
+	rates := NewRateLimitService(repo, nil, rawChatCompletionsTestConfig(), nil, nil)
+	svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), rateLimitService: rates}
+	account := commandCodeRecoveryAccount()
+	body := []byte(`{"error":{"code":"MODEL_NOT_IN_PLAN","message":"Model requires higher plan"}}`)
+
+	c := adaptiveProtocolTestContext("/v1/chat/completions", []byte(`{"model":"claude-sonnet-5"}`))
+	resp := &http.Response{StatusCode: http.StatusForbidden, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(body))}
+	before := time.Now()
+	_, err := svc.handleCompatErrorResponse(resp, c, account, writeChatCompletionsError, "claude-sonnet-5")
+	var failure *UpstreamFailoverError
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, CommandCodePlanRestrictedReason, failure.Reason)
+	require.Equal(t, http.StatusForbidden, failure.ClientStatusCode)
+	require.False(t, c.Writer.Written())
+	require.Zero(t, repo.permanent, "plan denial must not disable the whole account")
+	require.Equal(t, "claude-sonnet-5", repo.modelRateKey)
+	require.Equal(t, "commandcode_model_not_in_plan", repo.modelRateMsg)
+	require.WithinDuration(t, before.Add(30*time.Minute), repo.modelRateUntil, 2*time.Second)
+
+	ccFailure := svc.failoverOpenAIUpstreamHTTPError(c.Request.Context(), c, account, &http.Response{StatusCode: http.StatusForbidden, Header: http.Header{}}, body, "Model requires higher plan", "gemini-4-neon")
+	require.NotNil(t, ccFailure)
+	require.Equal(t, CommandCodePlanRestrictedReason, ccFailure.Reason)
+	require.Equal(t, "gemini-4-neon", repo.modelRateKey)
 }

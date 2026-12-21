@@ -449,6 +449,40 @@ func (h *GatewayHandler) handleResponsesFailoverExhausted(c *gin.Context, lastEr
 		status, code, message = lastErr.ClientStatusCode, "invalid_request_error", lastErr.ClientMessage
 	} else if lastErr != nil && lastErr.Reason == service.ModelBindingRejectedReason {
 		status, code, message = lastErr.ClientStatusCode, string(service.ModelBindingRejectedReason), lastErr.ClientMessage
+	} else if lastErr != nil && lastErr.Reason == service.CommandCodePlanRestrictedReason {
+		status = lastErr.ClientStatusCode
+		if status <= 0 {
+			status = http.StatusForbidden
+		}
+		code = "permission_error"
+		message = strings.TrimSpace(lastErr.ClientMessage)
+		if message == "" {
+			message = "Model unavailable on the selected plan"
+		}
+		service.SetOpsUpstreamError(c, status, message, "")
+	} else if lastErr != nil && lastErr.Reason == service.LanePricingUnavailableReason {
+		status = lastErr.ClientStatusCode
+		if status <= 0 {
+			status = http.StatusUnprocessableEntity
+		}
+		code = string(service.LanePricingUnavailableReason)
+		message = strings.TrimSpace(lastErr.ClientMessage)
+		if message == "" {
+			message = "No applicable pricing is available for this model"
+		}
+	} else if lastErr != nil && lastErr.Reason == service.LaneBudgetExceededReason {
+		status = lastErr.ClientStatusCode
+		if status <= 0 {
+			status = http.StatusServiceUnavailable
+		}
+		code = "server_error"
+		if status == http.StatusTooManyRequests || status == http.StatusPaymentRequired {
+			code = "rate_limit_error"
+		}
+		message = strings.TrimSpace(lastErr.ClientMessage)
+		if message == "" {
+			message = "Request budget check unavailable"
+		}
 	} else if lastErr != nil && lastErr.IsCredentialFailure() {
 		status, message = credentialFailoverClientResponse(lastErr)
 	} else if lastErr != nil && lastErr.IsOpenAICapacityShed() && strings.TrimSpace(lastErr.ClientMessage) != "" {

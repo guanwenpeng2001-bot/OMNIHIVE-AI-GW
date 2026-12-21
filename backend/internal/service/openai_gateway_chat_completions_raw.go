@@ -321,20 +321,22 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletions(
 	} else {
 		result, forwardErr = s.bufferRawChatCompletions(c, resp, account, originalModel, billingModel, upstreamModel, reasoningEffort, serviceTier, startTime)
 	}
-	if result != nil {
+	stampTarget := result
+	var usageErr *RawChatUsageError
+	if stampTarget == nil && errors.As(forwardErr, &usageErr) && usageErr.Result != nil {
+		stampTarget = usageErr.Result
+	}
+	if stampTarget != nil {
 		if account.Platform == PlatformQianwen {
-			result.ThinkingEnabled = qianwenExplicitThinking(upstreamBody, "enable_thinking")
-			if account.Platform == PlatformQianwen {
-				result.QianwenExplicitCache, _ = qianwenCacheMode(upstreamBody)
-				result.QianwenBatchChat = qianwenBatchChatURL(targetURL)
-			}
+			stampTarget.ThinkingEnabled = qianwenExplicitThinking(upstreamBody, "enable_thinking")
+			stampTarget.QianwenExplicitCache, _ = qianwenCacheMode(upstreamBody)
+			stampTarget.QianwenBatchChat = qianwenBatchChatURL(targetURL)
 		}
-		addOpenAIUsage(&result.Usage, bridgeUsage)
-		result.UpstreamEndpoint = grokChatRawEndpoint
+		addOpenAIUsage(&stampTarget.Usage, bridgeUsage)
+		stampTarget.UpstreamEndpoint = grokChatRawEndpoint
 	}
 	// Keep the public strict-provider contract: unknown usage is an error,
 	// never a successful result. The error retains delivered usage for review.
-	var usageErr *RawChatUsageError
 	if errors.As(forwardErr, &usageErr) {
 		return nil, forwardErr
 	}
@@ -470,12 +472,17 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			})
 		}
 	}
+	sawUpstreamFrame := false
 	for scan() {
 		payload := strings.TrimSpace(scanner.frame.Data)
 		line := "data: " + payload
 		if payload != "[DONE]" {
 			if account.Platform == PlatformWorkBuddy && (gjson.Get(payload, "error").Exists() || gjson.Get(payload, "code").Int() != 0) {
-				_ = s.workBuddyFailover(c.Request.Context(), account, resp, []byte(payload))
+				wbFailover := s.workBuddyFailover(c.Request.Context(), account, resp, []byte(payload))
+				if wbFailover != nil && !sawUpstreamFrame && !clientOutputStarted && !c.Writer.Written() && !observation.InputTokensKnown && !observation.OutputTokensKnown {
+					GatewayRequestPlanFromContext(c.Request.Context()).MarkLastAttemptPreGenerationRejected()
+					return nil, wbFailover
+				}
 				frameErr = fmt.Errorf("WorkBuddy stream failed")
 				break
 			}
@@ -488,6 +495,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 				frameErr = fmt.Errorf("invalid or error Chat Completions frame")
 				break
 			}
+			sawUpstreamFrame = true
 		}
 		if payload == "[DONE]" && strict && !usageKnown() {
 			break
@@ -576,15 +584,27 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		)
 	}
 
+	clientAborted := clientDisconnected || c.Request.Context().Err() != nil
+
 	if strict && !usageKnown() {
-		err := newOpenAIUpstreamStreamReadError(fmt.Errorf("upstream chat usage is unknown"))
+		result := resultWithUsage()
+		if clientAborted {
+			return result, &RawChatUsageError{Result: result, cause: context.Canceled}
+		}
+		cause := frameErr
+		if cause == nil {
+			cause = scanErr
+		}
+		if cause == nil {
+			cause = fmt.Errorf("upstream chat usage is unknown")
+		}
+		recordOpenAIRawStreamTruncation(c, account, requestID, cause, "http_error")
+		err := newOpenAIUpstreamStreamReadError(cause)
 		if clientOutputStarted || c.Writer.Size() > 0 {
-			result := resultWithUsage()
 			return result, &RawChatUsageError{Result: result, cause: err}
 		}
-		return nil, err
+		return nil, &RawChatUsageError{Result: result, cause: err}
 	}
-	clientAborted := clientDisconnected || c.Request.Context().Err() != nil
 
 	// 上游在任何终止信号之前结束：连接被 reset（scanErr != nil）或干净 EOF。
 	// 两者都不能再记成功——此前统一返回 nil error，把上游截断伪装成
@@ -809,12 +829,16 @@ func (s *OpenAIGatewayService) bufferRawChatCompletions(
 		observation = observed
 	}
 	if (account.Platform == PlatformMistral || account.Platform == PlatformOpenRouter || (account.Platform == PlatformWorkBuddy || account.Platform == PlatformKilo)) && !mistralChatUsageKnown(respBody) {
+		setOpsUpstreamError(c, resp.StatusCode, "Upstream chat usage is unknown", "")
+		MarkResponseCommitted(c)
 		writeChatCompletionsError(c, http.StatusBadGateway, "upstream_error", "Upstream chat usage is unknown")
 		return nil, fmt.Errorf("upstream chat usage is unknown")
 	}
 	if account.Platform == PlatformHunyuan {
 		reported, usageErr := parseHunyuanChatUsage(respBody)
 		if usageErr != nil || reported == nil {
+			setOpsUpstreamError(c, resp.StatusCode, "Upstream usage is unknown", "")
+			MarkResponseCommitted(c)
 			writeChatCompletionsError(c, http.StatusBadGateway, "upstream_error", "Upstream usage is unknown")
 			return nil, fmt.Errorf("hunyuan usage unknown or invalid: %v", usageErr)
 		}

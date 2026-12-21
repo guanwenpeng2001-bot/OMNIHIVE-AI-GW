@@ -26,9 +26,86 @@ var gatewayTransportFailoverBody = []byte(`{"type":"error","error":{"type":"upst
 // response from a provider. Consumers must preserve this distinction on exhaustion.
 const ModelBindingRejectedReason GatewayFailureReason = "model_binding_rejected"
 
+// CommandCodePlanRestrictedReason marks a Command Code 403 MODEL_NOT_IN_PLAN
+// entitlement denial so sibling accounts or fallback composite targets can run
+// and exhaustion returns 403 permission_error with the preserved message.
+const CommandCodePlanRestrictedReason GatewayFailureReason = "commandcode_plan_restricted"
+
+// LanePricingUnavailableReason marks a local pre-send pricing failure on a lane.
+const LanePricingUnavailableReason GatewayFailureReason = "model_pricing_unavailable"
+
+// LaneBudgetExceededReason marks a local pre-send budget/ceiling failure on a lane.
+const LaneBudgetExceededReason GatewayFailureReason = "lane_budget_unavailable"
+
 const ModelBindingRejectedClientMessage = "所选账号的模型绑定或权限与本次请求不匹配，请检查模型选择与账号授权"
 
 var gatewayModelBindingRejectedBody = []byte(`{"type":"error","error":{"type":"model_binding_rejected","message":"` + ModelBindingRejectedClientMessage + `"}}`)
+
+// laneAdmissionFailoverError classifies local lane pricing/budget rejections
+// from BeginGenerationAttempt so they are never misreported as HTTP 502
+// upstream transport failures and immediately advance past the unpriced platform
+// on multi-platform composite routes.
+func laneAdmissionFailoverError(ctx context.Context, c *gin.Context, account *Account, err error, event OpsUpstreamErrorEvent) (error, bool) {
+	if err == nil {
+		return nil, false
+	}
+	var reason GatewayFailureReason
+	var status int
+	var clientMsg string
+	var excludePlatform bool
+	switch {
+	case errors.Is(err, ErrModelPricingUnavailable):
+		reason = LanePricingUnavailableReason
+		status = http.StatusUnprocessableEntity
+		clientMsg = "No applicable pricing is available for this model"
+		excludePlatform = true
+	case errors.Is(err, ErrAPIKeyBudgetExceeded):
+		reason = LaneBudgetExceededReason
+		status = http.StatusTooManyRequests
+		clientMsg = ErrAPIKeyBudgetExceeded.Message
+	case errors.Is(err, ErrAPIKeyBudgetInsufficientBalance):
+		reason = LaneBudgetExceededReason
+		status = http.StatusTooManyRequests
+		clientMsg = ErrAPIKeyBudgetInsufficientBalance.Message
+	case errors.Is(err, ErrAPIKeyBudgetUnavailable):
+		reason = LaneBudgetExceededReason
+		status = http.StatusServiceUnavailable
+		clientMsg = "api key period budget could not be reserved"
+		excludePlatform = true
+	default:
+		return nil, false
+	}
+	if c != nil {
+		c.Set(OpsUpstreamStatusCodeKey, 0)
+	}
+	detail := sanitizeUpstreamErrorMessage(err.Error())
+	setOpsUpstreamError(c, 0, clientMsg, detail)
+	if account != nil {
+		event.ProxyID, event.ProxyName = opsUpstreamProxyAttribution(account)
+		event.Platform = account.Platform
+		event.AccountID = account.ID
+		event.AccountName = account.Name
+	}
+	event.UpstreamStatusCode = 0
+	event.Kind = string(reason)
+	event.Message = clientMsg
+	event.Detail = detail
+	appendOpsUpstreamError(c, event)
+
+	nextAction := NextAccountStop
+	if excludePlatform && account != nil && hasAlternateCompositePlatform(ctx, account.Platform) {
+		nextAction = NextAccountRetry
+	}
+	return &UpstreamFailoverError{
+		StatusCode:                status,
+		Reason:                    reason,
+		Scope:                     GatewayFailureScopeRequest,
+		NextAccountAction:         nextAction,
+		ExcludePlatformOnFailover: excludePlatform && nextAction == NextAccountRetry,
+		ClientStatusCode:          status,
+		ClientMessage:             clientMsg,
+	}, true
+}
 
 // modelBindingRejectedFailover records local diagnostics while keeping another
 // account eligible. It must not penalize an account's network or proxy health.
@@ -77,6 +154,9 @@ func modelBindingRejectedFailover(c *gin.Context, account *Account, err error, e
 func (s *GatewayService) handleUpstreamTransportError(ctx context.Context, c *gin.Context, account *Account, err error, event OpsUpstreamErrorEvent) error {
 	if errors.Is(err, ErrAccountModelUnsupported) {
 		return modelBindingRejectedFailover(c, account, err, event, gatewayModelBindingRejectedBody)
+	}
+	if laneErr, ok := laneAdmissionFailoverError(ctx, c, account, err, event); ok {
+		return laneErr
 	}
 	if IsAttemptAdmissionError(err) || isClientCanceledTransportError(ctx, err) {
 		return err

@@ -436,6 +436,14 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 					return
 				}
 			}
+			// failoverClientGone must run first: it records 499 when nothing was written.
+			if failoverClientGone(c) || errors.Is(err, context.Canceled) {
+				reqLog.Info("gateway.cc.forward_aborted_client_disconnected",
+					zap.Int64("account_id", account.ID),
+					zap.Error(err),
+				)
+				return
+			}
 			upstreamErrorAlreadyCommunicated := gatewayForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err)
 			wroteFallback := false
 			if !upstreamErrorAlreadyCommunicated {
@@ -481,6 +489,59 @@ func (h *GatewayHandler) handleCCFailoverExhausted(c *gin.Context, lastErr *serv
 			h.handleStreamingAwareError(c, lastErr.ClientStatusCode, string(service.ModelBindingRejectedReason), lastErr.ClientMessage, true)
 		} else {
 			h.chatCompletionsErrorResponse(c, lastErr.ClientStatusCode, string(service.ModelBindingRejectedReason), lastErr.ClientMessage)
+		}
+		return
+	}
+	if lastErr != nil && lastErr.Reason == service.CommandCodePlanRestrictedReason {
+		status := lastErr.ClientStatusCode
+		if status <= 0 {
+			status = http.StatusForbidden
+		}
+		msg := strings.TrimSpace(lastErr.ClientMessage)
+		if msg == "" {
+			msg = "Model unavailable on the selected plan"
+		}
+		service.SetOpsUpstreamError(c, status, msg, "")
+		if streamStarted {
+			h.handleStreamingAwareError(c, status, "permission_error", msg, true)
+		} else {
+			h.chatCompletionsErrorResponse(c, status, "permission_error", msg)
+		}
+		return
+	}
+	if lastErr != nil && lastErr.Reason == service.LanePricingUnavailableReason {
+		status := lastErr.ClientStatusCode
+		if status <= 0 {
+			status = http.StatusUnprocessableEntity
+		}
+		msg := strings.TrimSpace(lastErr.ClientMessage)
+		if msg == "" {
+			msg = "No applicable pricing is available for this model"
+		}
+		if streamStarted {
+			h.handleStreamingAwareError(c, status, string(service.LanePricingUnavailableReason), msg, true)
+		} else {
+			h.chatCompletionsErrorResponse(c, status, string(service.LanePricingUnavailableReason), msg)
+		}
+		return
+	}
+	if lastErr != nil && lastErr.Reason == service.LaneBudgetExceededReason {
+		status := lastErr.ClientStatusCode
+		if status <= 0 {
+			status = http.StatusServiceUnavailable
+		}
+		errType := "server_error"
+		if status == http.StatusTooManyRequests || status == http.StatusPaymentRequired {
+			errType = "rate_limit_error"
+		}
+		msg := strings.TrimSpace(lastErr.ClientMessage)
+		if msg == "" {
+			msg = "Request budget check unavailable"
+		}
+		if streamStarted {
+			h.handleStreamingAwareError(c, status, errType, msg, true)
+		} else {
+			h.chatCompletionsErrorResponse(c, status, errType, msg)
 		}
 		return
 	}

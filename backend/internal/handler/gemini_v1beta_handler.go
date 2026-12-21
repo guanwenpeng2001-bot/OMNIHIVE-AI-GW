@@ -379,7 +379,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 	for {
 		modelName = initialModel
 		selectionCtx := c.Request.Context()
-		if targets, ok := service.CompositeRouteTargetsFromContext(selectionCtx); ok && len(targets) > 1 {
+		if targets, ok := service.CompositeRouteTargetsFromContext(selectionCtx); ok && len(targets) > 0 {
 			// Only native Google transports accept a generateContent path. Never
 			// forward a compatible provider's key through the Google client.
 			var native []service.CompositeRouteTarget
@@ -395,8 +395,35 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			}
 			selectionCtx = service.WithCompositeTargetAdvancement(service.WithCompositeStickySession(service.WithCompositeRouteTargets(fs.compositeSelectionContext(selectionCtx), native), sessionKey))
 			target, found, targetErr := h.gatewayService.CompositeTargetForAttempt(selectionCtx, apiKey.GroupID)
-			if targetErr != nil || !found {
+			if targetErr != nil {
 				googleError(c, http.StatusServiceUnavailable, "No compatible model route available")
+				return
+			}
+			if !found {
+				if len(fs.FailedAccountIDs) > 0 {
+					action := fs.HandleSelectionExhausted(c.Request.Context())
+					switch action {
+					case FailoverContinue:
+						ctx := service.WithSingleAccountRetry(c.Request.Context(), true, h.metadataBridgeEnabled())
+						c.Request = c.Request.WithContext(ctx)
+						continue
+					case FailoverCanceled:
+						failoverClientGone(c)
+						return
+					default:
+						h.handleGeminiFailoverExhausted(c, fs.LastFailoverErr)
+						return
+					}
+				}
+				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, modelName, reqModel, service.PlatformGemini)
+				if !cls.ModelNotFound {
+					markOpsRoutingCapacityLimitedIfNoAvailable(c, service.ErrNoAvailableAccounts)
+				}
+				message := cls.Message
+				if !cls.ModelNotFound {
+					message = "No compatible model route available"
+				}
+				googleError(c, cls.Status, message)
 				return
 			}
 			selectionCtx = service.WithCompositeTargetSelectionContext(selectionCtx, target)
@@ -409,8 +436,15 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 				reqLog.Info("gemini.account_select_aborted_client_disconnected", zap.Error(err))
 				return
 			}
+			if errors.Is(err, service.ErrNoAvailableAccounts) || errors.Is(err, service.ErrNoAvailableCompactAccounts) {
+				if remaining, ok := service.RemainingCompositeTargets(selectionCtx); ok {
+					c.Request = c.Request.WithContext(remaining)
+					continue
+				}
+			}
 			if len(fs.FailedAccountIDs) == 0 {
-				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, modelName, modelName, service.PlatformGemini)
+				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, modelName, reqModel, service.PlatformGemini)
+				cls = classifySelectionFailureError(err, cls)
 				if !cls.ModelNotFound {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 				}
@@ -690,6 +724,30 @@ func parseGeminiModelAction(rest string) (model string, action string, err error
 func (h *GatewayHandler) handleGeminiFailoverExhausted(c *gin.Context, failoverErr *service.UpstreamFailoverError) {
 	if failoverErr != nil && failoverErr.Reason == service.ModelBindingRejectedReason {
 		googleError(c, failoverErr.ClientStatusCode, failoverErr.ClientMessage)
+		return
+	}
+	if failoverErr != nil && failoverErr.Reason == service.LanePricingUnavailableReason {
+		status := failoverErr.ClientStatusCode
+		if status <= 0 {
+			status = http.StatusUnprocessableEntity
+		}
+		msg := strings.TrimSpace(failoverErr.ClientMessage)
+		if msg == "" {
+			msg = "No applicable pricing is available for this model"
+		}
+		googleError(c, status, msg)
+		return
+	}
+	if failoverErr != nil && failoverErr.Reason == service.LaneBudgetExceededReason {
+		status := failoverErr.ClientStatusCode
+		if status <= 0 {
+			status = http.StatusServiceUnavailable
+		}
+		msg := strings.TrimSpace(failoverErr.ClientMessage)
+		if msg == "" {
+			msg = "Request budget check unavailable"
+		}
+		googleError(c, status, msg)
 		return
 	}
 	if failoverErr != nil && failoverErr.TPM != nil {

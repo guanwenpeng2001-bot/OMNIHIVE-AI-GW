@@ -121,6 +121,37 @@ func classifyNoAccountError(
 		return fallback
 	}
 
+	if targets, ok := service.InitialCompositeRouteTargetsFromContext(ctx); ok && len(targets) > 0 {
+		anyPoolAccounts := false
+		anyModelSupport := false
+		for _, target := range targets {
+			if !target.Enabled || strings.TrimSpace(target.TargetPlatform) == "" {
+				continue
+			}
+			targetModel := strings.TrimSpace(target.UpstreamModel)
+			if targetModel == "" {
+				targetModel = routingModel
+			}
+			result := diag.DiagnoseModelAvailabilityForPlatform(ctx, apiKey.GroupID, targetModel, target.TargetPlatform)
+			if result.HasAccountsInPool {
+				anyPoolAccounts = true
+			}
+			if result.HasModelSupport {
+				anyModelSupport = true
+				break
+			}
+		}
+		if anyPoolAccounts && !anyModelSupport {
+			return noAccountErrorClassification{
+				Status:        http.StatusNotFound,
+				ErrType:       "model_not_found",
+				Message:       fmt.Sprintf("Model %q is not supported by any configured account in this group", displayModel),
+				ModelNotFound: true,
+			}
+		}
+		return fallback
+	}
+
 	result := diag.DiagnoseModelAvailabilityForPlatform(ctx, apiKey.GroupID, routingModel, platform)
 	if result.HasAccountsInPool && !result.HasModelSupport {
 		return noAccountErrorClassification{

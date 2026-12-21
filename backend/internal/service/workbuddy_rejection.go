@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -70,8 +71,14 @@ func isCompositeCompatibility400(ctx context.Context, account *Account, upstream
 		if strings.HasPrefix(code, "provider_") {
 			return true
 		}
-		if gjson.ValidBytes(respBody) && gjson.GetBytes(respBody, "code").Int() != 0 && !workBuddyQuotaError(400, respBody) {
-			return true
+		if !workBuddyQuotaError(400, respBody) {
+			trimmed := bytes.TrimSpace(respBody)
+			if len(trimmed) == 0 || !gjson.ValidBytes(trimmed) {
+				return true
+			}
+			if gjson.GetBytes(trimmed, "code").Int() != 0 || strings.TrimSpace(gjson.GetBytes(trimmed, "msg").String()) != "" {
+				return true
+			}
 		}
 	}
 	for _, needle := range []string{

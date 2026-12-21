@@ -29,6 +29,9 @@ func (s *GeminiMessagesCompatService) handleUpstreamTransportError(ctx context.C
 	if errors.Is(err, ErrAccountModelUnsupported) {
 		return modelBindingRejectedFailover(requestContext, account, err, OpsUpstreamErrorEvent{}, geminiModelBindingRejectedBody)
 	}
+	if laneErr, ok := laneAdmissionFailoverError(ctx, requestContext, account, err, OpsUpstreamErrorEvent{}); ok {
+		return laneErr
+	}
 	if IsAttemptAdmissionError(err) {
 		return err
 	}
