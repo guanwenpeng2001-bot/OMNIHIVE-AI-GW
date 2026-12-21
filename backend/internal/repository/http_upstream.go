@@ -224,6 +224,7 @@ func (s *httpUpstreamService) Do(req *http.Request, proxyURL string, accountID i
 
 	// 执行请求
 	client := s.httpClientForUpstreamRequest(s.requestClient(entry, req), req)
+	client = httpClientWithUploadStallGuard(client)
 	client = httpClientWithGrokAccessDeniedFallback(client)
 	tracedRequest, classifyProxyFailure := traceProxyApplicationWrite(req, proxyURL)
 	resp, err := servertiming.Do(client, tracedRequest)
@@ -299,6 +300,7 @@ func (s *httpUpstreamService) DoWithTLS(req *http.Request, proxyURL string, acco
 	}
 
 	client := s.httpClientForUpstreamRequest(s.requestClient(entry, req), req)
+	client = httpClientWithUploadStallGuard(client)
 	client = httpClientWithGrokAccessDeniedFallback(client)
 	tracedRequest, classifyProxyFailure := traceProxyApplicationWrite(req, proxyURL)
 	resp, err := servertiming.Do(client, tracedRequest)

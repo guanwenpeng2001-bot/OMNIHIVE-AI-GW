@@ -1202,7 +1202,7 @@ func TestCodeAssistSynchronousThoughtAggregation(t *testing.T) {
 		{
 			name:        "thought then answer",
 			frames:      []string{`[{"text":"summary","thought":true}]`, `[{"text":"answer"}]`},
-			wantContent: `[{"type":"thinking","thinking":"summary"},{"type":"text","text":"answer"}]`,
+			wantContent: `[{"type":"thinking","thinking":"summary","signature":""},{"type":"text","text":"answer"}]`,
 		},
 		{
 			name: "interleaved signed thoughts, answer fragments and tool",

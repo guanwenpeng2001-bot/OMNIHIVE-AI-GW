@@ -22,10 +22,7 @@ func GeminiToMessages(geminiResp map[string]any, model, messageID string, includ
 						thought, _ := pm["thought"].(bool)
 						signature, _ := pm["thoughtSignature"].(string)
 						if thought && (text != "" || signature != "") {
-							block := map[string]any{"type": "thinking", "thinking": text}
-							if signature != "" {
-								block["signature"] = signature
-							}
+							block := map[string]any{"type": "thinking", "thinking": text, "signature": signature}
 							contentBlocks = append(contentBlocks, block)
 						} else if text != "" {
 							contentBlocks = append(contentBlocks, map[string]any{"type": "text", "text": text})

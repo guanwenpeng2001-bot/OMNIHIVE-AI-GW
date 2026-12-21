@@ -122,7 +122,7 @@ func TestTranslatedChatCacheHintOnlyAppliesToActualWire(t *testing.T) {
 		require.Equal(t, original.InputTokens, got.InputTokens)
 		require.Equal(t, original.OutputTokens, got.OutputTokens)
 	}
-	for _, platform := range []string{PlatformCursor, PlatformGemini} {
+	for _, platform := range []string{PlatformCursor, PlatformGemini, PlatformAntigravity} {
 		nativeCtx := withNativeLaneModel(t.Context(), &Account{ID: 7, Platform: platform}, "m")
 		require.Equal(t, 0, translatedChatEstimate(nativeCtx, 7, original).CacheCreationTokens)
 		require.Equal(t, 32000, translatedChatEstimate(nativeCtx, 8, original).CacheCreationTokens)
