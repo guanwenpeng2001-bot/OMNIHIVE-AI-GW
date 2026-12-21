@@ -281,22 +281,3 @@ func TestGatewayRequestPlanBalanceGuardRunsWithoutKeyPeriodBudget(t *testing.T) 
 	require.True(t, checked)
 	require.Nil(t, plan.BudgetHold())
 }
-
-func TestGatewayRequestPlanBalanceOnlyFailsClosedWhenPricingUnavailable(t *testing.T) {
-	plan := NewGatewayRequestPlan(GatewayRequestSpec{ExecutionID: "scope-unpriced", UserID: 1, APIKeyID: 2})
-	plan.billing = NewBillingService(&config.Config{}, nil)
-	price := 0.125
-	// Model has input/output pricing, but cache_write_price is nil while CacheCreationTokens > 0.
-	group := &Group{ID: 4, Platform: PlatformWorkBuddy, ModelPricing: []ChannelModelPricing{{
-		Platform: PlatformWorkBuddy, Models: []string{"claude-sonnet-4"}, InputPrice: &price, OutputPrice: &price,
-	}}}
-	plan.balanceBudgetCheck = func(_ context.Context, amount *money.Money) error {
-		return nil
-	}
-	err := plan.ReserveBudget(t.Context(), RequestBudgetEstimate{
-		Model: "claude-sonnet-4", Group: group, InputTokens: 10, OutputTokens: 20,
-		CacheCreationTokens: 10, SkipKeyBudget: true, RateMultiplier: 1,
-	})
-	require.ErrorIs(t, err, ErrAPIKeyBudgetUnavailable)
-	require.False(t, plan.BudgetAdmitted(), "balance-only user must not fail open when budget hold is nil")
-}

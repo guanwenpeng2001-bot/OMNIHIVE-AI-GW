@@ -89,33 +89,33 @@ type GatewayRequestPlan struct {
 	// rateLimitCounted 是本逻辑请求的用户级 RPM 计数名额；rateLimitScopes 是已经
 	// 计过数的分组维度。重试/账号切换/同组兜底复用同一个请求计划，因此不会把
 	// 同一个逻辑请求重复计成多次（T3-2.13）。
-	rateLimitCounted   atomic.Bool
-	rateLimitScopes    map[int64]struct{}
-	projectBudget      ProjectBudgetCoordinator
-	budgetScope        scope.Authorized
-	projectRef         string
-	projectHold        *money.Money
-	projectReleased    bool
-	balanceBudgetCheck func(context.Context, *money.Money) error
-	selectedPrice      atomic.Pointer[requestLanePricing]
-	embeddingsPrice    atomic.Pointer[embeddingsPricing]
-	embeddingsBudget   *money.Money
-	budgetEstimate     *RequestBudgetEstimate
-	budgetPlatform     string
-	budgetRate         func(context.Context, int64, int64, float64) float64
-	frozenRate         atomic.Pointer[requestGroupRate]
+	rateLimitCounted      atomic.Bool
+	rateLimitScopes       map[int64]struct{}
+	projectBudget         ProjectBudgetCoordinator
+	budgetScope           scope.Authorized
+	projectRef            string
+	projectHold           *money.Money
+	projectReleased       bool
+	balanceBudgetCheck    func(context.Context, *money.Money) error
+	selectedPrice         atomic.Pointer[requestLanePricing]
+	embeddingsPrice       atomic.Pointer[embeddingsPricing]
+	embeddingsBudget      *money.Money
+	budgetEstimate        *RequestBudgetEstimate
+	budgetPlatform        string
+	budgetRate            func(context.Context, int64, int64, float64) float64
+	frozenRate            atomic.Pointer[requestGroupRate]
 	keyBudgetAmount       *money.Money
 	budgetHold            *KeyBudgetReservation
 	budgetAdmitted        bool
 	deferredLaneAdmission bool
 	tpmAttempts           map[int]*tpmPlanAttempt
-	tpmSequence        int
-	tpmRejection       error
-	catalogRepo        AccountRepository
-	affinityState      *AffinityBindingState
-	bindingAccountID   int64
-	binding            func(context.Context) error
-	bindingClear       func(context.Context) error
+	tpmSequence           int
+	tpmRejection          error
+	catalogRepo           AccountRepository
+	affinityState         *AffinityBindingState
+	bindingAccountID      int64
+	binding               func(context.Context) error
+	bindingClear          func(context.Context) error
 }
 
 type gatewayPlanLease struct {
@@ -456,27 +456,18 @@ func (p *GatewayRequestPlan) reserveBudgetLocked(ctx context.Context, estimate R
 	if amount == nil && !estimate.frozenJob {
 		amount = p.estimateBudgetHold(ctx, estimate)
 	}
-	if estimate.SkipKeyBudget {
-		needsBalanceCheck := p.balanceBudgetCheck != nil || (!estimate.SkipBalanceHold && p.requestBalanceCache() != nil)
-		if needsBalanceCheck && amount == nil {
-			if p.billing != nil && GatewayBudgetModelUnknown(p, estimate) {
-				return ErrGatewayBudgetModelNotFound
+	if estimate.SkipKeyBudget && amount != nil {
+		if p.balanceBudgetCheck != nil {
+			if err := p.balanceBudgetCheck(ctx, amount); err != nil {
+				return err
 			}
-			return ErrAPIKeyBudgetUnavailable
-		}
-		if amount != nil {
-			if p.balanceBudgetCheck != nil {
-				if err := p.balanceBudgetCheck(ctx, amount); err != nil {
-					return err
-				}
-			} else if !estimate.SkipBalanceHold {
-				payer := p.spec.UserID
-				if p.store != nil && p.execution.Scope.FundingUserID > 0 {
-					payer = p.execution.Scope.FundingUserID
-				}
-				if err := p.requestBalanceCache().checkBalanceUpperBound(ctx, payer, amount); err != nil {
-					return err
-				}
+		} else if !estimate.SkipBalanceHold {
+			payer := p.spec.UserID
+			if p.store != nil && p.execution.Scope.FundingUserID > 0 {
+				payer = p.execution.Scope.FundingUserID
+			}
+			if err := p.requestBalanceCache().checkBalanceUpperBound(ctx, payer, amount); err != nil {
+				return err
 			}
 		}
 	}

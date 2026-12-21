@@ -295,4 +295,3 @@ func resolveAutoCacheWritePricing(ctx context.Context, billing *BillingService, 
 	}
 	return has5m, hasExplicit1h
 }
-

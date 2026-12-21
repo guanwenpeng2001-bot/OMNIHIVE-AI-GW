@@ -11,6 +11,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func applyChatCompletionsAnthropicAutoCache(
+	account *Account,
+	mappedModel string,
+	chatBody []byte,
+	anthropicReq *apicompat.AnthropicRequest,
+) {
+	applyChatCompletionsAnthropicAutoCacheWithPricing(context.Background(), nil, nil, account, mappedModel, chatBody, anthropicReq)
+}
+
 func TestApplyChatCompletionsAnthropicAutoCache(t *testing.T) {
 	t.Parallel()
 

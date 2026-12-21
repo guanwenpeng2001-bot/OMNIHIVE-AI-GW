@@ -15,30 +15,18 @@ func isClaudeAnthropicModel(model string) bool {
 	return strings.Contains(strings.ToLower(strings.TrimSpace(model)), "claude")
 }
 
-// applyChatCompletionsAnthropicAutoCache configures top-level automatic prompt
-// caching on an Anthropic Messages request converted from OpenAI Chat
-// Completions for Anthropic API-key upstreams serving Claude models.
+// applyChatCompletionsAnthropicAutoCacheWithPricing configures top-level
+// automatic prompt caching on an Anthropic Messages request converted from
+// OpenAI Chat Completions for Anthropic API-key upstreams serving Claude models,
+// gated on resolved cache-write pricing for the selected platform and model.
 //
 // OAuth/SetupToken accounts follow the Claude Code mimicry breakpoint pipeline,
 // and non-API-key upstreams (such as Vertex or Bedrock) or non-Claude models
 // are left untouched. If the incoming Chat Completions payload explicitly sets
 // top-level cache_control to null or false, automatic injection is skipped; if
 // it supplies an ephemeral cache_control object, that object (including its
-// trimmed ttl) is preserved.
-func applyChatCompletionsAnthropicAutoCache(
-	account *Account,
-	mappedModel string,
-	chatBody []byte,
-	anthropicReq *apicompat.AnthropicRequest,
-) {
-	applyChatCompletionsAnthropicAutoCacheWithPricing(context.Background(), nil, nil, account, mappedModel, chatBody, anthropicReq)
-}
-
-// applyChatCompletionsAnthropicAutoCacheWithPricing applies automatic prompt
-// caching only when the resolved tariff for the selected platform and model
-// prices cache writes. An explicit 1h TTL is preserved only when an explicit
-// 1h cache-write tariff is configured; otherwise it falls back to standard 5m
-// ephemeral caching so 1h writes are never silently under-billed at 5m rates.
+// trimmed ttl) is preserved only when an explicit 1h cache-write tariff is
+// configured (otherwise 1h falls back to standard 5m ephemeral caching).
 func applyChatCompletionsAnthropicAutoCacheWithPricing(
 	ctx context.Context,
 	billing *BillingService,
