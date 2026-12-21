@@ -89,33 +89,44 @@ type GatewayRequestPlan struct {
 	// rateLimitCounted 是本逻辑请求的用户级 RPM 计数名额；rateLimitScopes 是已经
 	// 计过数的分组维度。重试/账号切换/同组兜底复用同一个请求计划，因此不会把
 	// 同一个逻辑请求重复计成多次（T3-2.13）。
-	rateLimitCounted      atomic.Bool
-	rateLimitScopes       map[int64]struct{}
-	projectBudget         ProjectBudgetCoordinator
-	budgetScope           scope.Authorized
-	projectRef            string
-	projectHold           *money.Money
-	projectReleased       bool
-	balanceBudgetCheck    func(context.Context, *money.Money) error
-	selectedPrice         atomic.Pointer[requestLanePricing]
-	embeddingsPrice       atomic.Pointer[embeddingsPricing]
-	embeddingsBudget      *money.Money
-	budgetEstimate        *RequestBudgetEstimate
-	budgetPlatform        string
-	budgetRate            func(context.Context, int64, int64, float64) float64
-	frozenRate            atomic.Pointer[requestGroupRate]
-	keyBudgetAmount       *money.Money
-	budgetHold            *KeyBudgetReservation
-	budgetAdmitted        bool
-	deferredLaneAdmission bool
-	tpmAttempts           map[int]*tpmPlanAttempt
-	tpmSequence           int
-	tpmRejection          error
-	catalogRepo           AccountRepository
-	affinityState         *AffinityBindingState
-	bindingAccountID      int64
-	binding               func(context.Context) error
-	bindingClear          func(context.Context) error
+	rateLimitCounted          atomic.Bool
+	rateLimitScopes           map[int64]struct{}
+	projectBudget             ProjectBudgetCoordinator
+	budgetScope               scope.Authorized
+	projectRef                string
+	projectHold               *money.Money
+	projectReleased           bool
+	balanceBudgetCheck        func(context.Context, *money.Money) error
+	selectedPrice             atomic.Pointer[requestLanePricing]
+	embeddingsPrice           atomic.Pointer[embeddingsPricing]
+	embeddingsBudget          *money.Money
+	budgetEstimate            *RequestBudgetEstimate
+	budgetPlatform            string
+	budgetRate                func(context.Context, int64, int64, float64) float64
+	frozenRate                atomic.Pointer[requestGroupRate]
+	keyBudgetAmount           *money.Money
+	budgetHold                *KeyBudgetReservation
+	budgetAdmitted            bool
+	deferredLaneAdmission     bool
+	tpmAttempts               map[int]*tpmPlanAttempt
+	tpmSequence               int
+	tpmRejection              error
+	catalogRepo               AccountRepository
+	affinityState             *AffinityBindingState
+	bindingAccountID          int64
+	binding                   func(context.Context) error
+	bindingClear              func(context.Context) error
+	antigravityBare429Claimed atomic.Bool
+}
+
+// ClaimAntigravityBare429Cooldown atomically claims the single bare-429
+// cooldown slot for this logical request so one poison/oversized request
+// cannot cascade-cool-down an entire Antigravity account pool.
+func (p *GatewayRequestPlan) ClaimAntigravityBare429Cooldown() bool {
+	if p == nil {
+		return true
+	}
+	return p.antigravityBare429Claimed.CompareAndSwap(false, true)
 }
 
 type gatewayPlanLease struct {

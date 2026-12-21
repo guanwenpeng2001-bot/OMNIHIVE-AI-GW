@@ -337,6 +337,13 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	if err := replaceBody(StripEmptyTextBlocks(body)); err != nil {
 		return nil, err
 	}
+	// Pre-filter: replace structurally corrupt inline base64 images so a
+	// poisoned history does not trigger a permanent upstream 400.
+	if sanitized, changed := SanitizeCorruptBase64Images(body); changed {
+		if err := replaceBody(sanitized); err != nil {
+			return nil, err
+		}
+	}
 	// Pre-filter: strip web-search history blocks the upstream cannot accept
 	// (emulation-synthesized server_tool_use / web_search_tool_result always;
 	// genuine ones additionally for passback-required upstreams). See

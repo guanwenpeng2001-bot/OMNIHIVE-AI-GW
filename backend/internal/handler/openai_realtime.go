@@ -257,9 +257,14 @@ func (h *OpenAIGatewayHandler) openAIRealtimeDialError(c *gin.Context, err error
 	var upstream *service.UpstreamFailoverError
 	if errors.As(err, &upstream) && upstream.StatusCode >= 400 && upstream.StatusCode <= 599 {
 		service.SetOpsUpstreamError(c, upstream.StatusCode, "OpenAI realtime handshake rejected", "")
-		for _, name := range []string{"Retry-After", "X-Request-ID"} {
-			if value := upstream.ResponseHeaders.Get(name); value != "" {
-				c.Header(name, value)
+		if value := upstream.ResponseHeaders.Get("X-Request-ID"); value != "" {
+			c.Header("X-Request-ID", value)
+		}
+		// Retry-After is only meaningful for throttling (429) and temporary
+		// unavailability (503); long provider quotas are capped.
+		if upstream.StatusCode == 429 || upstream.StatusCode == 503 {
+			if value := service.ClampDownstreamRetryAfter(upstream.ResponseHeaders, retryAfterMaxSeconds(h.cfg)); value != "" {
+				c.Header("Retry-After", value)
 			}
 		}
 		if len(upstream.ResponseBody) > 0 {

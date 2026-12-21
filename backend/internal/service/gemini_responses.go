@@ -32,6 +32,7 @@ func validateGeminiTextReply(reply map[string]any) error {
 // ForwardAsResponses reuses the Gemini Messages transport and converters; only
 // the client envelope changes. Forward remains the sole retry/credential owner.
 func (s *GeminiMessagesCompatService) ForwardAsResponses(ctx context.Context, c *gin.Context, account *Account, body []byte, callerModel string) (*ForwardResult, error) {
+	body, _ = SanitizeCorruptBase64Images(body)
 	normalized, _, err := normalizeOpenAIResponsesLegacyIngress(body)
 	if err != nil {
 		writeResponsesError(c, 400, "invalid_request_error", err.Error())

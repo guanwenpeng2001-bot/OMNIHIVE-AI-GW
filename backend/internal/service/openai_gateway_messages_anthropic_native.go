@@ -74,6 +74,9 @@ func (s *OpenAIGatewayService) forwardAnthropicViaNativeAnthropicEndpoint(
 	// 与 Anthropic 平台 passthrough 相同的 pre-filter：剥离空文本块与上游
 	// 无法接受的 web-search 历史块（GLM/Kimi/DeepSeek 对 server_tool_use 400）。
 	body = StripEmptyTextBlocks(body)
+	if sanitized, changed := SanitizeCorruptBase64Images(body); changed {
+		body = sanitized
+	}
 	body = FilterWebSearchHistoryBlocks(body, upstreamModel)
 	strippedCacheControl := false
 	if wireBodyHasCacheControl(body) && shouldStripUnpricedCacheControl(ctx, s.billingService, s.channelService, account.Platform, upstreamModel, nil) {

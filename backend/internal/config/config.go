@@ -1152,6 +1152,11 @@ type GatewayConfig struct {
 	// Antigravity 429 fallback 限流时间（分钟），解析重置时间失败时使用
 	AntigravityFallbackCooldownMinutes int `mapstructure:"antigravity_fallback_cooldown_minutes"`
 
+	// RetryAfterMaxSeconds caps downstream Retry-After headers forwarded from
+	// upstream 429 responses (default 300 seconds). Internal account cooldowns
+	// always keep the full uncapped upstream reset window.
+	RetryAfterMaxSeconds int `mapstructure:"retry_after_max_seconds"`
+
 	// Scheduling: 账号调度相关配置
 	Scheduling GatewaySchedulingConfig `mapstructure:"scheduling"`
 

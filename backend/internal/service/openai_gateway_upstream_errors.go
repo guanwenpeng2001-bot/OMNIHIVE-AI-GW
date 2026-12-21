@@ -745,6 +745,13 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		statusCode = http.StatusTooManyRequests
 		errType = "rate_limit_error"
 		errMsg = "Upstream rate limit exceeded, please retry later"
+		maxRetryAfter := DefaultMaxDownstreamRetryAfterSeconds
+		if s.cfg != nil && s.cfg.Gateway.RetryAfterMaxSeconds > 0 {
+			maxRetryAfter = s.cfg.Gateway.RetryAfterMaxSeconds
+		}
+		if clamped := ClampDownstreamRetryAfter(resp.Header, maxRetryAfter); clamped != "" {
+			c.Header("Retry-After", clamped)
+		}
 	default:
 		statusCode = http.StatusBadGateway
 		errType = "upstream_error"

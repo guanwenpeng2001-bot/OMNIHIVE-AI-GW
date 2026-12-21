@@ -1057,3 +1057,33 @@ func TestAntigravityPartialStreamDoesNotEmitSuccess(t *testing.T) {
 		})
 	}
 }
+
+func TestAntigravityCompatNoContentClassification(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("pre-forward keepalive bytes keep the attempt replaceable", func(t *testing.T) {
+		c, _ := newAntigravityCompatContext(http.MethodPost, "/v1/chat/completions", nil)
+		_, _ = c.Writer.Write([]byte(": keepalive\n\n"))
+		writer := newAntigravityClientWriter(c.Writer, c.Writer, "test")
+		session := newAntigravityCompatStreamSession("gemini-3.1-pro-high", time.Now(), newAntigravityChatStreamAdapter("gemini-3.1-pro-high", true), writer)
+		session.ctx = c
+		require.False(t, writer.Written())
+		err := session.noContentError()
+		var failoverErr *UpstreamFailoverError
+		require.ErrorAs(t, err, &failoverErr)
+	})
+
+	t.Run("frames already emitted by this writer end with a terminal error", func(t *testing.T) {
+		c, recorder := newAntigravityCompatContext(http.MethodPost, "/v1/responses", nil)
+		writer := newAntigravityClientWriter(c.Writer, c.Writer, "test")
+		adapter := newAntigravityResponsesStreamAdapter("gemini-3.1-pro-high")
+		session := newAntigravityCompatStreamSession("gemini-3.1-pro-high", time.Now(), adapter, writer)
+		session.ctx = c
+		require.True(t, writer.Write([]byte(": ping\n\n")))
+		require.True(t, writer.Written())
+		err := session.noContentError()
+		require.ErrorIs(t, err, errAntigravityCommittedNoContent)
+		require.True(t, IsResponseCommitted(c))
+		requireAntigravityResponsesFailure(t, recorder.Body.String(), "empty_stream")
+	})
+}

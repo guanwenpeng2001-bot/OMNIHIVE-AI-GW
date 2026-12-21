@@ -257,6 +257,11 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			originalModel = reqModel
 		}
 	}
+	if sanitizedBody, changed := SanitizeCorruptBase64Images(body); changed {
+		body = sanitizedBody
+		originalBody = sanitizedBody
+		requestView = newOpenAIRequestView(sanitizedBody)
+	}
 
 	compatMessagesBridge := isOpenAICompatMessagesBridgeBody(body)
 	setOpenAICompatMessagesBridgeContext(c, compatMessagesBridge)

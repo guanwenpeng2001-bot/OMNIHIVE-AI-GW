@@ -33,6 +33,7 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	promptCacheKey string,
 	defaultMappedModel string,
 ) (forwarded *OpenAIForwardResult, forwardErr error) {
+	body, _ = SanitizeCorruptBase64Images(body)
 	bound, bindErr := bindCompatibleRequest(ctx, account, "messages", resolveOpenAIForwardModel(account, gjson.GetBytes(body, "model").String(), defaultMappedModel))
 	if bindErr != nil {
 		return nil, bindErr
