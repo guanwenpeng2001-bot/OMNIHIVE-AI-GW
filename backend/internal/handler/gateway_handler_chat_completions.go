@@ -436,7 +436,8 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 					return
 				}
 			}
-			if errors.Is(err, context.Canceled) || failoverClientGone(c) {
+			// failoverClientGone must run first: it records 499 when nothing was written.
+			if failoverClientGone(c) || errors.Is(err, context.Canceled) {
 				reqLog.Info("gateway.cc.forward_aborted_client_disconnected",
 					zap.Int64("account_id", account.ID),
 					zap.Error(err),

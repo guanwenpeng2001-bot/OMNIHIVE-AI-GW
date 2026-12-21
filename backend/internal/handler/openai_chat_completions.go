@@ -454,7 +454,7 @@ func (h *OpenAIGatewayHandler) chatCompletions(c *gin.Context, native service.Qi
 					)
 					continue
 				}
-				if errors.Is(err, context.Canceled) || failoverClientGone(c) || (result != nil && result.ClientDisconnect) {
+				if failoverClientGone(c) || errors.Is(err, context.Canceled) || (result != nil && result.ClientDisconnect) {
 					reqLog.Info("openai_chat_completions.forward_aborted_client_disconnected",
 						zap.Int64("account_id", account.ID),
 						zap.Error(err),

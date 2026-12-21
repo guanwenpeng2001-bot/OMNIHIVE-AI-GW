@@ -354,9 +354,14 @@ func (s *OpenAIGatewayService) normalizeWorkBuddyResponse(ctx context.Context, a
 	_ = resp.Body.Close()
 	if err != nil {
 		var upstream *workBuddyStreamError
-		if errors.As(err, &upstream) && !upstream.generated {
+		if errors.As(err, &upstream) {
+			// The aggregated body has not reached the client, so a quota or
+			// account error may still fail over. Only an error before any
+			// generated frame proves the upstream did not produce billable work.
 			if failure := s.workBuddyFailover(ctx, a, resp, upstream.payload); failure != nil {
-				GatewayRequestPlanFromContext(ctx).MarkLastAttemptPreGenerationRejected()
+				if !upstream.generated {
+					GatewayRequestPlanFromContext(ctx).MarkLastAttemptPreGenerationRejected()
+				}
 				return nil, failure
 			}
 		}

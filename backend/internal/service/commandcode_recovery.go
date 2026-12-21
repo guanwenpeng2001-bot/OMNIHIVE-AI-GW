@@ -58,7 +58,7 @@ func (s *RateLimitService) handleCommandCodeError(ctx context.Context, account *
 		// recording a model-scoped cooldown prevents immediately re-selecting
 		// the same lower-plan account for that model.
 		if status == http.StatusForbidden && commandCodePlanError(status, body) != "" {
-			if model := strings.TrimSpace(firstRequestedModel(requestedModel)); model != "" && s.accountRepo != nil {
+			if model := tempUnschedulableModel(ctx, requestedModel); model != "" && s.accountRepo != nil {
 				until := time.Now().Add(30 * time.Minute)
 				if err := s.accountRepo.SetModelRateLimit(ctx, account.ID, model, until, "commandcode_model_not_in_plan"); err != nil {
 					slog.Warn("commandcode_plan_model_cooldown_failed", "account_id", account.ID, "model", model, "error", err)
