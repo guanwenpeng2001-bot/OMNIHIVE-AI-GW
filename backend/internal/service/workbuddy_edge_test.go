@@ -172,3 +172,20 @@ func TestWorkBuddyMonitorStreamingAdapter(t *testing.T) {
 	require.Len(t, tiers, 1)
 	require.Equal(t, 20.0, tiers[0].UsedPercent)
 }
+
+func TestPrepareWorkBuddyChatSanitizesClaudeCodeSystemPreamble(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{"string", `"You are Claude Code, Anthropic's official CLI for Claude."`},
+		{"array", `[{"type":"text","text":"You are Claude Code, Anthropic's official CLI for Claude."}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wire, err := prepareWorkBuddyChat([]byte(`{"messages":[{"role":"system","content":` + tc.content + `},{"role":"user","content":"hello"}]}`))
+			require.NoError(t, err)
+			require.NotContains(t, string(wire), "Anthropic's official CLI for Claude")
+			require.Contains(t, string(wire), "Anthropic official CLI for Claude")
+		})
+	}
+}

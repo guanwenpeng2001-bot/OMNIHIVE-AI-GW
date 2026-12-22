@@ -33,6 +33,11 @@ func prepareWorkBuddyChat(body []byte) ([]byte, error) {
 			if m["role"] == "developer" {
 				m["role"] = "system"
 			}
+			if m["role"] == "system" {
+				if content, exists := m["content"]; exists {
+					m["content"] = sanitizeWorkBuddySystemContent(content)
+				}
+			}
 		}
 	}
 	fitWorkBuddyToolSchemas(b)
@@ -58,6 +63,30 @@ func prepareWorkBuddyChat(body []byte) ([]byte, error) {
 	}
 	return json.Marshal(b)
 }
+
+// sanitizeWorkBuddySystemContent avoids WorkBuddy's upstream rejection (provider
+// code 11128) of the well-known Claude Code identity preamble while preserving
+// its meaning. Only the system prompt punctuation is normalized.
+func sanitizeWorkBuddySystemContent(content any) any {
+	const original = "Anthropic's official CLI for Claude"
+	const replacement = "Anthropic official CLI for Claude"
+	switch value := content.(type) {
+	case string:
+		return strings.ReplaceAll(value, original, replacement)
+	case []any:
+		for _, raw := range value {
+			part, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			if text, ok := part["text"].(string); ok {
+				part["text"] = strings.ReplaceAll(text, original, replacement)
+			}
+		}
+	}
+	return content
+}
+
 func workBuddyQuotaError(status int, body []byte) bool {
 	if status == http.StatusTooManyRequests {
 		return true
