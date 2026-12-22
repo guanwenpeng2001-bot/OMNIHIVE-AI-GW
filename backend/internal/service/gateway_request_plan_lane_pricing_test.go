@@ -8,6 +8,7 @@ import (
 
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/config"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/core/money"
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/core/scope"
 	"github.com/stretchr/testify/require"
 )
 
@@ -256,6 +257,9 @@ func TestCompositeFreeStartCanFailOverToPaidLane(t *testing.T) {
 	plan.catalogRepo = &mockAccountRepoForPlatform{accountsByID: map[int64]*Account{free.ID: free, official.ID: official}}
 	plan.budgetPlatform = PlatformComposite
 	plan.budgetEstimate = &RequestBudgetEstimate{Group: group, InputTokens: 1000, OutputTokens: 1000, SkipKeyBudget: true}
+	// Production wiring attaches a project-budget coordinator to every request;
+	// without a persisted project hold it must not block the paid failover.
+	plan.projectBudget = noHoldProjectBudgetCoordinator{}
 	baseCtx := WithGatewayRequestPlan(t.Context(), plan)
 	baseCtx = WithCompositeRouteTargets(baseCtx, []CompositeRouteTarget{
 		{TargetPlatform: PlatformOpenCodeGo, UpstreamModel: freeModel, Enabled: true},
@@ -305,4 +309,14 @@ func TestCompositeFreeStartPaidUpgradeHonorsBalanceCheck(t *testing.T) {
 
 	paidCtx := withTPMWire(WithResolvedTargetPlatform(baseCtx, official.Platform), []byte(`{"model":"deepseek-flash"}`), "/v1/chat/completions")
 	require.ErrorIs(t, plan.admitPublicModelLane(paidCtx, official.ID), ErrAPIKeyBudgetInsufficientBalance)
+}
+
+type noHoldProjectBudgetCoordinator struct{}
+
+func (noHoldProjectBudgetCoordinator) ReserveProjectBudget(context.Context, scope.Authorized, string, *money.Money) (bool, error) {
+	return false, nil
+}
+
+func (noHoldProjectBudgetCoordinator) ReleaseProjectBudget(context.Context, scope.Authorized, string) error {
+	return nil
 }

@@ -193,7 +193,7 @@ func (p *GatewayRequestPlan) admitPublicModelLane(ctx context.Context, accountID
 func (p *GatewayRequestPlan) admitCompositeFreeLaneUpgrade(ctx context.Context, estimate RequestBudgetEstimate, composite bool, lane requestLanePricing, previous *requestLanePricing, amount *money.Money) (*money.Money, error) {
 	if !composite || estimate.Group == nil || previous == nil || previous.amount == nil || amount == nil ||
 		previous.amount.Amount().Compare(money.Amount{}) != 0 || amount.Amount().Compare(money.Amount{}) <= 0 ||
-		!estimate.SkipKeyBudget || p.budgetHold != nil || p.projectBudget != nil || p.projectHold != nil {
+		!estimate.SkipKeyBudget || p.budgetHold != nil || p.projectHold != nil {
 		return nil, ErrAPIKeyBudgetUnavailable
 	}
 	ceiling := amount
