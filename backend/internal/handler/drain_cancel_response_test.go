@@ -67,6 +67,7 @@ func TestFailoverClientGone_DrainReturnsRetryable503(t *testing.T) {
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil).WithContext(ctx)
 
 		require.True(t, failoverClientGone(c))
+		c.Writer.WriteHeaderNow()
 		require.Equal(t, statusClientClosedRequest, rec.Code)
 		require.Empty(t, rec.Header().Get("Retry-After"))
 		require.Empty(t, rec.Body.String())

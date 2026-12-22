@@ -40,6 +40,7 @@ func TestAbortCompositeRouteResolution_DrainReturns503AndClientCancelReturns499(
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil).WithContext(ctx)
 
 		abortCompositeRouteResolution(c, 4, context.Canceled)
+		c.Writer.WriteHeaderNow()
 		require.True(t, c.IsAborted())
 		require.Equal(t, 499, rec.Code)
 		require.Empty(t, rec.Header().Get("Retry-After"))
