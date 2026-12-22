@@ -17,3 +17,8 @@ exceptions:
     severity: high
     mitigation: "Transitive dependency of vue-i18n 9.14.5 with no 9.x patch; untrusted translation parameters are never bound to iframe srcdoc."
     expires_on: "2027-06-30"
+  - package: parse5
+    advisory: GHSA-wp8c-jm64-5g84
+    severity: high
+    mitigation: "Transitive dependency of the icon and build toolchain (rehype/hast and jsdom); parse5 8.1.1 requires a major-version cascade across those packages, and OmniHive does not parse untrusted HTML with it directly."
+    expires_on: "2027-06-30"
