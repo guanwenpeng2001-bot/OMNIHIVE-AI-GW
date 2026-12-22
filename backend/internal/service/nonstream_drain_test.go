@@ -4,6 +4,8 @@ package service
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -11,60 +13,90 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type nonStreamDrainTestKey struct{}
+func TestNonStreamDrainController(t *testing.T) {
+	ctx, drain := WithNonStreamDrain(context.Background(), 40*time.Millisecond)
+	require.Same(t, drain, NonStreamDrainFromContext(ctx))
+	require.Equal(t, 40*time.Millisecond, drain.Timeout())
 
-func TestWithNonStreamClientDisconnectDrain(t *testing.T) {
-	t.Run("client_cancel_starts_bounded_drain", func(t *testing.T) {
-		parent, cancelParent := context.WithCancel(context.WithValue(context.Background(), nonStreamDrainTestKey{}, "kept"))
-		ctx, release := WithNonStreamClientDisconnectDrain(parent, 40*time.Millisecond)
-		defer release()
+	var callbacks int
+	drain.Start(func() { callbacks++ })
+	require.False(t, drain.TimedOut())
+	select {
+	case <-drain.Done():
+	case <-time.After(time.Second):
+		t.Fatal("drain timer did not fire")
+	}
+	require.True(t, drain.TimedOut())
+	require.Equal(t, 1, callbacks)
+	drain.Start(func() { callbacks++ })
+	require.Equal(t, 2, callbacks, "late callback must run immediately after timeout")
+	drain.Release()
 
-		cancelParent()
-		require.NoError(t, ctx.Err(), "client cancel must not abort the upstream drain immediately")
-		require.Equal(t, "kept", ctx.Value(nonStreamDrainTestKey{}))
+	// Release before expiry cancels the timer and suppresses callbacks.
+	_, released := WithNonStreamDrain(context.Background(), 25*time.Millisecond)
+	ran := false
+	released.Start(func() { ran = true })
+	released.Release()
+	time.Sleep(60 * time.Millisecond)
+	require.False(t, ran)
+	require.False(t, released.TimedOut())
+}
 
-		select {
-		case <-ctx.Done():
-		case <-time.After(time.Second):
-			t.Fatal("bounded drain timeout did not fire")
-		}
-		require.True(t, IsNonStreamClientDisconnectDrainTimeout(ctx))
-	})
+func TestAttemptExecutionContext_NonStreamDrainSurvivesClientDisconnect(t *testing.T) {
+	admission := process.NewAdmission()
+	handlerCtxCh := make(chan context.Context, 1)
+	h := admission.Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handlerCtxCh <- r.Context()
+		<-r.Context().Done()
+	}))
+	reqCtx, cancelReq := context.WithCancel(context.Background())
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(reqCtx)
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		h.ServeHTTP(httptest.NewRecorder(), req)
+	}()
 
-	t.Run("server_drain_propagates_promptly", func(t *testing.T) {
-		parent, cancelParent := context.WithCancelCause(context.Background())
-		ctx, release := WithNonStreamClientDisconnectDrain(parent, time.Minute)
-		defer release()
+	handlerCtx := <-handlerCtxCh
+	drainCtx, drain := WithNonStreamDrain(handlerCtx, 60*time.Millisecond)
+	defer drain.Release()
+	cancelReq()
+	select {
+	case <-handlerCtx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("client disconnect did not cancel the handler context")
+	}
+	require.True(t, process.ClientDisconnected(handlerCtx))
 
-		cancelParent(process.ErrDraining)
-		select {
-		case <-ctx.Done():
-		case <-time.After(time.Second):
-			t.Fatal("server drain did not propagate")
-		}
-		require.True(t, process.IsDraining(ctx))
-	})
+	upstreamCtx, release := AttemptExecutionContext(drainCtx)
+	defer release()
+	require.NoError(t, upstreamCtx.Err(), "client disconnect must not abort non-stream upstream immediately")
+	time.Sleep(15 * time.Millisecond)
+	require.NoError(t, upstreamCtx.Err())
+	select {
+	case <-upstreamCtx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("bounded drain context did not cancel")
+	}
+	<-served
+}
 
-	t.Run("parent_deadline_propagates", func(t *testing.T) {
-		parent, cancelParent := context.WithTimeout(context.Background(), 25*time.Millisecond)
-		defer cancelParent()
-		ctx, release := WithNonStreamClientDisconnectDrain(parent, time.Minute)
-		defer release()
-
-		select {
-		case <-ctx.Done():
-		case <-time.After(time.Second):
-			t.Fatal("parent deadline did not propagate")
-		}
-		require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)
-	})
-
-	t.Run("release_stops_pending_drain_timer", func(t *testing.T) {
-		parent, cancelParent := context.WithCancel(context.Background())
-		ctx, release := WithNonStreamClientDisconnectDrain(parent, 25*time.Millisecond)
-		cancelParent()
-		release()
-		time.Sleep(60 * time.Millisecond)
-		require.False(t, IsNonStreamClientDisconnectDrainTimeout(ctx))
-	})
+func TestAttemptExecutionContext_InternalCancelStaysPrompt(t *testing.T) {
+	parent, cancelParent := context.WithCancel(context.Background())
+	ctx, drain := WithNonStreamDrain(parent, time.Minute)
+	defer drain.Release()
+	var upstreamCtx context.Context
+	h := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+	_ = h
+	// Simulate an internal/restore-fence cancellation without a client disconnect signal.
+	cancelParent()
+	var cancel context.CancelFunc
+	upstreamCtx, cancel = AttemptExecutionContext(ctx)
+	defer cancel()
+	select {
+	case <-upstreamCtx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("internal cancellation must abort upstream promptly")
+	}
+	require.False(t, drain.TimedOut())
 }

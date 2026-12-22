@@ -19,10 +19,76 @@ import (
 // Service Unavailable instead of misclassifying it as client-closed 499.
 var ErrDraining = errors.New("server draining")
 
+type serverDrainKey struct{}
+type clientDisconnectKey struct{}
+
+type clientDisconnectState struct {
+	mu           sync.Mutex
+	disconnected bool
+	done         chan struct{}
+	once         sync.Once
+}
+
+func newClientDisconnectState() *clientDisconnectState {
+	return &clientDisconnectState{done: make(chan struct{})}
+}
+
+func (s *clientDisconnectState) mark() {
+	if s == nil {
+		return
+	}
+	s.once.Do(func() {
+		s.mu.Lock()
+		s.disconnected = true
+		close(s.done)
+		s.mu.Unlock()
+	})
+}
+
+// ClientDisconnected reports whether the inbound client connection that
+// originated ctx has gone away. Admission.Wrap marks this before cancelling the
+// request context, so internal/restore-fence cancellations stay distinct.
+func ClientDisconnected(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	state, _ := ctx.Value(clientDisconnectKey{}).(*clientDisconnectState)
+	if state == nil {
+		return false
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	return state.disconnected
+}
+
+// ServerDrainDone returns a channel closed when the server's graceful drain
+// begins for the request that owns ctx. It remains usable after multiple
+// cancellation sources (e.g. a client disconnect followed by server drain).
+func ServerDrainDone(ctx context.Context) <-chan struct{} {
+	if ctx == nil {
+		return nil
+	}
+	done, _ := ctx.Value(serverDrainKey{}).(<-chan struct{})
+	return done
+}
+
 // IsDraining reports whether ctx was canceled by server graceful shutdown
 // rather than by the remote client disconnecting.
 func IsDraining(ctx context.Context) bool {
-	return ctx != nil && errors.Is(context.Cause(ctx), ErrDraining)
+	if ctx == nil {
+		return false
+	}
+	if errors.Is(context.Cause(ctx), ErrDraining) {
+		return true
+	}
+	if done := ServerDrainDone(ctx); done != nil {
+		select {
+		case <-done:
+			return true
+		default:
+		}
+	}
+	return false
 }
 
 // net/http.Shutdown does not join hijacked handlers. Track the handler lifetime
@@ -114,19 +180,22 @@ func writeOverloadResponse(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(envelope)
 }
 
+func writePayloadTooLargeResponse(w http.ResponseWriter, r *http.Request) {
+	status, envelope := gatewayerror.Envelope(gatewayerror.Protocol(r), http.StatusRequestEntityTooLarge, "request_too_large", "Request body exceeds the configured ingress memory budget")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	if r != nil && r.ProtoMajor == 1 {
+		w.Header().Set("Connection", "close")
+	}
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(envelope)
+}
+
 func (a *Admission) Wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r != nil && (r.Method == http.MethodGet || r.Method == http.MethodHead) && isProbePath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
-		}
-		if a.BodyMemory != nil && r != nil && r.ContentLength > 0 {
-			releaseBody, ok := a.BodyMemory.TryReserve(r.ContentLength)
-			if !ok {
-				writeOverloadResponse(w, r)
-				return
-			}
-			defer releaseBody()
 		}
 		lifetime, release, ok := a.Acquire()
 		if !ok {
@@ -134,21 +203,77 @@ func (a *Admission) Wrap(next http.Handler) http.Handler {
 			return
 		}
 		defer release()
-		ctx, cancel := context.WithCancelCause(r.Context())
-		stop := context.AfterFunc(lifetime, func() { cancel(ErrDraining) })
+
+		parent := r.Context()
+		base := context.WithoutCancel(parent)
+		lifeCtx := base
+		var stopDeadline context.CancelFunc
+		if deadline, ok := parent.Deadline(); ok {
+			lifeCtx, stopDeadline = context.WithDeadlineCause(base, deadline, context.DeadlineExceeded)
+		}
+		ctx, cancel := context.WithCancelCause(lifeCtx)
+		signal := newClientDisconnectState()
+		ctx = context.WithValue(ctx, clientDisconnectKey{}, signal)
+		ctx = context.WithValue(ctx, serverDrainKey{}, (<-chan struct{})(lifetime.Done()))
+		stopDrain := context.AfterFunc(lifetime, func() { cancel(ErrDraining) })
 		if lifetime.Err() != nil {
 			cancel(ErrDraining)
 		}
+		stopClient := context.AfterFunc(parent, func() {
+			// Mark the explicit client-disconnect signal before cancelling the
+			// derived context so drain classification never observes a bare
+			// cancellation without knowing its source.
+			if parent.Err() == context.Canceled {
+				signal.mark()
+			}
+			cause := context.Cause(parent)
+			if cause == nil {
+				cause = parent.Err()
+			}
+			if cause == nil {
+				cause = context.Canceled
+			}
+			cancel(cause)
+		})
+		if parent.Err() != nil {
+			stopClient()
+			if parent.Err() == context.Canceled {
+				signal.mark()
+			}
+			cause := context.Cause(parent)
+			if cause == nil {
+				cause = parent.Err()
+			}
+			if cause == nil {
+				cause = context.Canceled
+			}
+			cancel(cause)
+		}
 		defer func() {
-			stop()
+			stopClient()
+			stopDrain()
 			cancel(nil)
+			if stopDeadline != nil {
+				stopDeadline()
+			}
 			if c, ok := ctx.Value(connKey{}).(net.Conn); ok {
 				a.mu.Lock()
 				delete(a.hijacked, c)
 				a.mu.Unlock()
 			}
 		}()
-		next.ServeHTTP(w, r.WithContext(ctx))
+
+		req := r.WithContext(ctx)
+		if a.BodyMemory != nil {
+			reservation := httputil.NewBodyMemoryReservation(a.BodyMemory)
+			if r.ContentLength > 0 && r.ContentLength > reservation.Limit() {
+				writePayloadTooLargeResponse(w, r)
+				return
+			}
+			defer reservation.Release()
+			req = httputil.BindRequestBodyMemory(req, reservation)
+		}
+		next.ServeHTTP(w, req)
 	})
 }
 

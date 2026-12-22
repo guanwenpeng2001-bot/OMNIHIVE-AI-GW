@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	process "github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/modules/runtime"
@@ -117,23 +116,22 @@ func TestGatewayRequestPlanAdapterLifecycleFixtures(t *testing.T) {
 	}
 }
 
-func TestGatewayRequestPlanNonStreamClientDisconnectDrain(t *testing.T) {
+func TestGatewayRequestPlanNonStreamAttachesDrainController(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	parent, cancelParent := context.WithCancel(context.Background())
-	c.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil).WithContext(parent)
+	c.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil).WithContext(context.Background())
 	finalize := beginRegisteredGatewayRequestPlan(c, &service.OpenAIGatewayService{}, &service.APIKey{ID: 2, UserID: 1}, "fixture-model", "chat_completions", 3, nil, true)
 	planCtx := c.Request.Context()
-	plan := service.GatewayRequestPlanFromContext(planCtx)
-	require.NotNil(t, plan)
-
-	cancelParent()
-	time.Sleep(15 * time.Millisecond)
-	require.NoError(t, planCtx.Err(), "client disconnect must not cancel a non-stream request immediately")
-
+	require.NotNil(t, service.GatewayRequestPlanFromContext(planCtx))
+	require.NotNil(t, service.NonStreamDrainFromContext(planCtx))
+	require.NoError(t, planCtx.Err(), "non-stream handlers must still observe the live request context")
 	finalize()
-	require.True(t, plan.State().Finalized)
-	require.False(t, plan.State().Canceled)
+
+	streamCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	streamCtx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil).WithContext(context.Background())
+	streamFinalize := beginRegisteredGatewayRequestPlan(streamCtx, &service.OpenAIGatewayService{}, &service.APIKey{ID: 2, UserID: 1}, "fixture-model", "chat_completions", 3, nil, false)
+	require.Nil(t, service.NonStreamDrainFromContext(streamCtx.Request.Context()))
+	streamFinalize()
 }
 
 func TestGatewayRequestPlanDrainDoesNotMarkClientCanceled(t *testing.T) {

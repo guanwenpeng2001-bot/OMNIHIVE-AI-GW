@@ -1158,12 +1158,13 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 	var parser openAICompatSSEFrameParser
 	pendingEventLines := 0
 	var pendingEventWeight int64
-
-	for {
+	defer func() {
 		if pendingEventWeight > 0 {
 			queueBudget.release(pendingEventWeight)
-			pendingEventWeight = 0
 		}
+	}()
+
+	for {
 		if clientDisconnected || c.Request.Context().Err() != nil {
 			clientDisconnected = true
 			return resultWithUsage(), context.Canceled
@@ -1185,7 +1186,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 				return missingTerminalErr()
 			}
 			if ev.weight > 0 {
-				pendingEventWeight = ev.weight
+				pendingEventWeight += ev.weight
 			}
 			if ev.err != nil {
 				handleScanErr(ev.err)
@@ -1213,6 +1214,10 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			}
 			if processFrame(frame) {
 				return finalizeStream()
+			}
+			if pendingEventWeight > 0 {
+				queueBudget.release(pendingEventWeight)
+				pendingEventWeight = 0
 			}
 
 		case <-intervalCh:

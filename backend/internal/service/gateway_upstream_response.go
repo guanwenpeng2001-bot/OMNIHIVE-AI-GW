@@ -1031,11 +1031,12 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 
 	defer func() { _ = resp.Body.Close() }()
 	var pendingEventWeight int64
-	for {
+	defer func() {
 		if pendingEventWeight > 0 {
 			queueBudget.release(pendingEventWeight)
-			pendingEventWeight = 0
 		}
+	}()
+	for {
 		if clientDisconnected || ctx.Err() != nil {
 			return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, context.Canceled
 		}
@@ -1051,7 +1052,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, nil
 			}
 			if ev.weight > 0 {
-				pendingEventWeight = ev.weight
+				pendingEventWeight += ev.weight
 			}
 			if ev.err != nil {
 				if sawTerminalEvent {
@@ -1088,6 +1089,10 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 
 			if trimmed == "" {
 				if len(pendingEventLines) == 0 {
+					if pendingEventWeight > 0 {
+						queueBudget.release(pendingEventWeight)
+						pendingEventWeight = 0
+					}
 					continue
 				}
 
@@ -1122,6 +1127,10 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 							mergeSSEUsagePatch(usage, usagePatch)
 						}
 					}
+				}
+				if pendingEventWeight > 0 {
+					queueBudget.release(pendingEventWeight)
+					pendingEventWeight = 0
 				}
 				continue
 			}
