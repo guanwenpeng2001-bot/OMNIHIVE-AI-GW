@@ -4,6 +4,15 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.25 - 2026-12-22
+
+### Fixed
+
+- Return retryable `503 server_draining` with `Retry-After: 3` instead of client-closed 499 when graceful shutdown cancels in-flight requests across middleware, action dispatch, failure loops, antigravity bridges, readiness checks, and concurrency admission; keep `GET`/`HEAD` `/health` and `/ready` probes exempt from drain rejection.
+- Stop writing 10-minute account cooldowns for bare `connection refused` transport failures on default-egress direct accounts, while still evicting proxy-scoped failures, DNS NXDOMAIN, managed proxies, and custom relay base URLs.
+- Allow composite routes that start on a free lane to fail over to explicitly configured paid targets after balance admission when no active period budget or project hold exists, while preserving the guard for budgeted keys and active project holds.
+- Align deploy default release tags (`docker-deploy.sh`, Compose defaults, README) with the repository VERSION and add the parse5 high-advisory audit exception.
+
 ## 0.3.24 - 2026-12-21
 
 ### Added
