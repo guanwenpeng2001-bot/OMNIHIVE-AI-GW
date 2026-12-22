@@ -4,6 +4,12 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.29 - 2026-12-23
+
+### Fixed
+
+- Normalize the Claude Code identity preamble in WorkBuddy system prompts before forwarding so WorkBuddy no longer rejects Claude Code harness requests with provider code 11128 and falls back to Command Code despite being the declared first target.
+
 ## 0.3.28 - 2026-12-23
 
 ### Fixed
