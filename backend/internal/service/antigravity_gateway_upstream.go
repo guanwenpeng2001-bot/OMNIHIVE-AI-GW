@@ -170,16 +170,28 @@ func (s *AntigravityGatewayService) streamUpstreamResponse(c *gin.Context, resp 
 	scanner.Buffer(make([]byte, 64*1024), maxLineSize)
 
 	type scanEvent struct {
-		line string
-		err  error
+		line   string
+		err    error
+		weight int64
 	}
+	ctx := c.Request.Context()
 	events := make(chan scanEvent, 16)
+	queueBudget := newSSEQueueBudget(defaultSSEQueueBudgetBytes)
 	done := make(chan struct{})
 	sendEvent := func(ev scanEvent) bool {
+		weight := sseEventWeight(ev.line)
+		if ev.err != nil {
+			weight = sseQueueEventOverhead
+		}
+		if err := queueBudget.reserve(ctx, done, weight); err != nil {
+			return false
+		}
+		ev.weight = weight
 		select {
 		case events <- ev:
 			return true
 		case <-done:
+			queueBudget.release(weight)
 			return false
 		}
 	}
@@ -240,7 +252,12 @@ func (s *AntigravityGatewayService) streamUpstreamResponse(c *gin.Context, resp 
 		cw.Fprintf("\nevent: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"Incomplete upstream stream\"}}\n\n")
 	}
 	defer func() { _ = resp.Body.Close() }()
+	var pendingEventWeight int64
 	for {
+		if pendingEventWeight > 0 {
+			queueBudget.release(pendingEventWeight)
+			pendingEventWeight = 0
+		}
 		if cw.Disconnected() || c.Request.Context().Err() != nil {
 			return result(true)
 		}
@@ -253,6 +270,9 @@ func (s *AntigravityGatewayService) streamUpstreamResponse(c *gin.Context, resp 
 					writeIncomplete()
 				}
 				return result(cw.Disconnected())
+			}
+			if ev.weight > 0 {
+				pendingEventWeight = ev.weight
 			}
 			if ev.err != nil {
 				if disconnect, handled := handleStreamReadError(ev.err, cw.Disconnected(), "antigravity upstream"); handled {

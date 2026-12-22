@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/gatewayerror"
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/httputil"
 )
 
 // ErrDraining is attached as the cancellation cause on in-flight request
@@ -34,11 +35,19 @@ type Admission struct {
 	cancel            context.CancelFunc
 	active            sync.WaitGroup
 	hijacked          map[net.Conn]struct{}
+	// BodyMemory bounds aggregate ingress request bodies retained by active
+	// handlers, including requests waiting for a concurrency slot.
+	BodyMemory *httputil.BodyMemoryBudget
 }
 
 func NewAdmission() *Admission {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Admission{ctx: ctx, cancel: cancel, hijacked: map[net.Conn]struct{}{}}
+	return &Admission{
+		ctx:        ctx,
+		cancel:     cancel,
+		hijacked:   map[net.Conn]struct{}{},
+		BodyMemory: httputil.DefaultBodyMemoryBudget,
+	}
 }
 func (a *Admission) BeginDrain() {
 	a.mu.Lock()
@@ -93,11 +102,31 @@ func writeDrainingResponse(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(envelope)
 }
 
+func writeOverloadResponse(w http.ResponseWriter, r *http.Request) {
+	status, envelope := gatewayerror.Envelope(gatewayerror.Protocol(r), http.StatusServiceUnavailable, "ingress_overloaded", "Ingress memory budget exhausted, please retry")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Retry-After", "1")
+	if r != nil && r.ProtoMajor == 1 {
+		w.Header().Set("Connection", "close")
+	}
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(envelope)
+}
+
 func (a *Admission) Wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r != nil && (r.Method == http.MethodGet || r.Method == http.MethodHead) && isProbePath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
+		}
+		if a.BodyMemory != nil && r != nil && r.ContentLength > 0 {
+			releaseBody, ok := a.BodyMemory.TryReserve(r.ContentLength)
+			if !ok {
+				writeOverloadResponse(w, r)
+				return
+			}
+			defer releaseBody()
 		}
 		lifetime, release, ok := a.Acquire()
 		if !ok {

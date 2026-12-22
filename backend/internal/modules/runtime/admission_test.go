@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/httputil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -131,4 +133,29 @@ func TestAdmissionWrap_InFlightCancelDistinguishesDrainFromClientDisconnect(t *t
 		<-done
 		require.False(t, <-observed)
 	})
+}
+
+func TestAdmissionWrap_BodyMemoryBudgetOverloadAndRelease(t *testing.T) {
+	admission := NewAdmission()
+	admission.BodyMemory = httputil.NewBodyMemoryBudget(10)
+	var usedDuringHandler int64
+	h := admission.Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		usedDuringHandler = admission.BodyMemory.Used()
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	tooLarge := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(strings.Repeat("x", 11)))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, tooLarge)
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	require.Equal(t, "1", rec.Header().Get("Retry-After"))
+	require.Contains(t, rec.Body.String(), "ingress_overloaded")
+	require.Zero(t, admission.BodyMemory.Used())
+
+	allowed := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(strings.Repeat("x", 8)))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, allowed)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.EqualValues(t, 8, usedDuringHandler)
+	require.Zero(t, admission.BodyMemory.Used(), "reservation must release when the handler returns")
 }
