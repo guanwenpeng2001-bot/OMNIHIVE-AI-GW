@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/apicompat"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -109,6 +110,19 @@ func wireBodyHasCacheControl(body []byte) bool {
 		}
 	}
 	return false
+}
+
+// clearAnthropicToolCacheControl drops tool-level cache_control breakpoints
+// before an Anthropic Messages request is lowered to Chat Completions or
+// Cursor, which cannot represent that directive. Message/system cache_control
+// handling is left to each upstream's own capability path.
+func clearAnthropicToolCacheControl(req *apicompat.AnthropicRequest) {
+	if req == nil {
+		return
+	}
+	for i := range req.Tools {
+		req.Tools[i].CacheControl = nil
+	}
 }
 
 // stripAnthropicCacheControl removes Anthropic cache_control keys from the root,

@@ -65,6 +65,7 @@ func cursorConvertRelayRequest(body []byte, from, to string) ([]byte, error) {
 	case APIProtocolAnthropic:
 		var request apicompat.AnthropicRequest
 		if err = json.Unmarshal(body, &request); err == nil {
+			clearAnthropicToolCacheControl(&request)
 			chat, err = apicompat.AnthropicToChatCompletionsRequest(&request)
 		}
 	case APIProtocolResponses:

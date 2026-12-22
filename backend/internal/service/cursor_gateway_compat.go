@@ -210,6 +210,7 @@ func cursorNormalizeRequest(body []byte, protocol string) ([]byte, string, error
 				return nil, "", fmt.Errorf("cursor: only custom function tools are supported")
 			}
 		}
+		clearAnthropicToolCacheControl(&request)
 		chat, err = apicompat.AnthropicToChatCompletionsRequest(&request)
 		// Cursor has its own max variant; preserve explicit effort on that scale.
 		if err == nil && request.OutputConfig != nil && request.OutputConfig.Effort != "" && (request.Thinking == nil || request.Thinking.Type != "disabled") {

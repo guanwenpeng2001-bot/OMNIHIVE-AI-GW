@@ -55,6 +55,10 @@ func (s *OpenAIGatewayService) forwardAnthropicViaRawChatCompletions(
 	clientStream := anthropicReq.Stream
 
 	// 2. Anthropic → Chat Completions (direct, no Responses intermediary)
+	// Chat Completions upstreams cannot represent Anthropic tool-level
+	// cache_control breakpoints; Claude Code sends one on the first tool by
+	// default, so drop only that directive rather than rejecting the request.
+	clearAnthropicToolCacheControl(&anthropicReq)
 	chatReq, err := apicompat.AnthropicToChatCompletionsRequest(&anthropicReq)
 	if err != nil {
 		var capErr *apicompat.ChatToolCapabilityError
