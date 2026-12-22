@@ -37,6 +37,10 @@ func TestModelCatalogEventPostgres(t *testing.T) {
 	require.NoError(t, err)
 	_, err = database.ExecContext(ctx, string(migration))
 	require.NoError(t, err, "migration must be reentrant")
+	runtimeMigration, err := os.ReadFile("../../migrations/345_account_runtime_catalog_generation.sql")
+	require.NoError(t, err)
+	_, err = database.ExecContext(ctx, string(runtimeMigration))
+	require.NoError(t, err, "runtime-state trigger migration must be reentrant")
 	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, database)))
 	repository := newAccountRepositoryWithSQL(client, database, nil)
 	repository.credentialEncryptor = persistentTestAES(t, true)
@@ -204,6 +208,17 @@ func TestModelCatalogEventPostgres(t *testing.T) {
 		_ = create(t)
 		require.Eventually(t, func() bool { return calls.Load() > baseline }, 3*time.Second, 10*time.Millisecond)
 	})
+	t.Run("runtime_state_does_not_advance_catalog_generation", func(t *testing.T) {
+		account := create(t)
+		before := generation("catalog")
+		_, err = database.Exec("UPDATE accounts SET rate_limited_at=now(), rate_limit_reset_at=now()+interval '5 minutes', overload_until=now()+interval '1 minute', temp_unschedulable_until=now()+interval '2 minutes', temp_unschedulable_reason='upstream 429' WHERE id=$1", account.ID)
+		require.NoError(t, err)
+		require.Equal(t, before, generation("catalog"), "a rate-limit cooldown must not invalidate the visible catalog")
+		_, err = database.Exec("UPDATE accounts SET schedulable=false WHERE id=$1", account.ID)
+		require.NoError(t, err)
+		require.Greater(t, generation("catalog"), before, "scheduling eligibility is still catalog membership state")
+	})
+
 }
 
 func formatCatalogID(id int64) string { return strconv.FormatInt(id, 10) }
