@@ -4,6 +4,15 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.28 - 2026-12-23
+
+### Fixed
+
+- Drain in-flight non-stream text generations for up to 180 seconds after a client disconnects so provider usage can still settle, while keeping handler cancellation, failover, server-drain and internal cancellation semantics intact and recording a review when the drain window expires.
+- Bound ingress request-body memory with a process-wide progressive reservation budget, return retryable 503 overload responses when the budget is exhausted, and cap declared oversized bodies with 413.
+- Bound SSE scanner queues by byte weight, hold queue reservations until each event is dispatched, and reject multi-line SSE events that exceed explicit line or byte limits.
+- Prioritize WorkBuddy targets ahead of Command Code targets for the same public model during route normalization, and prevent a warm Command Code sticky-session binding from jumping ahead of a declared WorkBuddy target.
+
 ## 0.3.27 - 2026-12-22
 
 ### Fixed
