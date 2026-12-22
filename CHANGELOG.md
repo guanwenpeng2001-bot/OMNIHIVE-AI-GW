@@ -4,6 +4,12 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.27 - 2026-12-22
+
+### Fixed
+
+- Lower tool-level `cache_control` breakpoints before Anthropic Messages requests are converted to Chat Completions or Cursor, so Claude Code harnesses using Command Code and Cursor models no longer fail with HTTP 400 `tools[0].cache_control: cache control is unavailable`; native Anthropic message/system caching capability handling is unchanged.
+
 ## 0.3.26 - 2026-12-22
 
 ### Added
