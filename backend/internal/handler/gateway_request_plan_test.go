@@ -116,6 +116,24 @@ func TestGatewayRequestPlanAdapterLifecycleFixtures(t *testing.T) {
 	}
 }
 
+func TestGatewayRequestPlanNonStreamAttachesDrainController(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil).WithContext(context.Background())
+	finalize := beginRegisteredGatewayRequestPlan(c, &service.OpenAIGatewayService{}, &service.APIKey{ID: 2, UserID: 1}, "fixture-model", "chat_completions", 3, nil, true)
+	planCtx := c.Request.Context()
+	require.NotNil(t, service.GatewayRequestPlanFromContext(planCtx))
+	require.NotNil(t, service.NonStreamDrainFromContext(planCtx))
+	require.NoError(t, planCtx.Err(), "non-stream handlers must still observe the live request context")
+	finalize()
+
+	streamCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	streamCtx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil).WithContext(context.Background())
+	streamFinalize := beginRegisteredGatewayRequestPlan(streamCtx, &service.OpenAIGatewayService{}, &service.APIKey{ID: 2, UserID: 1}, "fixture-model", "chat_completions", 3, nil, false)
+	require.Nil(t, service.NonStreamDrainFromContext(streamCtx.Request.Context()))
+	streamFinalize()
+}
+
 func TestGatewayRequestPlanDrainDoesNotMarkClientCanceled(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())

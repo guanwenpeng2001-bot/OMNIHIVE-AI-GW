@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/httputil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -131,4 +133,46 @@ func TestAdmissionWrap_InFlightCancelDistinguishesDrainFromClientDisconnect(t *t
 		<-done
 		require.False(t, <-observed)
 	})
+}
+
+func TestAdmissionWrap_BodyMemoryBudgetOverloadAndRelease(t *testing.T) {
+	admission := NewAdmission()
+	admission.BodyMemory = httputil.NewBodyMemoryBudget(10)
+	var usedDuringHandler int64
+	var readErr error
+	h := admission.Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, readErr = httputil.ReadRequestBodyWithPrealloc(r)
+		usedDuringHandler = admission.BodyMemory.Used()
+		if readErr != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	tooLarge := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(strings.Repeat("x", 11)))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, tooLarge)
+	require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+	require.Contains(t, rec.Body.String(), "request_too_large")
+	require.Zero(t, admission.BodyMemory.Used())
+
+	allowed := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(strings.Repeat("x", 8)))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, allowed)
+	require.NoError(t, readErr)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.EqualValues(t, 8, usedDuringHandler)
+	require.Zero(t, admission.BodyMemory.Used(), "reservation must release when the handler returns")
+
+	// Aggregate contention: a held reservation leaves too little for the body.
+	releaseHeld, ok := admission.BodyMemory.TryReserve(6)
+	require.True(t, ok)
+	defer releaseHeld()
+	contended := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(strings.Repeat("x", 8)))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, contended)
+	require.ErrorIs(t, readErr, httputil.ErrBodyMemoryBudgetExceeded)
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	require.EqualValues(t, 6, admission.BodyMemory.Used())
 }

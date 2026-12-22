@@ -17,6 +17,7 @@ import (
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/gateway/execution/attempt"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/gateway/execution/journal"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/gateway/execution/lifecycle"
+	process "github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/modules/runtime"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/tlsfingerprint"
 	"github.com/tidwall/gjson"
 )
@@ -711,6 +712,9 @@ func generationHTTP(request *http.Request, accountID int64, send func(*http.Requ
 // AttemptExecutionContext binds detached HTTP/WS work to the root cancellation
 // and the current logical turn's original deadline, not a renewed retry window.
 func AttemptExecutionContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if drain := NonStreamDrainFromContext(ctx); drain != nil {
+		return nonStreamDrainAttemptContext(ctx, drain)
+	}
 	b := AttemptBudgetFromContext(ctx)
 	if b == nil {
 		return context.WithTimeout(ctx, DefaultGenerationDeadline)
@@ -728,6 +732,93 @@ func AttemptExecutionContext(ctx context.Context) (context.Context, context.Canc
 		}
 	})
 	return child, func() { stop(); cancel() }
+}
+
+// nonStreamDrainAttemptContext keeps a non-stream upstream attempt alive for
+// the bounded client-disconnect drain window while preserving the request's
+// generation deadline. Server drain and internal/restore-fence cancellation
+// still cancel immediately; only an explicit client disconnect arms the drain
+// timer.
+func nonStreamDrainAttemptContext(ctx context.Context, drain *NonStreamDrain) (context.Context, context.CancelFunc) {
+	deadline := time.Now().Add(DefaultGenerationDeadline)
+	if d, ok := ctx.Deadline(); ok {
+		deadline = d
+	}
+	if b := AttemptBudgetFromContext(ctx); b != nil {
+		b.mu.Lock()
+		budgetDeadline := b.deadline
+		b.mu.Unlock()
+		if !budgetDeadline.IsZero() && (deadline.IsZero() || budgetDeadline.Before(deadline)) {
+			deadline = budgetDeadline
+		}
+	}
+	child, cancelDeadline := context.WithDeadlineCause(context.WithoutCancel(ctx), deadline, context.DeadlineExceeded)
+
+	var mu sync.Mutex
+	var timer *time.Timer
+	released := false
+	stopped := make(chan struct{})
+	var stopOnce sync.Once
+	stopWatch := func() { stopOnce.Do(func() { close(stopped) }) }
+
+	armDrainTimer := func() {
+		drain.Start(nil)
+		mu.Lock()
+		if !released && timer == nil {
+			timer = time.AfterFunc(drain.Timeout(), cancelDeadline)
+		}
+		mu.Unlock()
+	}
+	handleCancellation := func() {
+		if process.IsDraining(ctx) {
+			cancelDeadline()
+			return
+		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+			// The child carries the same-or-earlier generation deadline, so let
+			// its deadline timer report DeadlineExceeded instead of converting
+			// it into an explicit cancellation.
+			return
+		}
+		if process.ClientDisconnected(ctx) {
+			armDrainTimer()
+			return
+		}
+		cancelDeadline()
+	}
+	release := func() {
+		stopWatch()
+		mu.Lock()
+		released = true
+		if timer != nil {
+			timer.Stop()
+			timer = nil
+		}
+		mu.Unlock()
+		cancelDeadline()
+	}
+
+	if process.IsDraining(ctx) {
+		cancelDeadline()
+		return child, release
+	}
+	if ctx.Err() != nil {
+		handleCancellation()
+		return child, release
+	}
+	drainDone := process.ServerDrainDone(ctx)
+	go func() {
+		select {
+		case <-stopped:
+			return
+		case <-drainDone:
+			cancelDeadline()
+			return
+		case <-ctx.Done():
+			handleCancellation()
+		}
+	}()
+	return child, release
 }
 
 func IsAttemptAdmissionError(err error) bool {

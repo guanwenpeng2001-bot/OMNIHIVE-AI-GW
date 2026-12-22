@@ -273,8 +273,8 @@ func TestCompositeChannelAffinityPrefersWarmStickyTarget(t *testing.T) {
 
 	ctx := WithCompositeStickySession(WithAffinityBindingState(context.Background()), hash)
 	ordered := gw.orderCompositeTargetsForSticky(ctx, &groupID, targets, "deepseek-flash")
-	require.Equal(t, PlatformCommandCode, ordered[0].TargetPlatform, "warm sticky target must be tried first")
-	require.Equal(t, PlatformWorkBuddy, ordered[1].TargetPlatform, "remaining targets keep declared priority")
+	require.Equal(t, PlatformWorkBuddy, ordered[0].TargetPlatform, "WorkBuddy must stay ahead of Command Code even with a warm Command Code sticky binding")
+	require.Equal(t, PlatformCommandCode, ordered[1].TargetPlatform, "Command Code remains the fallback after WorkBuddy")
 	require.Equal(t, PlatformDeepseek, ordered[2].TargetPlatform)
 
 	// When the sticky account becomes unschedulable, declared priority order resumes.

@@ -158,6 +158,11 @@ func beginJournaledExecution(c *gin.Context, capturer gatewayPlanCapturer, key *
 	}
 	reg := journal.RegistrationFrom(c.Request.Context())
 	nonstreamText := (protocol == "anthropic" || protocol == "responses" || protocol == "chat_completions") && !gjson.GetBytes(body, "stream").Bool()
+	if protocol == "gemini" && c != nil && c.Request != nil && c.Request.URL != nil {
+		nonstreamText = !gjson.GetBytes(body, "stream").Bool() &&
+			!strings.Contains(strings.ToLower(c.Request.URL.Path), "streamgeneratecontent") &&
+			!strings.Contains(strings.ToLower(c.Request.URL.RawQuery), "alt=sse")
+	}
 	finish := beginRegisteredGatewayRequestPlan(c, capturer, key, model, protocol, switches, reg, nonstreamText, geminiSwitches...)
 	return finish, checkGatewayAdmission(c, writeError)
 }
@@ -244,6 +249,10 @@ func beginRegisteredGatewayRequestPlan(c *gin.Context, capturer gatewayPlanCaptu
 		spec.BillingGroupID = *key.GroupID
 	}
 	reqCtx := c.Request.Context()
+	var drain *service.NonStreamDrain
+	if nonstreamText {
+		reqCtx, drain = service.WithNonStreamDrain(reqCtx, service.DefaultNonStreamClientDisconnectDrainTimeout)
+	}
 	if _, ok := gwprotocol.ConversionPlanFromContext(reqCtx); !ok {
 		if convPlan, hasDefault := defaultGatewayConversionPlan(c.Request.URL.Path, protocol); hasDefault {
 			reqCtx = gwprotocol.WithConversionPlan(reqCtx, convPlan)
@@ -252,24 +261,40 @@ func beginRegisteredGatewayRequestPlan(c *gin.Context, capturer gatewayPlanCaptu
 	ctx, plan := capturer.CaptureRequestPlan(reqCtx, spec)
 	c.Request = c.Request.WithContext(ctx)
 	stop := context.AfterFunc(ctx, func() {
-		if !process.IsDraining(ctx) {
-			plan.Cancel()
+		if process.IsDraining(ctx) {
+			return
 		}
+		if nonstreamText && drain != nil && process.ClientDisconnected(ctx) {
+			drain.Start(plan.Cancel)
+			return
+		}
+		plan.Cancel()
 	})
 	return func() {
 		defer finishBudget()
+		if drain != nil {
+			defer drain.Release()
+		}
 		stop()
 		if streamTransportCommitted(c) && c.Writer.Size() > 0 && !gatewayStreamHasOnlyHeartbeats(c) {
 			plan.ReviewInterruptedStream(context.WithoutCancel(ctx))
 		}
-		if nonstreamText && c.Writer.Status() == http.StatusBadGateway {
+		if nonstreamText && (c.Writer.Status() == http.StatusBadGateway || service.IsNonStreamClientDisconnectDrainTimeout(ctx)) {
 			plan.ReviewFailedGeneration(context.WithoutCancel(ctx))
 		}
 		// Server drain cancellation is not a client cancellation: keep the
 		// journal's canceled flag clear so status rollups do not misclassify
-		// graceful shutdown as client_cancellation.
-		if ctx.Err() != nil && !process.IsDraining(ctx) {
-			plan.Cancel()
+		// graceful shutdown as client_cancellation. A non-stream client
+		// disconnect that completed within the bounded drain window is also not
+		// a cancellation; only an expired drain is cancelled here.
+		if ctx.Err() != nil {
+			if nonstreamText && drain != nil && process.ClientDisconnected(ctx) {
+				if drain.TimedOut() {
+					plan.Cancel()
+				}
+			} else if !process.IsDraining(ctx) {
+				plan.Cancel()
+			}
 		}
 		plan.Finalize(c.Writer.Written())
 	}

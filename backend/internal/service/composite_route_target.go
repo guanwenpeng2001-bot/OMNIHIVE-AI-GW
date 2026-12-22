@@ -119,7 +119,49 @@ func normalizeCompositeRouteTargets(targets []CompositeRouteTarget) ([]Composite
 	if len(out) > 0 && enabled == 0 {
 		return nil, infraerrors.BadRequest("COMPOSITE_TARGET_INVALID", "at least one ordered target must be enabled")
 	}
-	return out, nil
+	return prioritizeWorkBuddyOverCommandCode(out), nil
+}
+
+// prioritizeWorkBuddyOverCommandCode enforces provider precedence for the same
+// public model: WorkBuddy targets must be attempted before Command Code targets.
+// Other platforms keep their declared relative order, and targets already in
+// WorkBuddy-before-Command-Code order are returned untouched.
+func prioritizeWorkBuddyOverCommandCode(targets []CompositeRouteTarget) []CompositeRouteTarget {
+	if len(targets) < 2 {
+		return targets
+	}
+	firstCommandCode := -1
+	hasWorkBuddyAfter := false
+	for i, target := range targets {
+		if target.TargetPlatform == PlatformCommandCode && firstCommandCode < 0 {
+			firstCommandCode = i
+		}
+		if target.TargetPlatform == PlatformWorkBuddy && firstCommandCode >= 0 {
+			hasWorkBuddyAfter = true
+			break
+		}
+	}
+	if firstCommandCode < 0 || !hasWorkBuddyAfter {
+		return targets
+	}
+	out := make([]CompositeRouteTarget, 0, len(targets))
+	for i, target := range targets {
+		if i == firstCommandCode {
+			for _, candidate := range targets[firstCommandCode:] {
+				if candidate.TargetPlatform == PlatformWorkBuddy {
+					out = append(out, candidate)
+				}
+			}
+		}
+		if i >= firstCommandCode && target.TargetPlatform == PlatformWorkBuddy {
+			continue
+		}
+		out = append(out, target)
+	}
+	for i := range out {
+		out[i].Position = i
+	}
+	return out
 }
 
 // EffectiveTargets returns the fallback list the runtime should use. Routes

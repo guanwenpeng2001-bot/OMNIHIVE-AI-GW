@@ -1104,18 +1104,30 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 
 	// With keepalive: goroutine + channel + select
 	type scanEvent struct {
-		line string
-		err  error
+		line   string
+		err    error
+		weight int64
 	}
+	ctx := c.Request.Context()
 	events := make(chan scanEvent, 16)
+	queueBudget := newSSEQueueBudget(defaultSSEQueueBudgetBytes)
 	done := make(chan struct{})
 	var lastReadAt int64
 	atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
 	sendEvent := func(ev scanEvent) bool {
+		weight := sseEventWeight(ev.line)
+		if ev.err != nil {
+			weight = sseQueueEventOverhead
+		}
+		if err := queueBudget.reserve(ctx, done, weight); err != nil {
+			return false
+		}
+		ev.weight = weight
 		select {
 		case events <- ev:
 			return true
 		case <-done:
+			queueBudget.release(weight)
 			return false
 		}
 	}
@@ -1144,8 +1156,15 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 	}
 	lastDataAt := time.Now()
 	var parser openAICompatSSEFrameParser
+	pendingEventLines := 0
+	var pendingEventBytes int64
+	var pendingEventWeight int64
 
 	for {
+		if pendingEventWeight > 0 {
+			queueBudget.release(pendingEventWeight)
+			pendingEventWeight = 0
+		}
 		if clientDisconnected || c.Request.Context().Err() != nil {
 			clientDisconnected = true
 			return resultWithUsage(), context.Canceled
@@ -1166,6 +1185,9 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 				}
 				return missingTerminalErr()
 			}
+			if ev.weight > 0 {
+				pendingEventWeight = ev.weight
+			}
 			if ev.err != nil {
 				handleScanErr(ev.err)
 				if clientDisconnected || errors.Is(ev.err, context.Canceled) || errors.Is(ev.err, context.DeadlineExceeded) {
@@ -1175,6 +1197,19 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			}
 			lastDataAt = time.Now()
 			line := ev.line
+			if strings.TrimSpace(line) == "" {
+				pendingEventLines = 0
+				pendingEventBytes = 0
+			} else {
+				pendingEventLines++
+				pendingEventBytes += int64(len(line)) + 1
+				if pendingEventBytes > defaultSSEMaxBytesPerEvent {
+					return resultWithUsage(), fmt.Errorf("upstream SSE event exceeded %d bytes", defaultSSEMaxBytesPerEvent)
+				}
+				if pendingEventLines > defaultSSEMaxLinesPerEvent {
+					return resultWithUsage(), fmt.Errorf("upstream SSE event exceeded %d lines", defaultSSEMaxLinesPerEvent)
+				}
+			}
 			frame, ok := parser.AddLine(line)
 			if !ok {
 				continue

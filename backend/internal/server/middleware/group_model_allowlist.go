@@ -116,7 +116,11 @@ func groupModelAllowlistModelsFromBody(c *gin.Context) ([]string, bool) {
 		status := http.StatusBadRequest
 		message := "Failed to read request body"
 		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
+		if errors.Is(err, httputil.ErrBodyMemoryBudgetExceeded) {
+			status = http.StatusServiceUnavailable
+			message = "Service temporarily overloaded, please retry"
+			c.Header("Retry-After", "1")
+		} else if errors.As(err, &maxErr) {
 			status = http.StatusRequestEntityTooLarge
 			message = "Request body is too large"
 		}

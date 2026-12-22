@@ -558,6 +558,15 @@ func preferStickyCompositeTarget(ctx context.Context, targets []CompositeRouteTa
 		if i == 0 {
 			return targets
 		}
+		if account.Platform == PlatformCommandCode {
+			for j := 0; j < i; j++ {
+				if targets[j].Enabled && targets[j].TargetPlatform == PlatformWorkBuddy {
+					// WorkBuddy declared ahead of Command Code keeps precedence
+					// even when a warm sticky session points at Command Code.
+					return targets
+				}
+			}
+		}
 		reordered := make([]CompositeRouteTarget, 0, len(targets))
 		reordered = append(reordered, targets[i])
 		reordered = append(reordered, targets[:i]...)
