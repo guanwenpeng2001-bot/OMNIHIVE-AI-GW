@@ -28,14 +28,15 @@ func TestValidateJSONRoutingFields(t *testing.T) {
 
 func TestValidateJSONNestedConflictsAndFreeform(t *testing.T) {
 	for _, body := range []string{
-		`{"reasoning":{"effort":"high","Effort":"low"}}`,
-		`{"messages":[{"role":"user","content":"hi","role":"assistant"}]}`,
-		`{"reasoning":{"eff\u006frt":"high","effort":"low"}}`,
-		`{"input":[{"role":"user","content":"x"},{"role":"user","Role":"assistant"}]}`,
+		`{"messages":[{"model":"allowed","Model":"revoked"}]}`,
+		`{"reasoning":{"session":{"model":"a","model":"b"}}}`,
+		`{"input":[{"mo\u0064el":"allowed","model":"revoked"}]}`,
 	} {
 		t.Run("reject "+body, func(t *testing.T) { require.Error(t, ValidateJSON([]byte(body))) })
 	}
 	for _, body := range []string{
+		`{"type":"response.create","type":"response.create"}`,
+		`{"messages":[{"role":"user","content":"hi","role":"assistant"}]}`,
 		`{"tools":[{"name":"x","properties":{"model":{"type":"string"},"Model":{"type":"string"}}}]}`,
 		`{"tools":[{"name":"x","input_schema":{"properties":{"id":{"type":"string"},"ID":{"type":"string"}}}}]}`,
 		`{"messages":[{"role":"user","content":"hi","metadata":{"id":1,"ID":2}}]}`,

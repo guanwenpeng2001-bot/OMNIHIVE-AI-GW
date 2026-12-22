@@ -12,6 +12,14 @@ import (
 
 const maxConflictScanDepth = 256
 
+// routingConflictKeys are the fields whose duplicate/conflicting declarations
+// can change routing or billing decisions. Other fields (for example event
+// "type" or transport-only keys) retain their existing upstream pass-through
+// behavior for compatibility.
+var routingConflictKeys = map[string]struct{}{
+	"model": {}, "session": {},
+}
+
 // freeformJSONKeys are user-defined schema/payload containers whose child keys
 // are not routing fields. Duplicate-looking names such as id/ID or model-like
 // schema properties are legitimate inside these subtrees, so case-folded
@@ -31,11 +39,12 @@ type conflictScanFrame struct {
 	pendingFold bool
 }
 
-// ValidateJSON rejects ambiguous duplicate fields before any model rewrite or
-// decoding can erase them. Comparison covers nested objects and arrays at any
-// practical depth, case-insensitively (matching Go JSON struct binding), and
-// after JSON escape decoding. Freeform schema/tool-argument subtrees are
-// excluded because arbitrary user keys are legitimate there.
+// ValidateJSON rejects ambiguous routing fields before any model rewrite or
+// decoding can erase them. Routing-sensitive duplicates (model/session) are
+// detected across nested objects and arrays at any practical depth,
+// case-insensitively (matching Go JSON struct binding) and after JSON escape
+// decoding. Freeform schema/tool-argument subtrees are excluded because
+// arbitrary user keys are legitimate there.
 func ValidateJSON(body []byte) error {
 	if !json.Valid(body) || !gjson.ParseBytes(body).IsObject() {
 		return errors.New("invalid JSON request body")
@@ -104,19 +113,16 @@ func ValidateJSON(body []byte) error {
 				if !ok {
 					return errors.New("invalid JSON request body")
 				}
-				canonical := key
+				lowerKey := strings.ToLower(key)
 				if top.foldKeys {
-					canonical = strings.ToLower(key)
-					if _, exists := top.keys[canonical]; exists {
-						return errors.New("duplicate JSON object field: " + key)
+					if _, sensitive := routingConflictKeys[lowerKey]; sensitive {
+						if _, exists := top.keys[lowerKey]; exists {
+							return errors.New("duplicate routing field: " + key)
+						}
+						top.keys[lowerKey] = struct{}{}
 					}
-					top.keys[canonical] = struct{}{}
-				} else if _, exists := top.keys[key]; exists {
-					return errors.New("duplicate JSON object field: " + key)
-				} else {
-					top.keys[key] = struct{}{}
 				}
-				_, freeform := freeformJSONKeys[strings.ToLower(key)]
+				_, freeform := freeformJSONKeys[lowerKey]
 				top.pendingFold = top.foldKeys && !freeform
 				top.expectKey = false
 				continue
