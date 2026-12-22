@@ -571,6 +571,62 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     wrapper.unmount()
   })
 
+  it('creates WorkBuddy OAuth through an opaque reviewed credential draft', async () => {
+    createAccountMock.mockReset().mockResolvedValue({ id: 621, platform: 'workbuddy', type: 'oauth' })
+    vi.mocked(apiClient.post).mockClear()
+    const wrapper = mountModal()
+    await wrapper.get('[data-testid="workbuddy-platform"]').trigger('click')
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('WorkBuddy OAuth')
+    await wrapper.get('[data-testid="workbuddy-access-token"]').setValue('wb-access-token')
+    await wrapper.get('[data-testid="workbuddy-refresh-token"]').setValue('wb-refresh-token')
+    await wrapper.get('[data-testid="workbuddy-uid"]').setValue('wb-user')
+    await wrapper.get('[data-testid="workbuddy-expires-at"]').setValue('2026-12-31T00:00:00Z')
+    await openReview(wrapper)
+    const draftCall = vi.mocked(apiClient.post).mock.calls.find(([url]) => url === '/admin/accounts/credential-drafts')
+    expect(draftCall?.[1]).toMatchObject({
+      platform: 'workbuddy',
+      type: 'oauth',
+      credentials: {
+        access_token: 'wb-access-token',
+        refresh_token: 'wb-refresh-token',
+        uid: 'wb-user',
+        site: 'cn',
+        domain: 'www.workbuddy.cn',
+        expires_at: '2026-12-31T00:00:00Z'
+      }
+    })
+    expect(createAccountMock).not.toHaveBeenCalled()
+    expect(wrapper.getComponent(ModelWhitelistSelectorStub).props('syncCredentials')).toMatchObject({
+      platform: 'workbuddy',
+      type: 'oauth',
+      credential_draft: 'synthetic-draft',
+      credential_draft_revision: 'initial'
+    })
+    await confirmReview(wrapper)
+    expect(apiClient.post).toHaveBeenCalledWith(
+      '/admin/accounts/credential-drafts/synthetic-draft/review',
+      expect.objectContaining({
+        platform: 'workbuddy',
+        type: 'oauth',
+        credential_draft: 'synthetic-draft',
+        credentials: expect.not.objectContaining({ access_token: expect.anything() })
+      })
+    )
+    expect(createAccountMock).toHaveBeenCalledOnce()
+    const created = createAccountMock.mock.calls[0]?.[0]
+    expect(created).toMatchObject({
+      platform: 'workbuddy',
+      type: 'oauth',
+      credential_draft: 'synthetic-draft',
+      credential_draft_revision: 'reviewed'
+    })
+    expect(created?.credentials).not.toHaveProperty('access_token')
+    expect(created?.credentials).not.toHaveProperty('refresh_token')
+    expect(created?.credentials).not.toHaveProperty('uid')
+    expect(wrapper.emitted('created')).toBeDefined()
+    wrapper.unmount()
+  })
+
   it.each(['official', 'relay'] as const)('creates Cursor %s keys with the correct credentials and concurrency', async mode => {
     const wrapper = mountModal()
     await wrapper.get('[data-testid="cursor-platform"]').trigger('click')

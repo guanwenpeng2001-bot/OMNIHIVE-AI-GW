@@ -97,6 +97,25 @@ func TestResponsesFunctionUpstreamsLowerToolSearchDiscoveryOutput(t *testing.T) 
 	}
 }
 
+func TestAdaptOpenAIResponsesCommandCodeToolsLowersNamespaceTools(t *testing.T) {
+	body := []byte(`{"model":"gpt-6.3-astra","tools":[{"type":"custom","name":"exec"},{"type":"namespace","name":"clock","tools":[{"type":"function","name":"now"}]},{"type":"web_search"}]}`)
+
+	adapted, mapping, err := adaptOpenAIResponsesCommandCodeTools(body)
+	require.NoError(t, err)
+	require.True(t, mapping.CustomTools["exec"])
+	require.NotEmpty(t, mapping.NamespaceTools)
+	require.NotContains(t, string(adapted), `"type":"namespace"`)
+	require.Contains(t, string(adapted), `"name":"clock__now"`)
+	require.Contains(t, string(adapted), `"type":"web_search"`)
+
+	namespaceOnly := []byte(`{"tools":[{"type":"namespace","name":"clock","tools":[{"type":"function","name":"now"}]}]}`)
+	adapted, mapping, err = adaptOpenAIResponsesCommandCodeTools(namespaceOnly)
+	require.NoError(t, err)
+	require.NotEmpty(t, mapping.NamespaceTools)
+	require.NotContains(t, string(adapted), `"type":"namespace"`)
+	require.Contains(t, string(adapted), `"name":"clock__now"`)
+}
+
 func TestClearOpenAIResponsesClientToolMappingRemovesStaleContextState(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())

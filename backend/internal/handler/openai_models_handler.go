@@ -13,6 +13,7 @@ import (
 
 func (h *GatewayHandler) pinnedOpenAIModels(c *gin.Context, group *service.Group) {
 	if c.Request.Context().Err() != nil {
+		failoverClientGone(c)
 		return
 	}
 	if h.openAIGatewayService == nil {
@@ -27,6 +28,7 @@ func (h *GatewayHandler) pinnedOpenAIModels(c *gin.Context, group *service.Group
 		c.Request.Context(), group, h.maxAccountSwitches, etag,
 	)
 	if c.Request.Context().Err() != nil {
+		failoverClientGone(c)
 		return
 	}
 	if err != nil {

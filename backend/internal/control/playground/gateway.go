@@ -26,6 +26,7 @@ import (
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/modules/identity"
 	pg "github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/modules/playground"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/modules/policy"
+	process "github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/modules/runtime"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/ctxkey"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/logger"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/server/middleware"
@@ -252,7 +253,7 @@ func (g *Gateway) admit(p *prepared, r pg.Summary, reg *journal.Registration) (c
 	ctx, plan := g.Plans.CaptureRequestPlan(ctx, spec)
 	ex, err := plan.AdmittedExecution()
 	closePlan := func() {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil && !process.IsDraining(ctx) {
 			plan.Cancel()
 		}
 		plan.Finalize(false)

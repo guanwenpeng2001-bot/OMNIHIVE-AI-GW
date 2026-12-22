@@ -23,6 +23,7 @@ import (
 func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 	publicModelHeaders(c, "")
 	if c.Request.Context().Err() != nil {
+		failoverClientGone(c)
 		return
 	}
 	apiKey, ok := middleware2.GetAPIKeyFromContext(c)
@@ -47,6 +48,7 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 		)
 		if pinnedErr != nil {
 			if c.Request.Context().Err() != nil {
+				failoverClientGone(c)
 				return
 			}
 			if !apiKey.Group.CodexModelsManifestConfig.FallbackToScheduler {
@@ -66,6 +68,7 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 				return
 			}
 			if c.Request.Context().Err() != nil {
+				failoverClientGone(c)
 				return
 			}
 			writeOpenAIModelsResponse(c, pinnedManifest)
@@ -81,6 +84,7 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 		)
 		if err != nil {
 			if c.Request.Context().Err() != nil {
+				failoverClientGone(c)
 				return
 			}
 			h.errorResponse(c, http.StatusInternalServerError, "api_error", "Failed to build Codex models manifest")
@@ -104,6 +108,7 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 		account, err := h.gatewayService.SelectAccountForModelWithExclusions(c.Request.Context(), apiKey.GroupID, "", "", failedAccountIDs)
 		if err != nil {
 			if c.Request.Context().Err() != nil {
+				failoverClientGone(c)
 				return
 			}
 			if lastUpstreamErr != nil {
@@ -121,6 +126,7 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 		manifest, err := h.gatewayService.FetchCodexModelsManifest(c.Request.Context(), account, c.Query("client_version"), "")
 		if err != nil {
 			if c.Request.Context().Err() != nil {
+				failoverClientGone(c)
 				return
 			}
 			if service.IsRetryableCodexModelsManifestError(err) && switchCount < maxAccountSwitches {
@@ -145,6 +151,7 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 			return
 		}
 		if c.Request.Context().Err() != nil {
+			failoverClientGone(c)
 			return
 		}
 

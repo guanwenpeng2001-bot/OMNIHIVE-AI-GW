@@ -31,8 +31,8 @@ api.example.com {
 	reverse_proxy localhost:8080 {
 		# 就绪检查：依赖不可用或排空时停止接收新流量；容器存活检查仍使用 /health。
 		health_uri /ready
-		health_interval 30s
-		health_timeout 10s
+		health_interval 5s
+		health_timeout 2s
 		health_status 200
 
 		# 负载均衡策略（单节点可忽略，多节点时有用）
@@ -53,11 +53,11 @@ api.example.com {
 			write_buffer 16KB
 			compression off
 		}
-
-		# 故障转移
-		fail_duration 30s
-		max_fails 3
-		unhealthy_status 500 502 503 504
+		# Single-upstream deployment: do not enable passive health eviction on
+		# 500/502/503/504. Legitimate upstream LLM errors (including retryable 503s
+		# and drain responses) would mark the only backend unhealthy for 30s and
+		# blackhole the whole gateway. Active /ready health checks above cover a
+		# wedged process; lb_try_duration covers a restarting one.
 	}
 
 	# =========================================================================

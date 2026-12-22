@@ -46,30 +46,69 @@ func accountWorkflowActorID(ctx *gin.Context) int64 {
 	return subject.UserID
 }
 
-// IssueCursorCredentialDraft validates manually supplied Cursor credentials
-// without creating an account or returning the credentials to the browser.
+// IssueCursorCredentialDraft validates manually supplied Cursor or WorkBuddy
+// OAuth credentials without creating an account or returning the credentials
+// to the browser.
 func (handler *AccountHandler) IssueCursorCredentialDraft(ctx *gin.Context) {
 	var request struct {
+		Platform     string         `json:"platform"`
+		Type         string         `json:"type"`
 		Credentials  map[string]any `json:"credentials" binding:"required"`
 		ProxyID      *int64         `json:"proxy_id"`
 		ProxyGroupID *int64         `json:"proxy_group_id"`
 	}
 	if err := ctx.ShouldBindJSON(&request); err != nil {
-		response.BadRequest(ctx, "Invalid Cursor credentials")
+		response.BadRequest(ctx, "Invalid OAuth credentials")
+		return
+	}
+	platform := strings.TrimSpace(request.Platform)
+	if platform == "" {
+		platform = service.PlatformCursor
+	}
+	accountType := strings.TrimSpace(request.Type)
+	if accountType == "" {
+		accountType = service.AccountTypeOAuth
+	}
+	if accountType != service.AccountTypeOAuth {
+		response.ErrorFrom(ctx, infraerrors.BadRequest("INVALID_CREDENTIAL_DRAFT_TYPE", "Only OAuth credentials can be drafted"))
+		return
+	}
+	allowedFields := map[string]struct{}{}
+	switch platform {
+	case service.PlatformCursor:
+		for _, key := range []string{"access_token", "refresh_token", "machine_id", "mac_machine_id", "client_version", "model_mapping", "compact_model_mapping"} {
+			allowedFields[key] = struct{}{}
+		}
+	case service.PlatformWorkBuddy:
+		for _, key := range []string{"access_token", "refresh_token", "token_type", "uid", "domain", "enterprise_id", "site", "expires_at", "refresh_expires_at"} {
+			allowedFields[key] = struct{}{}
+		}
+	default:
+		response.ErrorFrom(ctx, infraerrors.BadRequest("INVALID_CREDENTIAL_DRAFT_PLATFORM", "Unsupported OAuth credential draft platform: "+platform))
 		return
 	}
 	for key := range request.Credentials {
-		switch key {
-		case "access_token", "refresh_token", "machine_id", "mac_machine_id", "client_version", "model_mapping", "compact_model_mapping":
-		default:
-			response.ErrorFrom(ctx, infraerrors.BadRequest("INVALID_CURSOR_CREDENTIALS", "Unsupported Cursor authorization field: "+key))
+		if _, allowed := allowedFields[key]; !allowed {
+			response.ErrorFrom(ctx, infraerrors.BadRequest("INVALID_CREDENTIAL_DRAFT_CREDENTIALS", "Unsupported authorization field: "+key))
 			return
 		}
 	}
-	account := &service.Account{Platform: service.PlatformCursor, Type: service.AccountTypeOAuth, Concurrency: 1, Credentials: request.Credentials}
-	if err := service.NormalizeCursorAccount(account); err != nil {
-		response.ErrorFrom(ctx, infraerrors.BadRequest("INVALID_CURSOR_CREDENTIALS", err.Error()))
-		return
+	account := &service.Account{Platform: platform, Type: accountType, Concurrency: 1, Credentials: request.Credentials}
+	switch platform {
+	case service.PlatformCursor:
+		if err := service.NormalizeCursorAccount(account); err != nil {
+			response.ErrorFrom(ctx, infraerrors.BadRequest("INVALID_CURSOR_CREDENTIALS", err.Error()))
+			return
+		}
+	case service.PlatformWorkBuddy:
+		if strings.TrimSpace(account.GetCredential("access_token")) == "" {
+			response.ErrorFrom(ctx, infraerrors.BadRequest("INVALID_WORKBUDDY_CREDENTIALS", "WorkBuddy OAuth access_token is required"))
+			return
+		}
+		if err := service.NormalizeConnectionCredentialMetadata(account); err != nil {
+			response.ErrorFrom(ctx, infraerrors.BadRequest("INVALID_WORKBUDDY_CREDENTIALS", err.Error()))
+			return
+		}
 	}
 	selection, err := handler.credentialDrafts.ResolveAuthorizationEgress(ctx.Request.Context(), request.ProxyID, request.ProxyGroupID)
 	if err != nil {

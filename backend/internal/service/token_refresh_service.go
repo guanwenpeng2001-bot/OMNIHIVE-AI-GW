@@ -1106,6 +1106,18 @@ func (s *TokenRefreshService) refreshWithRetryWithRateGate(
 		"error", logredact.RedactText(lastErr.Error()),
 	)
 
+	// A bare connection-refused transport error on a default-egress direct
+	// account can be caused by a shared host egress flap. Do not write a
+	// 10-minute cooldown that would lock out the account long after egress
+	// recovers; the next refresh cycle will retry it.
+	if lastErr != nil && classifyUpstreamTransportError(lastErr).Persistent && !shouldTempUnscheduleUpstreamTransportError(account, lastErr) {
+		slog.Warn("token_refresh.temp_unschedulable_skipped_shared_egress",
+			"account_id", account.ID,
+			"platform", account.Platform,
+		)
+		return lastErr
+	}
+
 	// 设置临时不可调度 10 分钟（不标记 error，保持 status=active 让下个刷新周期能继续尝试）
 	until := time.Now().Add(tokenRefreshTempUnschedDuration)
 	reason := "token refresh retry exhausted"

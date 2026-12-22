@@ -35,6 +35,40 @@ func adaptOpenAIResponsesClientTools(body []byte) ([]byte, apicompat.ResponsesCl
 	if !needsOpenAIResponsesClientToolAdaptation(body) {
 		return body, apicompat.ResponsesClientToolMapping{}, nil
 	}
+	return adaptOpenAIResponsesClientToolsAlways(body)
+}
+
+// Command Code accepts custom and web_search tools natively but rejects
+// namespace tool declarations. Adapt its requests when either client-only
+// tools or namespaces are present and flatten/restore them through the shared
+// reversible mapping.
+func adaptOpenAIResponsesCommandCodeTools(body []byte) ([]byte, apicompat.ResponsesClientToolMapping, error) {
+	if !needsOpenAIResponsesClientToolAdaptation(body) && !hasOpenAIResponsesNamespaceTool(body) {
+		return body, apicompat.ResponsesClientToolMapping{}, nil
+	}
+	return adaptOpenAIResponsesClientToolsAlways(body)
+}
+
+func hasOpenAIResponsesNamespaceTool(body []byte) bool {
+	found := false
+	var visit func(gjson.Result) bool
+	visit = func(value gjson.Result) bool {
+		if value.IsObject() && strings.TrimSpace(value.Get("type").String()) == "namespace" {
+			found = true
+			return false
+		}
+		if value.IsObject() || value.IsArray() {
+			value.ForEach(func(_, child gjson.Result) bool {
+				return visit(child)
+			})
+		}
+		return !found
+	}
+	visit(gjson.ParseBytes(body))
+	return found
+}
+
+func adaptOpenAIResponsesClientToolsAlways(body []byte) ([]byte, apicompat.ResponsesClientToolMapping, error) {
 
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()

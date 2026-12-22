@@ -174,3 +174,90 @@ func TestCredentialPrivacyReplaysSameLogicalAction(t *testing.T) {
 	}
 	require.Equal(t, 1, admin.calls)
 }
+
+func TestWorkBuddyCredentialDraftIssueRejectsUnsupportedFieldsAndLeaksNoSecrets(t *testing.T) {
+	pending := credentialDraftTestStore(t)
+	stubAdmin := newStubAdminService()
+	handler := &AccountHandler{adminService: stubAdmin}
+	handler.SetCredentialDraftService(pending)
+	router := gin.New()
+	router.POST("/drafts", handler.IssueCursorCredentialDraft)
+	router.POST("/drafts/:draft/review", handler.ReviewCredentialDraft)
+	router.POST("/accounts", handler.Create)
+
+	valid := map[string]any{
+		"platform": service.PlatformWorkBuddy,
+		"type":     service.AccountTypeOAuth,
+		"credentials": map[string]any{
+			"site": "global", "domain": "www.workbuddy.ai", "uid": "wb-user",
+			"enterprise_id": "team-1", "access_token": "wb-access-secret",
+			"refresh_token": "wb-refresh-secret", "expires_at": "2026-12-31T00:00:00Z",
+		},
+	}
+	encoded, err := json.Marshal(valid)
+	require.NoError(t, err)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/drafts", strings.NewReader(string(encoded)))
+	request.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(recorder, request)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	require.NotContains(t, recorder.Body.String(), "wb-access-secret")
+	require.NotContains(t, recorder.Body.String(), "wb-refresh-secret")
+	require.NotContains(t, recorder.Body.String(), "wb-user")
+	cookies := recorder.Result().Cookies()
+	require.NotEmpty(t, cookies)
+	cookie := cookies[0]
+	var envelope struct {
+		Data service.AccountCredentialDraft `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &envelope))
+	require.Equal(t, service.PlatformWorkBuddy, envelope.Data.Platform)
+	require.Equal(t, service.AccountTypeOAuth, envelope.Data.Type)
+	require.NotEmpty(t, envelope.Data.Reference)
+
+	for _, invalid := range []map[string]any{
+		{"platform": service.PlatformWorkBuddy, "credentials": map[string]any{"access_token": "token", "password": "must-not-draft"}},
+		{"platform": service.PlatformWorkBuddy, "type": service.AccountTypeAPIKey, "credentials": map[string]any{"access_token": "token"}},
+		{"platform": service.PlatformAnthropic, "credentials": map[string]any{"access_token": "token"}},
+		{"platform": service.PlatformWorkBuddy, "credentials": map[string]any{"site": "cn"}},
+		{"platform": service.PlatformWorkBuddy, "credentials": map[string]any{"access_token": "token", "expires_at": "not-a-time"}},
+	} {
+		payload, err := json.Marshal(invalid)
+		require.NoError(t, err)
+		recorder = httptest.NewRecorder()
+		request = httptest.NewRequest(http.MethodPost, "/drafts", strings.NewReader(string(payload)))
+		request.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(recorder, request)
+		require.Equal(t, http.StatusBadRequest, recorder.Code, string(payload))
+		require.NotContains(t, recorder.Body.String(), "must-not-draft")
+	}
+
+	reviewRecorder := httptest.NewRecorder()
+	reviewRequest := httptest.NewRequest(http.MethodPost, "/drafts/"+envelope.Data.Reference+"/review",
+		strings.NewReader(`{"name":"WorkBuddy OAuth","platform":"workbuddy","type":"oauth","credentials":{},"credential_draft_revision":"`+envelope.Data.Revision+`"}`))
+	reviewRequest.Header.Set("Content-Type", "application/json")
+	reviewRequest.AddCookie(cookie)
+	router.ServeHTTP(reviewRecorder, reviewRequest)
+	require.Equal(t, http.StatusOK, reviewRecorder.Code, reviewRecorder.Body.String())
+	var reviewed struct {
+		Data service.AccountCredentialDraft `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(reviewRecorder.Body.Bytes(), &reviewed))
+	require.Equal(t, service.PlatformWorkBuddy, reviewed.Data.Platform)
+
+	createRecorder := httptest.NewRecorder()
+	createRequest := httptest.NewRequest(http.MethodPost, "/accounts",
+		strings.NewReader(`{"name":"WorkBuddy OAuth","platform":"workbuddy","type":"oauth","credentials":{},"credential_draft":"`+envelope.Data.Reference+`","credential_draft_revision":"`+reviewed.Data.Revision+`"}`))
+	createRequest.Header.Set("Content-Type", "application/json")
+	createRequest.Header.Set("Idempotency-Key", "workbuddy-draft-create")
+	createRequest.AddCookie(cookie)
+	router.ServeHTTP(createRecorder, createRequest)
+	require.Equal(t, http.StatusOK, createRecorder.Code, createRecorder.Body.String())
+	require.NotContains(t, createRecorder.Body.String(), "wb-access-secret")
+	require.Len(t, stubAdmin.createdAccounts, 1)
+	created := stubAdmin.createdAccounts[0]
+	require.Equal(t, service.PlatformWorkBuddy, created.Platform)
+	require.Equal(t, service.AccountTypeOAuth, created.Type)
+	require.Equal(t, "wb-access-secret", created.Credentials["access_token"])
+	require.Equal(t, "wb-refresh-secret", created.Credentials["refresh_token"])
+}
