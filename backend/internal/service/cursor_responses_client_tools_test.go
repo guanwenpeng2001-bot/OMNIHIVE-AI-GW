@@ -6,8 +6,26 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/apicompat"
 	"github.com/stretchr/testify/require"
 )
+
+func TestCursorAnthropicLowersToolCacheControl(t *testing.T) {
+	body := []byte(`{"model":"grok-4.7","max_tokens":32,"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"read","description":"read","input_schema":{"type":"object","properties":{}},"cache_control":{"type":"ephemeral"}}]}`)
+
+	encoded, model, err := cursorNormalizeRequest(body, APIProtocolAnthropic)
+	require.NoError(t, err)
+	require.Equal(t, "grok-4.7", model)
+	require.NotEmpty(t, encoded)
+
+	var req apicompat.AnthropicRequest
+	require.NoError(t, json.Unmarshal(body, &req))
+	_, err = apicompat.AnthropicToChatCompletionsRequest(&req)
+	require.Error(t, err)
+	clearAnthropicToolCacheControl(&req)
+	_, err = apicompat.AnthropicToChatCompletionsRequest(&req)
+	require.NoError(t, err)
+}
 
 func TestCursorResponsesLowersCodexClientTools(t *testing.T) {
 	body := []byte(`{
