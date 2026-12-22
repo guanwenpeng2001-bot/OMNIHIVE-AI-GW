@@ -137,6 +137,11 @@ type cursorOutput struct {
 	protocol  string
 	anthropic *apicompat.ChatCompletionsToAnthropicStreamState
 	responses *apicompat.ChatCompletionsToResponsesStreamState
+
+	customTools    map[string]bool
+	functionTools  map[string]bool
+	toolSearch     bool
+	namespaceTools map[string]apicompat.NamespacedToolName
 }
 
 func (gateway *CursorGatewayService) ForwardAsAnthropic(ctx context.Context, requestContext *gin.Context, account *Account, body []byte) (*ForwardResult, error) {
@@ -159,7 +164,31 @@ func (gateway *CursorGatewayService) forwardProtocol(ctx context.Context, reques
 		return nil, err
 	}
 	output := newCursorOutput(requestContext, protocol, model)
+	if protocol == APIProtocolResponses {
+		output.customTools, output.functionTools, output.toolSearch, output.namespaceTools = cursorResponsesToolMapping(body)
+		if output.responses != nil {
+			output.responses.CustomTools = output.customTools
+			output.responses.FunctionTools = output.functionTools
+			output.responses.ToolSearchDeclared = output.toolSearch
+			output.responses.NamespaceTools = output.namespaceTools
+		}
+	}
 	return gateway.forwardChat(ctx, requestContext, account, encoded, output)
+}
+
+func cursorResponsesToolMapping(body []byte) (map[string]bool, map[string]bool, bool, map[string]apicompat.NamespacedToolName) {
+	var request apicompat.ResponsesRequest
+	if json.Unmarshal(body, &request) != nil {
+		return nil, nil, false, nil
+	}
+	tools, err := apicompat.EffectiveResponsesTools(&request)
+	if err != nil {
+		return nil, nil, false, nil
+	}
+	return apicompat.CustomToolNames(tools),
+		apicompat.FunctionToolNames(tools),
+		apicompat.HasToolSearchTool(tools),
+		apicompat.NamespaceToolNames(tools)
 }
 
 func newCursorOutput(requestContext *gin.Context, protocol, model string) *cursorOutput {
@@ -196,14 +225,8 @@ func cursorNormalizeRequest(body []byte, protocol string) ([]byte, string, error
 		if json.Unmarshal(body, &request) != nil {
 			return nil, "", fmt.Errorf("cursor: malformed Responses request")
 		}
-		tools, toolErr := apicompat.EffectiveResponsesTools(&request)
-		if toolErr != nil {
+		if _, toolErr := apicompat.EffectiveResponsesTools(&request); toolErr != nil {
 			return nil, "", fmt.Errorf("cursor: tools are not supported")
-		}
-		for _, tool := range tools {
-			if tool.Type != "function" || tool.Name == "" {
-				return nil, "", fmt.Errorf("cursor: only function tools are supported")
-			}
 		}
 		chat, err = apicompat.ResponsesToChatCompletionsRequest(&request)
 	default:
@@ -383,7 +406,7 @@ func (output *cursorOutput) response(payload any) error {
 	if output.protocol == APIProtocolAnthropic {
 		response = apicompat.ChatCompletionsResponseToAnthropic(&chat, chat.Model)
 	} else {
-		response = apicompat.ChatCompletionsResponseToResponses(&chat, chat.Model, nil, nil, false, nil)
+		response = apicompat.ChatCompletionsResponseToResponses(&chat, chat.Model, output.customTools, output.functionTools, output.toolSearch, output.namespaceTools)
 	}
 	encoded, err = json.Marshal(response)
 	if err != nil {
