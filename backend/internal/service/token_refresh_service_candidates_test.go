@@ -268,3 +268,28 @@ func TestTokenRefreshService_RefreshFailureDoesNotCallPrivacy(t *testing.T) {
 		})
 	}
 }
+
+func TestTokenRefreshService_ConnectionRefusedDefaultEgressSkipsCooldown(t *testing.T) {
+	repo := &tokenRefreshCandidateRepo{}
+	svc := &TokenRefreshService{
+		accountRepo:   repo,
+		refreshPolicy: DefaultBackgroundRefreshPolicy(),
+		cfg:           &config.TokenRefreshConfig{MaxRetries: 1, RetryBackoffSeconds: 0},
+	}
+	account := &Account{
+		ID:       12,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeOAuth,
+		Credentials: map[string]any{
+			"access_token":  "old-access-token",
+			"refresh_token": "refresh-token",
+		},
+	}
+	refused := errors.New(`Post "https://auth.openai.com/oauth/token": dial tcp 1.2.3.4:443: connect: connection refused`)
+
+	err := svc.refreshWithRetry(context.Background(), account, &tokenRefreshTestRefresher{err: refused}, nil, time.Hour)
+
+	require.Error(t, err)
+	require.Zero(t, repo.setErrorCalls)
+	require.Zero(t, repo.setTempUnschedCalls, "shared host egress flap must not lock a direct account for 10 minutes")
+}

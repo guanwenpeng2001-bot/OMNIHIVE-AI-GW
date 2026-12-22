@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	process "github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/modules/runtime"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/service"
 	"github.com/stretchr/testify/require"
 )
@@ -113,6 +114,21 @@ func TestGatewayRequestPlanAdapterLifecycleFixtures(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestGatewayRequestPlanDrainDoesNotMarkClientCanceled(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx, cancel := context.WithCancelCause(context.Background())
+	c.Request = httptest.NewRequest("POST", "/v1/responses", nil).WithContext(ctx)
+	finalize := beginGatewayRequestPlan(c, &service.OpenAIGatewayService{}, &service.APIKey{ID: 2, UserID: 1}, "fixture-model", "openai_responses", 3)
+	plan := service.GatewayRequestPlanFromContext(c.Request.Context())
+
+	cancel(process.ErrDraining)
+	finalize()
+
+	require.True(t, plan.State().Finalized)
+	require.False(t, plan.State().Canceled, "server drain must not be classified as a client cancellation")
 }
 
 func TestMediaPlanScopesSynchronousImagesAndAsynchronousVideoJobs(t *testing.T) {

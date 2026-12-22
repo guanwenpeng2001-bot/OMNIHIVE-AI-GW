@@ -16,6 +16,7 @@ import (
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/modules/billing/readmodel"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/modules/byok"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/modules/identity"
+	process "github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/modules/runtime"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/ctxkey"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/gatewayerror"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/httputil"
@@ -250,7 +251,11 @@ func beginRegisteredGatewayRequestPlan(c *gin.Context, capturer gatewayPlanCaptu
 	}
 	ctx, plan := capturer.CaptureRequestPlan(reqCtx, spec)
 	c.Request = c.Request.WithContext(ctx)
-	stop := context.AfterFunc(ctx, plan.Cancel)
+	stop := context.AfterFunc(ctx, func() {
+		if !process.IsDraining(ctx) {
+			plan.Cancel()
+		}
+	})
 	return func() {
 		defer finishBudget()
 		stop()
@@ -260,7 +265,10 @@ func beginRegisteredGatewayRequestPlan(c *gin.Context, capturer gatewayPlanCaptu
 		if nonstreamText && c.Writer.Status() == http.StatusBadGateway {
 			plan.ReviewFailedGeneration(context.WithoutCancel(ctx))
 		}
-		if ctx.Err() != nil {
+		// Server drain cancellation is not a client cancellation: keep the
+		// journal's canceled flag clear so status rollups do not misclassify
+		// graceful shutdown as client_cancellation.
+		if ctx.Err() != nil && !process.IsDraining(ctx) {
 			plan.Cancel()
 		}
 		plan.Finalize(c.Writer.Written())

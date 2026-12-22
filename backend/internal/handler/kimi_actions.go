@@ -108,6 +108,8 @@ func (h *OpenAIGatewayHandler) KimiSearch(c *gin.Context) {
 		if errors.As(err, &applicationError) {
 			// Error bodies are local; upstream messages may contain credentials.
 			h.errorResponse(c, int(applicationError.Code), applicationError.Reason, "Kimi search request failed")
+		} else if failoverClientGone(c) {
+			return
 		} else if !errors.Is(err, context.Canceled) {
 			h.errorResponse(c, http.StatusBadGateway, "upstream_error", "Kimi search request failed")
 		}

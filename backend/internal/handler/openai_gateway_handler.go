@@ -21,6 +21,7 @@ import (
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/domain"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/gateway/execution/attempt"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/modules/policy"
+	process "github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/modules/runtime"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/ctxkey"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/ip"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/logger"
@@ -2814,6 +2815,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	handleWSFailover := func(action attempt.Action, account *service.Account, failoverErr *service.UpstreamFailoverError) bool {
 		releaseAccountSlot()
 		if action == attempt.Cancel {
+			closeOpenAIWSForDrain(ctx, c, wsConn)
 			return false
 		}
 		if action != attempt.Switch {
@@ -2827,6 +2829,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			zap.Int("max_switches", maxAccountSwitches),
 		)
 		if ctx.Err() != nil {
+			closeOpenAIWSForDrain(ctx, c, wsConn)
 			return false
 		}
 		return ensureUserSlotHeld()
@@ -2850,6 +2853,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 
 	for {
 		if ctx.Err() != nil {
+			closeOpenAIWSForDrain(ctx, c, wsConn)
 			return
 		}
 		reqLog.Debug("openai.websocket_account_selecting", zap.Int("excluded_account_count", len(attempts.FailedAccountIDs)))
@@ -2975,6 +2979,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		if err != nil {
 			reqLog.Warn("openai.websocket_get_access_token_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			if ctx.Err() != nil {
+				closeOpenAIWSForDrain(ctx, c, wsConn)
 				return
 			}
 			var failoverErr *service.UpstreamFailoverError
@@ -4049,6 +4054,20 @@ func closeOpenAIClientWS(conn *coderws.Conn, status coderws.StatusCode, reason s
 	err := conn.Close(status, reason)
 	_ = conn.CloseNow()
 	return err
+}
+
+func closeOpenAIWSForDrain(ctx context.Context, c *gin.Context, conn *coderws.Conn) {
+	if conn == nil {
+		return
+	}
+	draining := process.IsDraining(ctx)
+	if !draining && c != nil && c.Request != nil {
+		draining = process.IsDraining(c.Request.Context())
+	}
+	if !draining {
+		return
+	}
+	_ = closeOpenAIClientWS(conn, coderws.StatusTryAgainLater, "server is shutting down, please retry")
 }
 
 func openAIWSNextAttemptMessage(current, retryPayload []byte, retryCurrentTurn bool) ([]byte, bool) {
