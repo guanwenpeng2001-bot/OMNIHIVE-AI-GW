@@ -80,6 +80,9 @@ func TestGeminiForwardNative_PersistentTransportErrorEvictsAccount(t *testing.T)
 	svc, httpStub, repo := newGeminiTransportErrorService(errors.New(`dial tcp 1.2.3.4:443: connect: connection refused`))
 	requestContext, _ := newGeminiNativeTestContext(t)
 	account := geminiPoolModeAPIKeyAccount()
+	proxyID := int64(55)
+	account.ProxyID = &proxyID
+	account.Proxy = &Proxy{ID: proxyID, Name: "managed-proxy"}
 
 	before := time.Now()
 	_, err := svc.ForwardNative(context.Background(), requestContext, account,
@@ -87,9 +90,24 @@ func TestGeminiForwardNative_PersistentTransportErrorEvictsAccount(t *testing.T)
 
 	requireGeminiTransportFailover(t, err)
 	require.Equal(t, 1, httpStub.calls)
-	require.Equal(t, 1, repo.calls, "持久性故障应临时摘号")
+	require.Equal(t, 1, repo.calls, "持久性代理故障应临时摘号")
 	require.Equal(t, account.ID, repo.lastID)
 	require.WithinDuration(t, before.Add(gatewayTransportErrorTempUnschedDuration), repo.lastUntil, 5*time.Second)
+	require.False(t, requestContext.Writer.Written())
+}
+
+func TestGeminiForwardNative_DirectConnectionRefusedFailsOverWithoutEviction(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc, httpStub, repo := newGeminiTransportErrorService(errors.New(`dial tcp 1.2.3.4:443: connect: connection refused`))
+	requestContext, _ := newGeminiNativeTestContext(t)
+	account := geminiPoolModeAPIKeyAccount()
+
+	_, err := svc.ForwardNative(context.Background(), requestContext, account,
+		"gemini-2.5-flash", "streamGenerateContent", true, []byte(geminiTransportTestNativeBody))
+
+	requireGeminiTransportFailover(t, err)
+	require.Equal(t, 1, httpStub.calls)
+	require.Zero(t, repo.calls, "直连宿主出口瞬断不应写入 10 分钟摘号锁")
 	require.False(t, requestContext.Writer.Written())
 }
 

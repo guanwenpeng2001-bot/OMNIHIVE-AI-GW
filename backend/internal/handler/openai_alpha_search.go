@@ -225,6 +225,7 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 		}
 		switch failoverState.HandleFailoverError(c.Request.Context(), nil, account.ID, account.Platform, effectiveSameAccountRetryLimit(failoverErr, account), failoverErr) {
 		case FailoverCanceled:
+			failoverClientGone(c)
 			return
 		case FailoverExhausted:
 			h.handleFailoverExhausted(c, failoverErr, streamStarted)

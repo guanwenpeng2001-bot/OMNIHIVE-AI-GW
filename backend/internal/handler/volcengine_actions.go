@@ -383,6 +383,7 @@ func (h *OpenAIGatewayHandler) handleVolcengineMedia(c *gin.Context, endpoint se
 				}
 				switch failoverState.HandleFailoverError(requestCtx, nil, account.ID, account.Platform, effectiveSameAccountRetryLimit(failoverErr, account), failoverErr) {
 				case FailoverCanceled:
+					failoverClientGone(c)
 					return
 				case FailoverExhausted:
 					h.handleFailoverExhausted(c, failoverErr, streamStarted)

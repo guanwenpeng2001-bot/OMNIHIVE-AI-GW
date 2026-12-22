@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	process "github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/modules/runtime"
 )
 
 // NewReadinessHandler checks only probes, independently of Ops being enabled.
@@ -43,6 +45,9 @@ func NewReadinessHandler(check func(context.Context) bool, accepting func() bool
 			select {
 			case <-done:
 			case <-r.Context().Done():
+				if !accepting() || process.IsDraining(r.Context()) {
+					http.Error(w, "not ready", http.StatusServiceUnavailable)
+				}
 				return
 			case <-timer.C:
 				http.Error(w, "not ready", http.StatusServiceUnavailable)

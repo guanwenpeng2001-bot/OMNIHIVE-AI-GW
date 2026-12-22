@@ -397,6 +397,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				}
 				switch failoverState.HandleFailoverError(requestCtx, nil, account.ID, account.Platform, effectiveSameAccountRetryLimit(failoverErr, account), failoverErr) {
 				case FailoverCanceled:
+					failoverClientGone(c)
 					return
 				case FailoverExhausted:
 					h.handleFailoverExhausted(c, failoverErr, streamStarted)

@@ -979,6 +979,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		}
 		if err != nil {
 			if result != nil && result.ClientDisconnect {
+				failoverClientGone(c)
 				reqLog.Info("openai.client_disconnected",
 					zap.Int64("account_id", account.ID),
 					zap.Error(err),
@@ -1025,6 +1026,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					decision := attempts.next(c.Request.Context(), h.gatewayService, account, failoverErr, true, stop)
 					switch decision.Action {
 					case attempt.Cancel:
+						failoverClientGone(c)
 						return
 					case attempt.Stop:
 						if attempts.transportBudgetDenied(decision, failoverErr, stop) {
@@ -1623,6 +1625,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 					decision := attempts.next(c.Request.Context(), h.gatewayService, account, failoverErr, true, stop)
 					switch decision.Action {
 					case attempt.Cancel:
+						failoverClientGone(c)
 						return
 					case attempt.Stop:
 						if attempts.transportBudgetDenied(decision, failoverErr, stop) {
@@ -1647,6 +1650,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 					continue
 				}
 				if result != nil && result.ClientDisconnect {
+					failoverClientGone(c)
 					reqLog.Info("openai_messages.client_disconnected",
 						zap.Int64("account_id", account.ID),
 						zap.Error(err),
@@ -2411,7 +2415,10 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlot(
 	)
 	if err != nil {
 		reqLog.Warn("openai.account_slot_quick_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
-		status, errType, code, message := concurrencyErrorResponse(err, "account")
+		status, errType, code, message := concurrencyErrorResponseWithContext(ctx, err, "account")
+		if status == http.StatusServiceUnavailable && code == "server_draining" && (streamStarted == nil || !*streamStarted) && c != nil && !c.Writer.Written() {
+			c.Header("Retry-After", "3")
+		}
 		writeError(status, errType, code, message)
 		return nil, openAISlotAcquireFailed
 	}
@@ -2465,7 +2472,10 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlot(
 	)
 	if err != nil {
 		reqLog.Warn("openai.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
-		status, errType, code, message := concurrencyErrorResponse(err, "account")
+		status, errType, code, message := concurrencyErrorResponseWithContext(ctx, err, "account")
+		if status == http.StatusServiceUnavailable && code == "server_draining" && (streamStarted == nil || !*streamStarted) && c != nil && !c.Writer.Written() {
+			c.Header("Retry-After", "3")
+		}
 		writeError(status, errType, code, message)
 		return nil, openAISlotAcquireFailed
 	}
@@ -3579,7 +3589,14 @@ func (h *OpenAIGatewayHandler) acquireImageGenerationSlot(c *gin.Context, stream
 
 // handleConcurrencyError handles concurrency-related acquire errors.
 func (h *OpenAIGatewayHandler) handleConcurrencyError(c *gin.Context, err error, slotType string, streamStarted bool) {
-	status, errType, code, message := concurrencyErrorResponse(err, slotType)
+	var ctx context.Context
+	if c != nil && c.Request != nil {
+		ctx = c.Request.Context()
+	}
+	status, errType, code, message := concurrencyErrorResponseWithContext(ctx, err, slotType)
+	if status == http.StatusServiceUnavailable && code == "server_draining" && !streamStarted && c != nil && !c.Writer.Written() {
+		c.Header("Retry-After", "3")
+	}
 	h.handleStreamingAwareErrorWithCode(c, status, errType, code, message, streamStarted, false)
 }
 

@@ -128,13 +128,21 @@ func TestHandleUpstreamTransportError_AttributesEventTimeProxy(t *testing.T) {
 }
 
 // TestHandleUpstreamTransportError_PersistentEvictsAccount pins the contract
-// for durable faults (dead endpoint / DNS / proxy credentials): fail over AND
-// temporarily unschedule the account for the transport cooldown.
+// for durable proxy/account-scoped faults (managed proxy dead endpoint / DNS /
+// proxy credentials): fail over AND temporarily unschedule the account for the
+// transport cooldown.
 func TestHandleUpstreamTransportError_PersistentEvictsAccount(t *testing.T) {
 	repo := &transportTempUnschedRepoStub{}
 	s := &GatewayService{accountRepo: repo}
 	c := newTransportErrorTestGin(t)
-	account := &Account{ID: 149, Name: "acc", Platform: PlatformAnthropic}
+	proxyID := int64(42)
+	account := &Account{
+		ID:       149,
+		Name:     "acc",
+		Platform: PlatformAnthropic,
+		ProxyID:  &proxyID,
+		Proxy:    &Proxy{ID: proxyID, Name: "managed-proxy"},
+	}
 
 	before := time.Now()
 	err := s.handleUpstreamTransportError(context.Background(), c, account,
@@ -156,6 +164,31 @@ func TestHandleUpstreamTransportError_PersistentEvictsAccount(t *testing.T) {
 	}
 	if !strings.HasPrefix(repo.lastReason, "upstream transport error (proxy/network): ") {
 		t.Fatalf("reason = %q, want transport-error prefix", repo.lastReason)
+	}
+}
+
+// TestHandleUpstreamTransportError_DirectConnectionRefusedFailsOverWithoutEviction
+// pins that bare connection refused on a direct default-egress account (e.g. a
+// brief host transparent-proxy/egress flap) fails over without writing a 10m
+// DB cooldown that would lock out the entire direct pool.
+func TestHandleUpstreamTransportError_DirectConnectionRefusedFailsOverWithoutEviction(t *testing.T) {
+	repo := &transportTempUnschedRepoStub{}
+	s := &GatewayService{accountRepo: repo}
+	c := newTransportErrorTestGin(t)
+	account := &Account{ID: 149, Name: "direct-acc", Platform: PlatformAnthropic}
+
+	err := s.handleUpstreamTransportError(context.Background(), c, account,
+		errors.New(`dial tcp 1.2.3.4:443: connect: connection refused`), OpsUpstreamErrorEvent{})
+
+	var failoverErr *UpstreamFailoverError
+	if !errors.As(err, &failoverErr) {
+		t.Fatalf("expected *UpstreamFailoverError, got %T: %v", err, err)
+	}
+	if failoverErr.StatusCode != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502", failoverErr.StatusCode)
+	}
+	if repo.calls != 0 {
+		t.Fatalf("SetTempUnschedulable called %d times for direct connection refused, want 0", repo.calls)
 	}
 }
 

@@ -357,6 +357,7 @@ func (h *OpenAIGatewayHandler) handleMiniMaxMedia(c *gin.Context, endpoint servi
 				}
 				switch failoverState.HandleFailoverError(requestCtx, nil, account.ID, account.Platform, effectiveSameAccountRetryLimit(failoverErr, account), failoverErr) {
 				case FailoverCanceled:
+					failoverClientGone(c)
 					return
 				case FailoverExhausted:
 					h.handleFailoverExhausted(c, failoverErr, streamStarted)

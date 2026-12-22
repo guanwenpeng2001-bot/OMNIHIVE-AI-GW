@@ -925,6 +925,13 @@ func derefGroupID(groupID *int64) int64 {
 
 // googleConcurrencyError preserves the common slot failure status in the Google envelope.
 func googleConcurrencyError(c *gin.Context, err error, slotType string) {
-	status, _, _, message := concurrencyErrorResponse(err, slotType)
+	var ctx context.Context
+	if c != nil && c.Request != nil {
+		ctx = c.Request.Context()
+	}
+	status, _, code, message := concurrencyErrorResponseWithContext(ctx, err, slotType)
+	if status == http.StatusServiceUnavailable && code == "server_draining" && c != nil && !c.Writer.Written() {
+		c.Header("Retry-After", "3")
+	}
 	googleError(c, status, message)
 }

@@ -93,6 +93,67 @@ func classifyUpstreamTransportError(err error) upstreamTransportErrorClass {
 	return upstreamTransportErrorClass{}
 }
 
+// shouldTempUnscheduleUpstreamTransportError decides whether a transport-level
+// failure should place the account into a persistent 10-minute cooldown.
+//
+// Only account-scoped durable faults should evict an account:
+//   - explicit proxy protocol/credential failures (ProxyConnectFailure, SOCKS5
+//     auth failure, HTTP 407, proxyconnect / socks connect)
+//   - DNS NXDOMAIN (misconfigured or dead hostname)
+//   - durable transport faults on accounts bound to a managed proxy or custom
+//     relay base URL
+//
+// Bare ECONNREFUSED / EHOSTUNREACH / ENETUNREACH on a direct default-egress
+// account can be caused by a brief host egress/transparent-proxy flap affecting
+// every direct account simultaneously; evicting for 10 minutes would lock out
+// the entire direct pool long after host egress recovers. Such failures still
+// record an Ops error and fail over via *UpstreamFailoverError without writing
+// a DB cooldown.
+func shouldTempUnscheduleUpstreamTransportError(account *Account, err error) bool {
+	if !classifyUpstreamTransportError(err).Persistent {
+		return false
+	}
+	if isProxyScopedTransportError(err) || isDNSNotFoundTransportError(err) {
+		return true
+	}
+	if opsUpstreamProxyID(account) != nil {
+		return true
+	}
+	if account != nil && account.ProxyGroupID == nil && account.ProxyID != nil && *account.ProxyID > 0 {
+		return true
+	}
+	if account != nil && account.IsCustomBaseURLEnabled() {
+		return true
+	}
+	return false
+}
+
+func isProxyScopedTransportError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var proxyErr *ProxyConnectFailure
+	if errors.As(err, &proxyErr) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "authentication failed") ||
+		strings.Contains(msg, "proxy authentication required") ||
+		strings.Contains(msg, "proxyconnect") ||
+		strings.Contains(msg, "socks connect")
+}
+
+func isDNSNotFoundTransportError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "no such host")
+}
+
 // isClientCanceledTransportError reports whether a transport-level failure was
 // caused by the client disconnecting: the request context itself is canceled
 // and the round-trip aborted with context.Canceled. Such a failure says nothing
@@ -157,7 +218,7 @@ func (s *OpenAIGatewayService) handleOpenAIUpstreamTransportError(ctx context.Co
 		return err
 	}
 
-	if classifyUpstreamTransportError(err).Persistent {
+	if shouldTempUnscheduleUpstreamTransportError(account, err) {
 		s.tempUnscheduleOpenAITransportError(ctx, account, safeErr)
 	}
 
