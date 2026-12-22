@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	process "github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/modules/runtime"
@@ -114,6 +115,25 @@ func TestGatewayRequestPlanAdapterLifecycleFixtures(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestGatewayRequestPlanNonStreamClientDisconnectDrain(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	parent, cancelParent := context.WithCancel(context.Background())
+	c.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil).WithContext(parent)
+	finalize := beginRegisteredGatewayRequestPlan(c, &service.OpenAIGatewayService{}, &service.APIKey{ID: 2, UserID: 1}, "fixture-model", "chat_completions", 3, nil, true)
+	planCtx := c.Request.Context()
+	plan := service.GatewayRequestPlanFromContext(planCtx)
+	require.NotNil(t, plan)
+
+	cancelParent()
+	time.Sleep(15 * time.Millisecond)
+	require.NoError(t, planCtx.Err(), "client disconnect must not cancel a non-stream request immediately")
+
+	finalize()
+	require.True(t, plan.State().Finalized)
+	require.False(t, plan.State().Canceled)
 }
 
 func TestGatewayRequestPlanDrainDoesNotMarkClientCanceled(t *testing.T) {

@@ -157,7 +157,7 @@ func beginJournaledExecution(c *gin.Context, capturer gatewayPlanCapturer, key *
 		return func() {}, false
 	}
 	reg := journal.RegistrationFrom(c.Request.Context())
-	nonstreamText := (protocol == "anthropic" || protocol == "responses" || protocol == "chat_completions") && !gjson.GetBytes(body, "stream").Bool()
+	nonstreamText := (protocol == "anthropic" || protocol == "responses" || protocol == "chat_completions" || protocol == "gemini") && !gjson.GetBytes(body, "stream").Bool()
 	finish := beginRegisteredGatewayRequestPlan(c, capturer, key, model, protocol, switches, reg, nonstreamText, geminiSwitches...)
 	return finish, checkGatewayAdmission(c, writeError)
 }
@@ -227,6 +227,12 @@ func beginRegisteredGatewayRequestPlan(c *gin.Context, capturer gatewayPlanCaptu
 	if protocol == "anthropic" && isGeminiMessagesBridge(c) {
 		protocol = "gemini"
 	}
+	var releaseNonStreamDrain func()
+	if nonstreamText && c != nil && c.Request != nil {
+		drainCtx, release := service.WithNonStreamClientDisconnectDrain(c.Request.Context(), service.DefaultNonStreamClientDisconnectDrainTimeout)
+		c.Request = c.Request.WithContext(drainCtx)
+		releaseNonStreamDrain = release
+	}
 	finishBudget := installAttemptBudget(c)
 	spec := service.GatewayRequestSpec{WorkspaceID: key.WorkspaceID, UserID: key.UserID, APIKeyID: key.ID, Route: c.Request.URL.Path, Protocol: protocol, Model: model, MaxAccountSwitches: switches}
 	spec.Registration = registration
@@ -258,11 +264,14 @@ func beginRegisteredGatewayRequestPlan(c *gin.Context, capturer gatewayPlanCaptu
 	})
 	return func() {
 		defer finishBudget()
+		if releaseNonStreamDrain != nil {
+			defer releaseNonStreamDrain()
+		}
 		stop()
 		if streamTransportCommitted(c) && c.Writer.Size() > 0 && !gatewayStreamHasOnlyHeartbeats(c) {
 			plan.ReviewInterruptedStream(context.WithoutCancel(ctx))
 		}
-		if nonstreamText && c.Writer.Status() == http.StatusBadGateway {
+		if nonstreamText && (c.Writer.Status() == http.StatusBadGateway || service.IsNonStreamClientDisconnectDrainTimeout(ctx)) {
 			plan.ReviewFailedGeneration(context.WithoutCancel(ctx))
 		}
 		// Server drain cancellation is not a client cancellation: keep the
