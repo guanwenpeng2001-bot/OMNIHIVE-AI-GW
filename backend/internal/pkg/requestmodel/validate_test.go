@@ -25,3 +25,22 @@ func TestValidateJSONRoutingFields(t *testing.T) {
 		t.Run(body, func(t *testing.T) { require.NoError(t, ValidateJSON([]byte(body))) })
 	}
 }
+
+func TestValidateJSONNestedConflictsAndFreeform(t *testing.T) {
+	for _, body := range []string{
+		`{"reasoning":{"effort":"high","Effort":"low"}}`,
+		`{"messages":[{"role":"user","content":"hi","role":"assistant"}]}`,
+		`{"reasoning":{"eff\u006frt":"high","effort":"low"}}`,
+		`{"input":[{"role":"user","content":"x"},{"role":"user","Role":"assistant"}]}`,
+	} {
+		t.Run("reject "+body, func(t *testing.T) { require.Error(t, ValidateJSON([]byte(body))) })
+	}
+	for _, body := range []string{
+		`{"tools":[{"name":"x","properties":{"model":{"type":"string"},"Model":{"type":"string"}}}]}`,
+		`{"tools":[{"name":"x","input_schema":{"properties":{"id":{"type":"string"},"ID":{"type":"string"}}}}]}`,
+		`{"messages":[{"role":"user","content":"hi","metadata":{"id":1,"ID":2}}]}`,
+		`{"input":[{"type":"function_call","arguments":{"id":1,"ID":2}}]}`,
+	} {
+		t.Run("allow "+body, func(t *testing.T) { require.NoError(t, ValidateJSON([]byte(body))) })
+	}
+}

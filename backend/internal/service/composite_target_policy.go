@@ -96,14 +96,6 @@ func WithCompositeStickySession(ctx context.Context, sessionHash string) context
 	return context.WithValue(ctx, compositeStickySessionKey{}, strings.TrimSpace(sessionHash))
 }
 
-func compositeStickySession(ctx context.Context) string {
-	if ctx == nil {
-		return ""
-	}
-	hash, _ := ctx.Value(compositeStickySessionKey{}).(string)
-	return hash
-}
-
 func compositePlatformExcluded(ctx context.Context, platform string) bool {
 	if platform == "" {
 		return false
@@ -535,86 +527,16 @@ func (s *GatewayService) selectCompositeDecisionTarget(ctx context.Context, grou
 	return compositeDecisionForTarget(decision, targets[len(targets)-1], publicModel), nil
 }
 
-func compositeReservingFinalTarget(ctx context.Context, targets []CompositeRouteTarget) bool {
-	if len(targets) < 2 || len(compositeExcludedAccounts(ctx)) == 0 {
-		return false
-	}
-	budget := AttemptDecisionBudget(ctx)
-	return budget.Number > 0 && budget.Remaining == 1
-}
-
-func preferStickyCompositeTarget(ctx context.Context, targets []CompositeRouteTarget, account *Account, publicModel string) []CompositeRouteTarget {
-	// Declared composite route order is authoritative for provider selection.
-	// Sticky-session affinity still guides account choice inside the selected
-	// target, but it must not move a later-declared provider ahead of an earlier
-	// one (for example, admins may intentionally rank Command Code before
-	// WorkBuddy for a specific model).
+// orderCompositeTargetsForSticky keeps the declared route target order
+// authoritative. Sticky-session affinity still guides account choice inside
+// the selected target, but target resolution must not perform cache/repository
+// lookups that cannot change the declared provider order.
+func (*GatewayService) orderCompositeTargetsForSticky(_ context.Context, _ *int64, targets []CompositeRouteTarget, _ string) []CompositeRouteTarget {
 	return targets
 }
 
-func (s *GatewayService) orderCompositeTargetsForSticky(ctx context.Context, groupID *int64, targets []CompositeRouteTarget, publicModel string) []CompositeRouteTarget {
-	if s == nil || len(targets) < 2 || compositeReservingFinalTarget(ctx, targets) {
-		return targets
-	}
-	sessionHash := compositeStickySession(ctx)
-	if sessionHash == "" {
-		return targets
-	}
-	stickyAccountID := prefetchedStickyAccountIDFromContext(ctx, groupID)
-	if stickyAccountID <= 0 && s.cache != nil {
-		if id, err := s.cache.GetSessionAccountID(ctx, derefGroupID(groupID), sessionHash); err == nil && id > 0 {
-			stickyAccountID = id
-		} else if !strings.HasPrefix(sessionHash, "gemini:") && compositeTargetsContainPlatform(targets, PlatformGemini) {
-			if id, err := s.cache.GetSessionAccountID(ctx, derefGroupID(groupID), "gemini:"+sessionHash); err == nil && id > 0 {
-				stickyAccountID = id
-			}
-		}
-	}
-	if stickyAccountID <= 0 {
-		return targets
-	}
-	if _, excluded := compositeExcludedAccounts(ctx)[stickyAccountID]; excluded {
-		return targets
-	}
-	if s.accountRepo == nil {
-		return targets
-	}
-	account, err := s.accountRepo.GetByID(ctx, stickyAccountID)
-	if err != nil || account == nil {
-		return targets
-	}
-	return preferStickyCompositeTarget(ctx, targets, account, publicModel)
-}
-
-func (s *OpenAIGatewayService) orderCompositeTargetsForSticky(ctx context.Context, groupID *int64, targets []CompositeRouteTarget, publicModel string) []CompositeRouteTarget {
-	if s == nil || len(targets) < 2 || compositeReservingFinalTarget(ctx, targets) {
-		return targets
-	}
-	sessionHash := compositeStickySession(ctx)
-	if sessionHash == "" || s.cache == nil {
-		return targets
-	}
-	stickyAccountID, err := s.getStickySessionAccountID(ctx, groupID, sessionHash)
-	if err != nil || stickyAccountID <= 0 {
-		return targets
-	}
-	if _, excluded := compositeExcludedAccounts(ctx)[stickyAccountID]; excluded {
-		return targets
-	}
-	account, err := s.getSchedulableAccount(ctx, stickyAccountID)
-	if err != nil || account == nil {
-		return targets
-	}
-	return preferStickyCompositeTarget(ctx, targets, account, publicModel)
-}
-
-func compositeTargetsContainPlatform(targets []CompositeRouteTarget, platform string) bool {
-	for _, target := range targets {
-		if target.Enabled && target.TargetPlatform == platform {
-			return true
-		}
-	}
-	return false
+func (*OpenAIGatewayService) orderCompositeTargetsForSticky(_ context.Context, _ *int64, targets []CompositeRouteTarget, _ string) []CompositeRouteTarget {
+	return targets
 }
 
 // The final dispatch opportunity belongs to the configured fallback block at
