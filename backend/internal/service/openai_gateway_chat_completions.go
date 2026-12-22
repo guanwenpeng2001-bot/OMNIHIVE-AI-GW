@@ -1157,14 +1157,14 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 	lastDataAt := time.Now()
 	var parser openAICompatSSEFrameParser
 	pendingEventLines := 0
+	var pendingEventBytes int64
 	var pendingEventWeight int64
-	defer func() {
-		if pendingEventWeight > 0 {
-			queueBudget.release(pendingEventWeight)
-		}
-	}()
 
 	for {
+		if pendingEventWeight > 0 {
+			queueBudget.release(pendingEventWeight)
+			pendingEventWeight = 0
+		}
 		if clientDisconnected || c.Request.Context().Err() != nil {
 			clientDisconnected = true
 			return resultWithUsage(), context.Canceled
@@ -1186,7 +1186,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 				return missingTerminalErr()
 			}
 			if ev.weight > 0 {
-				pendingEventWeight += ev.weight
+				pendingEventWeight = ev.weight
 			}
 			if ev.err != nil {
 				handleScanErr(ev.err)
@@ -1199,8 +1199,13 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			line := ev.line
 			if strings.TrimSpace(line) == "" {
 				pendingEventLines = 0
+				pendingEventBytes = 0
 			} else {
 				pendingEventLines++
+				pendingEventBytes += int64(len(line)) + 1
+				if pendingEventBytes > defaultSSEMaxBytesPerEvent {
+					return resultWithUsage(), fmt.Errorf("upstream SSE event exceeded %d bytes", defaultSSEMaxBytesPerEvent)
+				}
 				if pendingEventLines > defaultSSEMaxLinesPerEvent {
 					return resultWithUsage(), fmt.Errorf("upstream SSE event exceeded %d lines", defaultSSEMaxLinesPerEvent)
 				}
@@ -1214,10 +1219,6 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			}
 			if processFrame(frame) {
 				return finalizeStream()
-			}
-			if pendingEventWeight > 0 {
-				queueBudget.release(pendingEventWeight)
-				pendingEventWeight = 0
 			}
 
 		case <-intervalCh:

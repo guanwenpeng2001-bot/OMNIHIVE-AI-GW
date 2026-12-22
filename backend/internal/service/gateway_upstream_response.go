@@ -867,6 +867,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 	noopDeltaKeepaliveDeltaType := ""
 
 	pendingEventLines := make([]string, 0, 4)
+	var pendingEventBytes int64
 
 	processSSEEvent := func(lines []string) ([]string, string, *sseUsagePatch, error) {
 		if len(lines) == 0 {
@@ -1031,12 +1032,11 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 
 	defer func() { _ = resp.Body.Close() }()
 	var pendingEventWeight int64
-	defer func() {
+	for {
 		if pendingEventWeight > 0 {
 			queueBudget.release(pendingEventWeight)
+			pendingEventWeight = 0
 		}
-	}()
-	for {
 		if clientDisconnected || ctx.Err() != nil {
 			return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, context.Canceled
 		}
@@ -1052,7 +1052,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, nil
 			}
 			if ev.weight > 0 {
-				pendingEventWeight += ev.weight
+				pendingEventWeight = ev.weight
 			}
 			if ev.err != nil {
 				if sawTerminalEvent {
@@ -1089,15 +1089,13 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 
 			if trimmed == "" {
 				if len(pendingEventLines) == 0 {
-					if pendingEventWeight > 0 {
-						queueBudget.release(pendingEventWeight)
-						pendingEventWeight = 0
-					}
+					pendingEventBytes = 0
 					continue
 				}
 
 				outputBlocks, data, usagePatch, err := processSSEEvent(pendingEventLines)
 				pendingEventLines = pendingEventLines[:0]
+				pendingEventBytes = 0
 				if err != nil {
 					if clientDisconnected {
 						return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, nil
@@ -1128,13 +1126,14 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 						}
 					}
 				}
-				if pendingEventWeight > 0 {
-					queueBudget.release(pendingEventWeight)
-					pendingEventWeight = 0
-				}
 				continue
 			}
 
+			pendingEventBytes += int64(len(line)) + 1
+			if pendingEventBytes > defaultSSEMaxBytesPerEvent {
+				sendErrorEvent("event_too_large", fmt.Sprintf("upstream SSE event exceeded %d bytes", defaultSSEMaxBytesPerEvent))
+				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, fmt.Errorf("upstream SSE event exceeded %d bytes", defaultSSEMaxBytesPerEvent)
+			}
 			if len(pendingEventLines) >= defaultSSEMaxLinesPerEvent {
 				sendErrorEvent("event_too_large", fmt.Sprintf("upstream SSE event exceeded %d lines", defaultSSEMaxLinesPerEvent))
 				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, fmt.Errorf("upstream SSE event exceeded %d lines", defaultSSEMaxLinesPerEvent)

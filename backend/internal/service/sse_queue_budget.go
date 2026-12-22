@@ -7,7 +7,8 @@ import (
 
 const (
 	defaultSSEQueueBudgetBytes int64 = 8 << 20
-	defaultSSEMaxLinesPerEvent        = 4096
+	defaultSSEMaxLinesPerEvent       = 4096
+	defaultSSEMaxBytesPerEvent       = 4 << 20
 	sseQueueEventOverhead      int64 = 64
 )
 
