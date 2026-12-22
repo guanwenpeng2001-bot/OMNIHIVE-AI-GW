@@ -9,6 +9,7 @@ import (
 	executioncompat "github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/legacy/execution"
 	identitycompat "github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/legacy/identity"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/modules/identity"
+	process "github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/modules/runtime"
 	"net/http"
 	"slices"
 	"strings"
@@ -170,9 +171,17 @@ func authenticateKey(c *gin.Context, secret string, keys *service.APIKeyService,
 	isClientCanceled := func(err error) bool {
 		return errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled)
 	}
+	abortCanceled := func() {
+		if process.IsDraining(ctx) {
+			c.Header("Retry-After", "3")
+			abort(http.StatusServiceUnavailable, "SERVER_DRAINING", "Server is shutting down, please retry")
+			return
+		}
+		c.AbortWithStatus(499)
+	}
 	if err != nil || key == nil {
 		if err != nil && isClientCanceled(err) {
-			c.AbortWithStatus(499)
+			abortCanceled()
 			return
 		}
 		switch {
@@ -216,7 +225,7 @@ func authenticateKey(c *gin.Context, secret string, keys *service.APIKeyService,
 			}
 			if err != nil {
 				if isClientCanceled(err) {
-					c.AbortWithStatus(499)
+					abortCanceled()
 					return
 				}
 				abort(503, "SCOPE_UNAVAILABLE", "Access policy unavailable")
@@ -255,7 +264,7 @@ func authenticateKey(c *gin.Context, secret string, keys *service.APIKeyService,
 	ctx, err = keys.AttachModelAccessPolicy(ctx, key.ID)
 	if err != nil {
 		if isClientCanceled(err) {
-			c.AbortWithStatus(499)
+			abortCanceled()
 			return
 		}
 		if errors.Is(err, service.ErrModelAccessNotFound) {

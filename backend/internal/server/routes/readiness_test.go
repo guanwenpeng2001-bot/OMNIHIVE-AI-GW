@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	process "github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/modules/runtime"
 	"github.com/stretchr/testify/require"
 )
 
@@ -53,4 +54,23 @@ func TestReadinessBoundsStalledDriverAndDoesNotLeakError(t *testing.T) {
 		require.Equal(t, "not ready\n", w.Body.String())
 	}
 	require.EqualValues(t, 1, calls.Load())
+}
+
+func TestReadinessCanceledByDrainWrites503InsteadOfImplicit200(t *testing.T) {
+	blocked := make(chan struct{})
+	defer close(blocked)
+	var draining atomic.Bool
+	h := NewReadinessHandler(func(context.Context) bool { <-blocked; return true }, func() bool { return !draining.Load() })
+
+	ctx, cancel := context.WithCancelCause(context.Background())
+	req := httptest.NewRequest(http.MethodGet, "/ready", nil).WithContext(ctx)
+	w := httptest.NewRecorder()
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		draining.Store(true)
+		cancel(process.ErrDraining)
+	}()
+	h(w, req)
+	require.Equal(t, http.StatusServiceUnavailable, w.Code)
+	require.Equal(t, "not ready\n", w.Body.String())
 }

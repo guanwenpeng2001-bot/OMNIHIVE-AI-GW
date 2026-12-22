@@ -431,6 +431,7 @@ func (h *OpenAIGatewayHandler) chatCompletions(c *gin.Context, native service.Qi
 					decision := attempts.next(c.Request.Context(), h.gatewayService, account, failoverErr, true, stop)
 					switch decision.Action {
 					case attempt.Cancel:
+						failoverClientGone(c)
 						return
 					case attempt.Stop:
 						if attempts.transportBudgetDenied(decision, failoverErr, stop) {

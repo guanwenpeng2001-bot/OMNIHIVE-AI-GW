@@ -8,6 +8,7 @@ import (
 
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/config"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/core/money"
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/core/scope"
 	"github.com/stretchr/testify/require"
 )
 
@@ -238,4 +239,84 @@ func TestDirectGroupDeferredCacheAdmissionClearsTranslatedWire(t *testing.T) {
 	require.NoError(t, plan.admitPublicModelLane(ctx, account.ID))
 	require.True(t, plan.BudgetAdmitted())
 	require.Equal(t, "0.00300000", plan.selectedPrice.Load().amount.String())
+}
+
+func TestCompositeFreeStartCanFailOverToPaidLane(t *testing.T) {
+	const (
+		publicModel = "deepseek-flash"
+		freeModel   = "deepseek-v4.1-flash-free"
+	)
+	free := freeAccount(PlatformOpenCodeGo, AccountModeZenFree)
+	free.ID = 11
+	official := &Account{ID: 1, Platform: PlatformDeepseek, Type: AccountTypeAPIKey}
+	group := &Group{ID: 4, Platform: PlatformComposite, RateMultiplier: 1, ModelPricing: []ChannelModelPricing{
+		{Platform: official.Platform, Models: []string{publicModel}, BillingMode: BillingModeToken, InputPrice: priceFactNumber(3e-6), OutputPrice: priceFactNumber(3e-6)},
+	}}
+	plan := NewGatewayRequestPlan(GatewayRequestSpec{Model: publicModel, UserID: 1, APIKeyID: 2, ExecutionID: "free-to-paid"})
+	plan.billing = NewBillingService(&config.Config{}, nil)
+	plan.catalogRepo = &mockAccountRepoForPlatform{accountsByID: map[int64]*Account{free.ID: free, official.ID: official}}
+	plan.budgetPlatform = PlatformComposite
+	plan.budgetEstimate = &RequestBudgetEstimate{Group: group, InputTokens: 1000, OutputTokens: 1000, SkipKeyBudget: true}
+	// Production wiring attaches a project-budget coordinator to every request;
+	// without a persisted project hold it must not block the paid failover.
+	plan.projectBudget = noHoldProjectBudgetCoordinator{}
+	baseCtx := WithGatewayRequestPlan(t.Context(), plan)
+	baseCtx = WithCompositeRouteTargets(baseCtx, []CompositeRouteTarget{
+		{TargetPlatform: PlatformOpenCodeGo, UpstreamModel: freeModel, Enabled: true},
+		{TargetPlatform: PlatformDeepseek, UpstreamModel: publicModel, Enabled: true},
+	})
+
+	freeCtx := withTPMWire(WithResolvedTargetPlatform(baseCtx, free.Platform), []byte(`{"model":"deepseek-v4.1-flash-free"}`), "/v1/chat/completions")
+	require.NoError(t, plan.admitPublicModelLane(freeCtx, free.ID))
+	require.Equal(t, "0.00000000", plan.selectedPrice.Load().amount.String())
+
+	paidCtx := withTPMWire(WithResolvedTargetPlatform(baseCtx, official.Platform), []byte(`{"model":"deepseek-flash"}`), "/v1/chat/completions")
+	require.NoError(t, plan.admitPublicModelLane(paidCtx, official.ID))
+	require.Equal(t, official.Platform, plan.selectedPrice.Load().provider)
+	require.Equal(t, "0.00600000", plan.selectedPrice.Load().amount.String())
+}
+
+func TestCompositeFreeStartPaidUpgradeHonorsBalanceCheck(t *testing.T) {
+	const (
+		publicModel = "deepseek-flash"
+		freeModel   = "deepseek-v4.1-flash-free"
+	)
+	free := freeAccount(PlatformOpenCodeGo, AccountModeZenFree)
+	free.ID = 11
+	official := &Account{ID: 1, Platform: PlatformDeepseek, Type: AccountTypeAPIKey}
+	group := &Group{ID: 4, Platform: PlatformComposite, RateMultiplier: 1, ModelPricing: []ChannelModelPricing{
+		{Platform: official.Platform, Models: []string{publicModel}, BillingMode: BillingModeToken, InputPrice: priceFactNumber(3e-6), OutputPrice: priceFactNumber(3e-6)},
+	}}
+	plan := NewGatewayRequestPlan(GatewayRequestSpec{Model: publicModel, UserID: 1, APIKeyID: 2, ExecutionID: "free-to-paid-balance"})
+	plan.billing = NewBillingService(&config.Config{}, nil)
+	plan.catalogRepo = &mockAccountRepoForPlatform{accountsByID: map[int64]*Account{free.ID: free, official.ID: official}}
+	plan.budgetPlatform = PlatformComposite
+	plan.budgetEstimate = &RequestBudgetEstimate{Group: group, InputTokens: 1000, OutputTokens: 1000, SkipKeyBudget: true}
+	plan.balanceBudgetCheck = func(_ context.Context, amount *money.Money) error {
+		if amount != nil && amount.Amount().Compare(money.Amount{}) > 0 {
+			return ErrAPIKeyBudgetInsufficientBalance
+		}
+		return nil
+	}
+	baseCtx := WithGatewayRequestPlan(t.Context(), plan)
+	baseCtx = WithCompositeRouteTargets(baseCtx, []CompositeRouteTarget{
+		{TargetPlatform: PlatformOpenCodeGo, UpstreamModel: freeModel, Enabled: true},
+		{TargetPlatform: PlatformDeepseek, UpstreamModel: publicModel, Enabled: true},
+	})
+
+	freeCtx := withTPMWire(WithResolvedTargetPlatform(baseCtx, free.Platform), []byte(`{"model":"deepseek-v4.1-flash-free"}`), "/v1/chat/completions")
+	require.NoError(t, plan.admitPublicModelLane(freeCtx, free.ID))
+
+	paidCtx := withTPMWire(WithResolvedTargetPlatform(baseCtx, official.Platform), []byte(`{"model":"deepseek-flash"}`), "/v1/chat/completions")
+	require.ErrorIs(t, plan.admitPublicModelLane(paidCtx, official.ID), ErrAPIKeyBudgetInsufficientBalance)
+}
+
+type noHoldProjectBudgetCoordinator struct{}
+
+func (noHoldProjectBudgetCoordinator) ReserveProjectBudget(context.Context, scope.Authorized, string, *money.Money) (bool, error) {
+	return false, nil
+}
+
+func (noHoldProjectBudgetCoordinator) ReleaseProjectBudget(context.Context, scope.Authorized, string) error {
+	return nil
 }

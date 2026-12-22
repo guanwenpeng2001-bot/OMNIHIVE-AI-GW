@@ -142,8 +142,13 @@ func (p *GatewayRequestPlan) admitPublicModelLane(ctx context.Context, accountID
 	}
 
 	previous := p.selectedPrice.Load()
+	var upgradedCeiling *money.Money
 	if p.budgetAdmitted && previous != nil && amount.Amount().Compare(previous.amount.Amount()) > 0 {
-		return ErrAPIKeyBudgetUnavailable
+		upgraded, err := p.admitCompositeFreeLaneUpgrade(ctx, estimate, composite, lane, previous, amount)
+		if err != nil {
+			return err
+		}
+		upgradedCeiling = upgraded
 	}
 	if !p.budgetAdmitted {
 		laneAmount := amount
@@ -167,14 +172,61 @@ func (p *GatewayRequestPlan) admitPublicModelLane(ctx context.Context, accountID
 	}
 	// A paid-to-free switch can still reuse the original paid ceiling.
 	ceiling := amount
-	if previous != nil {
+	if previous != nil && upgradedCeiling == nil {
 		ceiling = previous.amount
+	}
+	if upgradedCeiling != nil {
+		ceiling = upgradedCeiling
 	}
 	lane.model, lane.resolved, lane.amount = model, resolved, ceiling
 	_, lane.version = pricingEvaluationIdentity(resolved, CostInput{Provider: platform, Model: model, Group: estimate.Group, PricingAt: p.spec.PricingAt,
 		RateMultiplier: multiplier, ServiceTier: estimate.ServiceTier, ReasoningEffort: estimate.ReasoningEffort, LongContextBillingEnabled: lane.longContext})
 	p.selectedPrice.Store(&lane)
 	return nil
+}
+
+// admitCompositeFreeLaneUpgrade lets a request that started on a free target
+// move to an explicitly configured paid fallback target on a composite route.
+// The paid lane must pass the same balance admission it would face if it had
+// been selected first. Keys with an active period budget or project hold keep
+// the zero ceiling: their zero-value hold cannot be raised in place.
+func (p *GatewayRequestPlan) admitCompositeFreeLaneUpgrade(ctx context.Context, estimate RequestBudgetEstimate, composite bool, lane requestLanePricing, previous *requestLanePricing, amount *money.Money) (*money.Money, error) {
+	if !composite || estimate.Group == nil || previous == nil || previous.amount == nil || amount == nil ||
+		previous.amount.Amount().Compare(money.Amount{}) != 0 || amount.Amount().Compare(money.Amount{}) <= 0 ||
+		!estimate.SkipKeyBudget || p.budgetHold != nil || p.projectHold != nil {
+		return nil, ErrAPIKeyBudgetUnavailable
+	}
+	ceiling := amount
+	if candidate := p.compositePaidCeiling(ctx, estimate, lane, amount); candidate != nil && candidate.Amount().Compare(amount.Amount()) > 0 {
+		ceiling = candidate
+	}
+	if err := p.checkSkipKeyBudgetBalance(ctx, estimate, ceiling); err != nil {
+		if ceiling.Amount().Compare(amount.Amount()) > 0 {
+			if fallbackErr := p.checkSkipKeyBudgetBalance(ctx, estimate, amount); fallbackErr != nil {
+				return nil, fallbackErr
+			}
+			return amount, nil
+		}
+		return nil, err
+	}
+	return ceiling, nil
+}
+
+func (p *GatewayRequestPlan) checkSkipKeyBudgetBalance(ctx context.Context, estimate RequestBudgetEstimate, amount *money.Money) error {
+	if amount == nil {
+		return nil
+	}
+	if p.balanceBudgetCheck != nil {
+		return p.balanceBudgetCheck(ctx, amount)
+	}
+	if estimate.SkipBalanceHold {
+		return nil
+	}
+	payer := p.spec.UserID
+	if p.store != nil && p.execution.Scope.FundingUserID > 0 {
+		payer = p.execution.Scope.FundingUserID
+	}
+	return p.requestBalanceCache().checkBalanceUpperBound(ctx, payer, amount)
 }
 
 func (p *GatewayRequestPlan) compositeLanePriceModel(ctx context.Context, resolver *ModelPricingResolver, group *Group, outbound string) string {

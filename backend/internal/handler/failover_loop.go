@@ -8,6 +8,8 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/gateway/execution/attempt"
+	process "github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/modules/runtime"
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/gatewayerror"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/logger"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/service"
 	"go.uber.org/zap"
@@ -328,6 +330,22 @@ func needForceCacheBilling(hasBoundSession bool, failoverErr *service.UpstreamFa
 func failoverClientGone(c *gin.Context) bool {
 	if c == nil || c.Request == nil || c.Request.Context().Err() == nil {
 		return false
+	}
+	if process.IsDraining(c.Request.Context()) {
+		if service.StopOpenAICompactSSEKeepaliveCommitted(c) {
+			return true
+		}
+		if streamTransportCommitted(c) {
+			writeGatewayStreamTerminal(c, http.StatusServiceUnavailable, "server_error", "server_draining", "Server is shutting down, please retry")
+			return true
+		}
+		if !c.Writer.Written() {
+			c.Header("Retry-After", "3")
+			emitGatewayTerminal(c, func() {
+				gatewayerror.Write(c, http.StatusServiceUnavailable, "server_draining", "Server is shutting down, please retry")
+			})
+		}
+		return true
 	}
 	// 先停 compact 心跳（接管 ResponseWriter，建立 happens-before），与
 	// handleStreamingAwareError/errorResponse 等终结路径对齐，避免心跳

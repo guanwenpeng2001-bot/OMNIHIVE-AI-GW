@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+
+	process "github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/modules/runtime"
 )
 
 const statusClientClosedRequest = 499
@@ -13,6 +15,14 @@ const (
 	gatewayQueueFullCode        = "gateway_queue_full"
 	gatewayConcurrencyLimitCode = "gateway_concurrency_limit"
 )
+
+func concurrencyErrorResponseWithContext(ctx context.Context, err error, slotType string) (int, string, string, string) {
+	if process.IsDraining(ctx) {
+		return http.StatusServiceUnavailable, "api_error", "server_draining",
+			"Server is shutting down, please retry"
+	}
+	return concurrencyErrorResponse(err, slotType)
+}
 
 func concurrencyErrorResponse(err error, slotType string) (int, string, string, string) {
 	var waitQueueFullErr *WaitQueueFullError

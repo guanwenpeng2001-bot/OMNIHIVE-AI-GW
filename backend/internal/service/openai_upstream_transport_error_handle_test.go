@@ -359,3 +359,57 @@ func TestHandleOpenAIAccountUpstreamError_RecordsOllamaActivityOnly(t *testing.T
 	_, ok = deferred.lastUsedUpdates.Load(int64(505))
 	require.False(t, ok, "non-Ollama non-2xx must not schedule Ollama activity")
 }
+
+func TestHandleOpenAIUpstreamTransportError_DirectConnectionRefusedDoesNotEvict(t *testing.T) {
+	repo := &openaiTransportAccountRepoStub{}
+	svc := &OpenAIGatewayService{accountRepo: repo}
+	directAcc := &Account{
+		ID:       46,
+		Name:     "direct-default-egress",
+		Platform: PlatformDeepseek,
+	}
+	c, rec := newOpenAITransportErrTestContext()
+
+	retErr := svc.handleOpenAIUpstreamTransportError(context.Background(), c, directAcc,
+		errors.New(`Post "https://api.deepseek.com/v1/chat/completions": dial tcp 144.7.103.140:443: connect: connection refused`), false)
+
+	var fo *UpstreamFailoverError
+	require.True(t, errors.As(retErr, &fo), "direct connection refused must still return *UpstreamFailoverError")
+	require.Equal(t, http.StatusBadGateway, fo.StatusCode)
+	require.Empty(t, repo.tempUnschedCalls, "direct egress flap must not write a 10m DB cooldown")
+	require.False(t, svc.isOpenAIAccountRuntimeBlocked(directAcc), "direct egress flap must not runtime-block account")
+	require.Zero(t, rec.Body.Len())
+}
+
+func TestShouldTempUnscheduleUpstreamTransportError_RouteAware(t *testing.T) {
+	proxyID := int64(88)
+	proxyGroupID := int64(9)
+	directAcc := &Account{ID: 1, Platform: PlatformDeepseek}
+	managedProxyAcc := &Account{ID: 2, Platform: PlatformOpenAI, ProxyID: &proxyID, Proxy: &Proxy{ID: proxyID, Name: "p88"}}
+	proxyIDOnlyAcc := &Account{ID: 3, Platform: PlatformOpenAI, ProxyID: &proxyID}
+	directGroupAcc := &Account{ID: 4, Platform: PlatformOpenAI, ProxyGroupID: &proxyGroupID, egress: &accountEgress{target: EgressTarget{ProxyID: 0, Resolved: true}}}
+	proxyGroupAcc := &Account{ID: 5, Platform: PlatformOpenAI, ProxyGroupID: &proxyGroupID, egress: &accountEgress{target: EgressTarget{ProxyID: proxyID, Resolved: true}}}
+	customRelayAcc := &Account{
+		ID:       6,
+		Platform: PlatformAnthropic,
+		Type:     AccountTypeOAuth,
+		Extra:    map[string]any{"custom_base_url_enabled": true},
+	}
+
+	connRefused := errors.New(`dial tcp 1.2.3.4:443: connect: connection refused`)
+	nxdomain := errors.New(`dial tcp: lookup dead.invalid: no such host`)
+	proxyAuth := errors.New(`socks connect tcp 1.2.3.4:1080->api.openai.com:443: username/password authentication failed`)
+	proxyWrap := &ProxyConnectFailure{Cause: connRefused}
+	eofErr := errors.New("EOF")
+
+	require.False(t, shouldTempUnscheduleUpstreamTransportError(directAcc, connRefused))
+	require.False(t, shouldTempUnscheduleUpstreamTransportError(directGroupAcc, connRefused))
+	require.False(t, shouldTempUnscheduleUpstreamTransportError(managedProxyAcc, eofErr))
+	require.True(t, shouldTempUnscheduleUpstreamTransportError(managedProxyAcc, connRefused))
+	require.True(t, shouldTempUnscheduleUpstreamTransportError(proxyIDOnlyAcc, connRefused))
+	require.True(t, shouldTempUnscheduleUpstreamTransportError(proxyGroupAcc, connRefused))
+	require.True(t, shouldTempUnscheduleUpstreamTransportError(customRelayAcc, connRefused))
+	require.True(t, shouldTempUnscheduleUpstreamTransportError(directAcc, nxdomain))
+	require.True(t, shouldTempUnscheduleUpstreamTransportError(directAcc, proxyAuth))
+	require.True(t, shouldTempUnscheduleUpstreamTransportError(directAcc, proxyWrap))
+}

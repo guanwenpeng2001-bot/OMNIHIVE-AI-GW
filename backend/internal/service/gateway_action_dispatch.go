@@ -6,6 +6,7 @@ import (
 	"errors"
 	"github.com/gin-gonic/gin"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/domain"
+	process "github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/modules/runtime"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/gatewayerror"
 	pkghttputil "github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/httputil"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/logger"
@@ -460,7 +461,12 @@ func abortCompositeRouteResolution(requestContext *gin.Context, groupID int64, e
 	// timeout or an unrelated error racing a disconnect must remain a failure.
 	if requestCanceledDuringQuery(ctx, err) {
 		if !requestContext.Writer.Written() {
-			requestContext.Status(499) // client closed request; no response body
+			if process.IsDraining(ctx) {
+				requestContext.Header("Retry-After", "3")
+				gatewayerror.Write(requestContext, http.StatusServiceUnavailable, "server_draining", "Server is shutting down, please retry")
+			} else {
+				requestContext.Status(499) // client closed request; no response body
+			}
 		}
 		requestContext.Abort()
 		return

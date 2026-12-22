@@ -2,10 +2,27 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
+
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/gatewayerror"
 )
+
+// ErrDraining is attached as the cancellation cause on in-flight request
+// contexts when Admission.BeginDrain runs during graceful shutdown. Handlers
+// check IsDraining(ctx) so server-initiated shutdown returns retryable 503
+// Service Unavailable instead of misclassifying it as client-closed 499.
+var ErrDraining = errors.New("server draining")
+
+// IsDraining reports whether ctx was canceled by server graceful shutdown
+// rather than by the remote client disconnecting.
+func IsDraining(ctx context.Context) bool {
+	return ctx != nil && errors.Is(context.Cause(ctx), ErrDraining)
+}
 
 // net/http.Shutdown does not join hijacked handlers. Track the handler lifetime
 // including receipt writes before return.
@@ -59,19 +76,43 @@ func (a *Admission) CloseHijacked() {
 		_ = c.Close()
 	}
 }
+func isProbePath(path string) bool {
+	trimmed := strings.TrimSuffix(path, "/")
+	return trimmed == "/health" || trimmed == "/ready"
+}
+
+func writeDrainingResponse(w http.ResponseWriter, r *http.Request) {
+	status, envelope := gatewayerror.Envelope(gatewayerror.Protocol(r), http.StatusServiceUnavailable, "server_draining", "Server is shutting down, please retry")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Retry-After", "3")
+	if r != nil && r.ProtoMajor == 1 {
+		w.Header().Set("Connection", "close")
+	}
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(envelope)
+}
+
 func (a *Admission) Wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r != nil && (r.Method == http.MethodGet || r.Method == http.MethodHead) && isProbePath(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		lifetime, release, ok := a.Acquire()
 		if !ok {
-			http.Error(w, "draining", http.StatusServiceUnavailable)
+			writeDrainingResponse(w, r)
 			return
 		}
 		defer release()
-		ctx, cancel := context.WithCancel(r.Context())
-		stop := context.AfterFunc(lifetime, cancel)
+		ctx, cancel := context.WithCancelCause(r.Context())
+		stop := context.AfterFunc(lifetime, func() { cancel(ErrDraining) })
+		if lifetime.Err() != nil {
+			cancel(ErrDraining)
+		}
 		defer func() {
 			stop()
-			cancel()
+			cancel(nil)
 			if c, ok := ctx.Value(connKey{}).(net.Conn); ok {
 				a.mu.Lock()
 				delete(a.hijacked, c)
