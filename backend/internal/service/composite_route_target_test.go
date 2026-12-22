@@ -607,17 +607,3 @@ func TestCompositeWalkTargets(t *testing.T) {
 		require.Equal(t, len(targets), calls)
 	})
 }
-
-func TestNormalizeRouteTargets_WorkBuddyPrecedesCommandCode(t *testing.T) {
-	got, err := normalizeCompositeRouteTargets([]CompositeRouteTarget{
-		{TargetPlatform: PlatformCommandCode, UpstreamModel: "deepseek/deepseek-v4.1-flash", Enabled: true},
-		{TargetPlatform: PlatformOpenRouter, UpstreamModel: "deepseek/deepseek-v4.1-flash", Enabled: true},
-		{TargetPlatform: PlatformWorkBuddy, UpstreamModel: "deepseek-v4.1-flash", Enabled: true},
-	})
-	require.NoError(t, err)
-	require.Len(t, got, 3)
-	require.Equal(t, PlatformWorkBuddy, got[0].TargetPlatform)
-	require.Equal(t, PlatformCommandCode, got[1].TargetPlatform)
-	require.Equal(t, PlatformOpenRouter, got[2].TargetPlatform)
-	require.Equal(t, []int{0, 1, 2}, []int{got[0].Position, got[1].Position, got[2].Position})
-}

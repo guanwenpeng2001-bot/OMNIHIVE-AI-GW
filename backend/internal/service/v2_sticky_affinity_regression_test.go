@@ -273,7 +273,7 @@ func TestCompositeChannelAffinityPrefersWarmStickyTarget(t *testing.T) {
 
 	ctx := WithCompositeStickySession(WithAffinityBindingState(context.Background()), hash)
 	ordered := gw.orderCompositeTargetsForSticky(ctx, &groupID, targets, "deepseek-flash")
-	require.Equal(t, PlatformWorkBuddy, ordered[0].TargetPlatform, "WorkBuddy must stay ahead of Command Code even with a warm Command Code sticky binding")
+	require.Equal(t, PlatformWorkBuddy, ordered[0].TargetPlatform, "declared WorkBuddy priority is authoritative even with a warm Command Code sticky binding")
 	require.Equal(t, PlatformCommandCode, ordered[1].TargetPlatform, "Command Code remains the fallback after WorkBuddy")
 	require.Equal(t, PlatformDeepseek, ordered[2].TargetPlatform)
 
@@ -281,6 +281,15 @@ func TestCompositeChannelAffinityPrefersWarmStickyTarget(t *testing.T) {
 	ccAccount.Schedulable = false
 	ordered = gw.orderCompositeTargetsForSticky(ctx, &groupID, targets, "deepseek-flash")
 	require.Equal(t, PlatformWorkBuddy, ordered[0].TargetPlatform)
+
+	// Declared order remains authoritative in the other direction too: if an
+	// admin ranks Command Code first, a warm WorkBuddy binding cannot promote it.
+	reverse := []CompositeRouteTarget{
+		{Position: 0, TargetPlatform: PlatformCommandCode, UpstreamModel: "deepseek/deepseek-v4.1-flash", Enabled: true},
+		{Position: 1, TargetPlatform: PlatformWorkBuddy, UpstreamModel: "deepseek-v4.1-flash", Enabled: true},
+	}
+	ordered = gw.orderCompositeTargetsForSticky(ctx, &groupID, reverse, "deepseek-flash")
+	require.Equal(t, PlatformCommandCode, ordered[0].TargetPlatform, "declared Command Code priority must be honored")
 
 	// When the sticky platform is excluded, declared order skips it.
 	ccAccount.Schedulable = true

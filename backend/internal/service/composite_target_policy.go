@@ -544,35 +544,11 @@ func compositeReservingFinalTarget(ctx context.Context, targets []CompositeRoute
 }
 
 func preferStickyCompositeTarget(ctx context.Context, targets []CompositeRouteTarget, account *Account, publicModel string) []CompositeRouteTarget {
-	if len(targets) < 2 || account == nil || !account.IsSchedulable() || compositePlatformExcluded(ctx, account.Platform) {
-		return targets
-	}
-	for i, target := range targets {
-		if !target.Enabled || target.TargetPlatform != account.Platform || !compositeTargetAllowsAccount(target, account) {
-			continue
-		}
-		model := compositeTargetUpstreamModel(target, publicModel)
-		if !account.IsSchedulableForModelWithContext(ctx, model) {
-			continue
-		}
-		if i == 0 {
-			return targets
-		}
-		if account.Platform == PlatformCommandCode {
-			for j := 0; j < i; j++ {
-				if targets[j].Enabled && targets[j].TargetPlatform == PlatformWorkBuddy {
-					// WorkBuddy declared ahead of Command Code keeps precedence
-					// even when a warm sticky session points at Command Code.
-					return targets
-				}
-			}
-		}
-		reordered := make([]CompositeRouteTarget, 0, len(targets))
-		reordered = append(reordered, targets[i])
-		reordered = append(reordered, targets[:i]...)
-		reordered = append(reordered, targets[i+1:]...)
-		return reordered
-	}
+	// Declared composite route order is authoritative for provider selection.
+	// Sticky-session affinity still guides account choice inside the selected
+	// target, but it must not move a later-declared provider ahead of an earlier
+	// one (for example, admins may intentionally rank Command Code before
+	// WorkBuddy for a specific model).
 	return targets
 }
 
