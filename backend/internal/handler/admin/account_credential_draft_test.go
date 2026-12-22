@@ -177,7 +177,8 @@ func TestCredentialPrivacyReplaysSameLogicalAction(t *testing.T) {
 
 func TestWorkBuddyCredentialDraftIssueRejectsUnsupportedFieldsAndLeaksNoSecrets(t *testing.T) {
 	pending := credentialDraftTestStore(t)
-	handler := &AccountHandler{adminService: newStubAdminService()}
+	stubAdmin := newStubAdminService()
+	handler := &AccountHandler{adminService: stubAdmin}
 	handler.SetCredentialDraftService(pending)
 	router := gin.New()
 	router.POST("/drafts", handler.IssueCursorCredentialDraft)
@@ -253,8 +254,8 @@ func TestWorkBuddyCredentialDraftIssueRejectsUnsupportedFieldsAndLeaksNoSecrets(
 	router.ServeHTTP(createRecorder, createRequest)
 	require.Equal(t, http.StatusOK, createRecorder.Code, createRecorder.Body.String())
 	require.NotContains(t, createRecorder.Body.String(), "wb-access-secret")
-	require.Len(t, handler.adminService.(*stubAdminService).createdAccounts, 1)
-	created := handler.adminService.(*stubAdminService).createdAccounts[0]
+	require.Len(t, stubAdmin.createdAccounts, 1)
+	created := stubAdmin.createdAccounts[0]
 	require.Equal(t, service.PlatformWorkBuddy, created.Platform)
 	require.Equal(t, service.AccountTypeOAuth, created.Type)
 	require.Equal(t, "wb-access-secret", created.Credentials["access_token"])
