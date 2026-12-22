@@ -168,18 +168,6 @@ func writeDrainingResponse(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(envelope)
 }
 
-func writeOverloadResponse(w http.ResponseWriter, r *http.Request) {
-	status, envelope := gatewayerror.Envelope(gatewayerror.Protocol(r), http.StatusServiceUnavailable, "ingress_overloaded", "Ingress memory budget exhausted, please retry")
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Retry-After", "1")
-	if r != nil && r.ProtoMajor == 1 {
-		w.Header().Set("Connection", "close")
-	}
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(envelope)
-}
-
 func writePayloadTooLargeResponse(w http.ResponseWriter, r *http.Request) {
 	status, envelope := gatewayerror.Envelope(gatewayerror.Protocol(r), http.StatusRequestEntityTooLarge, "request_too_large", "Request body exceeds the configured ingress memory budget")
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")

@@ -775,7 +775,9 @@ func nonStreamDrainAttemptContext(ctx context.Context, drain *NonStreamDrain) (c
 			return
 		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
-			cancelDeadline()
+			// The child carries the same-or-earlier generation deadline, so let
+			// its deadline timer report DeadlineExceeded instead of converting
+			// it into an explicit cancellation.
 			return
 		}
 		if process.ClientDisconnected(ctx) {
