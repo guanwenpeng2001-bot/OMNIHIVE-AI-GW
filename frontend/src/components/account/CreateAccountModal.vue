@@ -5300,10 +5300,15 @@ const createWithOptions = async (payload: CreateAccountRequest) => {
     }
   }
   let draft = readAccountCredentialDraft(credentials)
-  const manualCursorDraft = !draft && payload.platform === 'cursor' && payload.type === 'oauth'
-  if (manualCursorDraft) {
-    const authorizationCredentials = Object.fromEntries(Object.entries(credentials).filter(([key]) => ['access_token', 'refresh_token', 'machine_id', 'mac_machine_id', 'client_version'].includes(key)))
+  const manualOAuthDraft = !draft && payload.type === 'oauth' && (payload.platform === 'cursor' || payload.platform === 'workbuddy')
+  if (manualOAuthDraft) {
+    const draftFields = payload.platform === 'workbuddy'
+      ? ['access_token', 'refresh_token', 'token_type', 'uid', 'domain', 'enterprise_id', 'site', 'expires_at', 'refresh_expires_at']
+      : ['access_token', 'refresh_token', 'machine_id', 'mac_machine_id', 'client_version']
+    const authorizationCredentials = Object.fromEntries(Object.entries(credentials).filter(([key]) => draftFields.includes(key)))
     const { data } = await apiClient.post<AccountCredentialDraft>('/admin/accounts/credential-drafts', {
+      platform: payload.platform,
+      type: payload.type,
       credentials: authorizationCredentials,
       ...accountProxyPayload(payload.proxy_id, payload.proxy_group_id)
     })
@@ -5318,7 +5323,11 @@ const createWithOptions = async (payload: CreateAccountRequest) => {
     request.credential_draft = draft.credential_draft
     request.credential_draft_revision = draft.revision
     const envelopeFields = ['credential_draft', 'revision', 'platform', 'type', 'expires_at']
-    const authorizationFields = manualCursorDraft ? ['access_token', 'refresh_token', 'machine_id', 'mac_machine_id'] : []
+    const authorizationFields = manualOAuthDraft
+      ? (payload.platform === 'workbuddy'
+          ? ['platform', 'type', 'access_token', 'refresh_token', 'token_type', 'uid', 'domain', 'enterprise_id', 'site', 'expires_at', 'refresh_expires_at']
+          : ['access_token', 'refresh_token', 'machine_id', 'mac_machine_id'])
+      : []
     request.credentials = Object.fromEntries(Object.entries(credentials).filter(([key]) => !envelopeFields.includes(key) && !authorizationFields.includes(key)))
   }
   delete request.confirm_mixed_channel_risk
