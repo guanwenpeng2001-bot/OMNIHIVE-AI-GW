@@ -4,6 +4,20 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.26 - 2026-12-22
+
+### Added
+
+- Support manual WorkBuddy OAuth credential drafts in the admin credential-draft validation flow and CreateAccountModal, keeping secrets out of API responses.
+
+### Fixed
+
+- Keep server-drain cancellations out of GatewayRequestPlan.Cancel in handler and playground lifecycles so `gateway_executions.canceled` stays false and status rollups classify shutdown interruptions as server-side draining rather than `client_cancellation`.
+- Emit retryable drain responses for OpenAI/Codex model-list endpoints, Kimi search, and Responses WebSocket sessions (TryAgainLater close frame) instead of empty statuses or silent closes.
+- Apply the route-aware cooldown guard to OAuth token refresh retry exhaustion so bare connection-refused failures on default-egress direct accounts do not write a 10-minute temp-unschedulable lock.
+- Remove single-upstream passive health eviction from the deployment Caddyfile so legitimate upstream 502/503 responses cannot blackhole the only backend for 30 seconds; tighten active `/ready` checks.
+- Lower Codex Responses client tools (`custom`, `namespace`, `web_search`) through the shared reversible bridge for Cursor and Command Code native Responses paths so Codex CLI requests succeed instead of failing with unsupported-tool errors, restoring custom/namespace tool-call shapes on the response path.
+
 ## 0.3.25 - 2026-12-22
 
 ### Fixed
