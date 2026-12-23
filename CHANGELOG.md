@@ -4,6 +4,12 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.31 - 2026-12-24
+
+### Fixed
+
+- Persist the OAuth 401 account cooldown with a detached, time-bounded context so the write no longer fails after the request transaction has already been committed or rolled back.
+
 ## 0.3.30 - 2026-12-23
 
 ### Fixed
