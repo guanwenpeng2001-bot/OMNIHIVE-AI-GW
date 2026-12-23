@@ -4,6 +4,16 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.30 - 2026-12-23
+
+### Fixed
+
+- Fail request-body decompression with `MaxBytesError` when the 64 MiB decoded limit is exceeded instead of silently truncating, support brotli request bodies, and cap zstd decoder windows at 8 MiB.
+- Detect duplicate/conflicting `model` and `session` routing fields across nested JSON objects and arrays (case-folded and after escape decoding) while excluding freeform tool/schema payloads and preserving existing WebSocket pass-through behavior for non-routing fields.
+- Remove dead sticky-session cache/account lookups from composite target resolution; declared `ordered_targets` order remains authoritative without extra Redis/repository reads.
+- Omit internal `account_id` from user-facing usage log responses while retaining it for administrators.
+- Raise the transitive `es-toolkit` override to clear GHSA-mc5p-3gj7-h877 and run full CI for `release/**` branches.
+
 ## 0.3.29 - 2026-12-23
 
 ### Fixed
