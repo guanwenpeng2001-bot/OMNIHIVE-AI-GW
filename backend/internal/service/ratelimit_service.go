@@ -514,9 +514,15 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 			if diagnostic != "" {
 				msg = "OAuth 401: " + diagnostic
 			}
+			// State writes must survive the request's transaction lifecycle. The
+			// upstream error hook can run after the request transaction committed,
+			// so reusing its tx-bound context fails with "transaction has already
+			// been committed or rolled back" and never persists the cooldown.
+			stateCtx, cancelState := context.WithTimeout(WithAccountRuntimeIdentity(context.Background(), authAccount), openAIAccountStateUpdateTimeout)
+			defer cancelState()
 			if authAccount.Platform == PlatformAntigravity {
 				extraUpdates := antigravityForceTokenRefreshExtra("401_invalid")
-				if err := s.accountRepo.UpdateExtra(ctx, authAccount.ID, extraUpdates); err != nil {
+				if err := s.accountRepo.UpdateExtra(stateCtx, authAccount.ID, extraUpdates); err != nil {
 					slog.Warn("antigravity_401_force_refresh_mark_failed", "account_id", authAccount.ID, "error", err)
 				} else {
 					if authAccount.Extra == nil {
@@ -534,7 +540,7 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 			}
 			until := time.Now().Add(time.Duration(cooldownMinutes) * time.Minute)
 			s.notifyAccountSchedulingBlocked(authAccount, until, "oauth_401")
-			if err := s.accountRepo.SetTempUnschedulable(ctx, authAccount.ID, until, msg); err != nil {
+			if err := s.accountRepo.SetTempUnschedulable(stateCtx, authAccount.ID, until, msg); err != nil {
 				slog.Warn("oauth_401_set_temp_unschedulable_failed", "account_id", authAccount.ID, "error", err)
 			}
 			shouldDisable = true
