@@ -2,12 +2,12 @@ name: CI
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main, dev, "release/**"]
   pull_request:
 
-# Feature branches are validated through their pull request; superseded PR
-# runs are cancelled so the newest head gets runners first. Pushes to main/dev
-# always run to completion.
+# Feature and release branches are validated through their pull request;
+# superseded PR runs are cancelled so the newest head gets runners first.
+# Pushes to main/dev and release/** always run to completion.
 concurrency:
   group: backend-ci-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

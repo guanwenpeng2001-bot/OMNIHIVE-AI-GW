@@ -633,7 +633,7 @@ type UsageLog struct {
 	ID                 int64                    `json:"id"`
 	UserID             int64                    `json:"user_id"`
 	APIKeyID           int64                    `json:"api_key_id"`
-	AccountID          int64                    `json:"account_id"`
+	AccountID          int64                    `json:"account_id,omitempty"`
 	RequestID          string                   `json:"request_id"`
 	Model              string                   `json:"model"`
 	// UpstreamResponseModel is the raw model declared by the upstream response.

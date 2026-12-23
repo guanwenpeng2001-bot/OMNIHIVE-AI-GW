@@ -20,3 +20,4 @@ overrides:
   '@vue/server-renderer@<3.5.42': '>=3.5.42'
   follow-redirects@<1.16.2: '>=1.16.2'
   decode-uri-component@<0.5.1: '>=0.5.1'
+  es-toolkit@<1.53.1: '>=1.53.1'

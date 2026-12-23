@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"compress/gzip"
 	"compress/zlib"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/andybalholm/brotli"
 	"github.com/klauspost/compress/zstd"
 )
 
@@ -98,14 +100,41 @@ func TestReadRequestBodyWithPrealloc_DecodesDeflate(t *testing.T) {
 	}
 }
 
-func TestReadRequestBodyWithPrealloc_RejectsUnsupportedEncoding(t *testing.T) {
-	req := newRequestWithBody(t, []byte(samplePayload), "br")
-	_, err := ReadRequestBodyWithPrealloc(req)
-	if err == nil {
-		t.Fatal("expected error for unsupported encoding, got nil")
+func TestReadRequestBodyWithPrealloc_DecodesBrotli(t *testing.T) {
+	var buf bytes.Buffer
+	bw := brotli.NewWriter(&buf)
+	if _, err := bw.Write([]byte(samplePayload)); err != nil {
+		t.Fatalf("brotli write: %v", err)
 	}
-	if !strings.Contains(err.Error(), "br") {
-		t.Fatalf("error should mention encoding, got %v", err)
+	if err := bw.Close(); err != nil {
+		t.Fatalf("brotli close: %v", err)
+	}
+	req := newRequestWithBody(t, buf.Bytes(), "br")
+	got, err := ReadRequestBodyWithPrealloc(req)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if string(got) != samplePayload {
+		t.Fatalf("body mismatch: got %q", got)
+	}
+}
+
+func TestReadRequestBodyWithPrealloc_RejectsUnsupportedEncoding(t *testing.T) {
+	req := newRequestWithBody(t, []byte(samplePayload), "snappy")
+	if _, err := ReadRequestBodyWithPrealloc(req); err == nil || !strings.Contains(err.Error(), "snappy") {
+		t.Fatalf("expected unsupported encoding error, got %v", err)
+	}
+}
+
+func TestReadDecompressedLimitedRejectsOverflow(t *testing.T) {
+	got, err := readDecompressedLimited(strings.NewReader("12345"), 5)
+	if err != nil || string(got) != "12345" {
+		t.Fatalf("exact limit should succeed: got %q err %v", got, err)
+	}
+	if _, err := readDecompressedLimited(strings.NewReader("123456"), 5); err == nil {
+		t.Fatal("expected overflow error")
+	} else if maxErr := new(http.MaxBytesError); !errors.As(err, &maxErr) || maxErr.Limit != 5 {
+		t.Fatalf("expected MaxBytesError(5), got %v", err)
 	}
 }
 
