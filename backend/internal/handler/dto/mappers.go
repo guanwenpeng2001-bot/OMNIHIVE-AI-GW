@@ -909,6 +909,7 @@ func UsageLogFromServiceAdmin(l *service.UsageLog) *AdminUsageLog {
 		return nil
 	}
 	usageLog := usageLogFromServiceUser(l)
+	usageLog.AccountID = l.AccountID
 	usageLog.UpstreamEndpoint = l.UpstreamEndpoint
 	usageLog.BillingExplanation = usageBillingExplanation(l, true)
 	return &AdminUsageLog{
