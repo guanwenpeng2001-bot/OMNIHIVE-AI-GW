@@ -273,23 +273,14 @@ func TestCompositeChannelAffinityPrefersWarmStickyTarget(t *testing.T) {
 
 	ctx := WithCompositeStickySession(WithAffinityBindingState(context.Background()), hash)
 	ordered := gw.orderCompositeTargetsForSticky(ctx, &groupID, targets, "deepseek-flash")
-	require.Equal(t, PlatformWorkBuddy, ordered[0].TargetPlatform, "declared WorkBuddy priority is authoritative even with a warm Command Code sticky binding")
-	require.Equal(t, PlatformCommandCode, ordered[1].TargetPlatform, "Command Code remains the fallback after WorkBuddy")
+	require.Equal(t, PlatformCommandCode, ordered[0].TargetPlatform, "warm sticky target must be tried first")
+	require.Equal(t, PlatformWorkBuddy, ordered[1].TargetPlatform, "remaining targets keep declared priority")
 	require.Equal(t, PlatformDeepseek, ordered[2].TargetPlatform)
 
 	// When the sticky account becomes unschedulable, declared priority order resumes.
 	ccAccount.Schedulable = false
 	ordered = gw.orderCompositeTargetsForSticky(ctx, &groupID, targets, "deepseek-flash")
 	require.Equal(t, PlatformWorkBuddy, ordered[0].TargetPlatform)
-
-	// Declared order remains authoritative in the other direction too: if an
-	// admin ranks Command Code first, a warm WorkBuddy binding cannot promote it.
-	reverse := []CompositeRouteTarget{
-		{Position: 0, TargetPlatform: PlatformCommandCode, UpstreamModel: "deepseek/deepseek-v4.1-flash", Enabled: true},
-		{Position: 1, TargetPlatform: PlatformWorkBuddy, UpstreamModel: "deepseek-v4.1-flash", Enabled: true},
-	}
-	ordered = gw.orderCompositeTargetsForSticky(ctx, &groupID, reverse, "deepseek-flash")
-	require.Equal(t, PlatformCommandCode, ordered[0].TargetPlatform, "declared Command Code priority must be honored")
 
 	// When the sticky platform is excluded, declared order skips it.
 	ccAccount.Schedulable = true
@@ -314,4 +305,50 @@ func TestCompositeChannelAffinityPrefersWarmStickyTarget(t *testing.T) {
 
 	_, ok = RemainingCompositeTargets(WithCompositeTargetSelectionContext(base, targets[2]))
 	require.False(t, ok, "last target must not wrap backward")
+}
+
+// A conversation never ping-pongs: it starts on the declared first target,
+// follows a failover to the next one, and then stays there even after the
+// first target recovers. A new conversation still starts on the declared order.
+func TestCompositeConversationStaysOnCurrentTargetAfterFailover(t *testing.T) {
+	cache := newV2CASStubGatewayCache()
+	groupID := int64(2)
+	const moved = "v2:binding:sha256:moved-conversation"
+	const fresh = "v2:binding:sha256:new-conversation"
+	targets := []CompositeRouteTarget{
+		{Position: 0, TargetPlatform: PlatformWorkBuddy, UpstreamModel: "deepseek-v4.1-flash", Enabled: true},
+		{Position: 1, TargetPlatform: PlatformCommandCode, UpstreamModel: "deepseek/deepseek-v4.1-flash", Enabled: true},
+		{Position: 2, TargetPlatform: PlatformDeepseek, UpstreamModel: "deepseek-chat", Enabled: true},
+	}
+	wb := &Account{ID: 57, Platform: PlatformWorkBuddy, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true}
+	cc := &Account{ID: 56, Platform: PlatformCommandCode, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true}
+	gw := &GatewayService{cache: cache, accountRepo: &stickyAccountRepoStub{accounts: map[int64]*Account{57: wb, 56: cc}}}
+	seed := WithAffinityAdmission(WithAffinityBindingState(context.Background()))
+	platforms := func(hash string, list []CompositeRouteTarget) []string {
+		ctx := WithCompositeStickySession(WithAffinityBindingState(context.Background()), hash)
+		var out []string
+		for _, target := range gw.orderCompositeTargetsForSticky(ctx, &groupID, list, "deepseek-flash") {
+			out = append(out, target.TargetPlatform)
+		}
+		return out
+	}
+
+	// Turn 1: nothing bound yet, declared order.
+	require.Equal(t, []string{PlatformWorkBuddy, PlatformCommandCode, PlatformDeepseek}, platforms(moved, targets))
+	// WorkBuddy failed and Command Code served the turn: the conversation is bound there.
+	require.NoError(t, cache.SetSessionAccountID(seed, groupID, moved, cc.ID, 10*time.Minute))
+	// Turn 2..n: WorkBuddy is healthy again, yet the conversation stays on Command Code.
+	for range 3 {
+		require.Equal(t, []string{PlatformCommandCode, PlatformWorkBuddy, PlatformDeepseek}, platforms(moved, targets))
+	}
+	// A different conversation is unaffected and starts on the declared first target.
+	require.Equal(t, []string{PlatformWorkBuddy, PlatformCommandCode, PlatformDeepseek}, platforms(fresh, targets))
+	// The same holds whichever way the operator orders the route.
+	reversed := []CompositeRouteTarget{targets[1], targets[0], targets[2]}
+	require.NoError(t, cache.SetSessionAccountID(seed, groupID, fresh, wb.ID, 10*time.Minute))
+	require.Equal(t, []string{PlatformWorkBuddy, PlatformCommandCode, PlatformDeepseek}, platforms(fresh, reversed))
+	require.Equal(t, []string{PlatformCommandCode, PlatformWorkBuddy, PlatformDeepseek}, platforms("v2:binding:sha256:third", reversed))
+	// When the bound account can no longer serve, the declared order takes over again.
+	cc.Schedulable = false
+	require.Equal(t, []string{PlatformWorkBuddy, PlatformCommandCode, PlatformDeepseek}, platforms(moved, targets))
 }
