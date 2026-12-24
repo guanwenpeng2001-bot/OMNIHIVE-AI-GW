@@ -4,6 +4,12 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.32 - 2026-12-24
+
+### Fixed
+
+- Let a composite request fail over to a costlier paid target after re-running its balance check, instead of rejecting it with `API_KEY_BUDGET_UNAVAILABLE` before anything reached the upstream. This blocked Claude requests that failed over to the Anthropic account.
+
 ## 0.3.31 - 2026-12-24
 
 ### Fixed
