@@ -266,6 +266,19 @@ func TierIDToPlanType(tierID string) string {
 	}
 }
 
+// IsPaidPlanType 判断 plan_type 是否为付费套餐。
+// 同时接受套餐名（Plus/Pro/Ultra）和原始档位 ID（如 g1-ultra-lite-tier）。
+func IsPaidPlanType(planType string) bool {
+	plan := strings.ToLower(strings.TrimSpace(planType))
+	switch plan {
+	case "plus", "pro", "ultra":
+		return true
+	}
+	return strings.HasPrefix(plan, "g1-plus-") ||
+		strings.HasPrefix(plan, "g1-pro-") ||
+		strings.HasPrefix(plan, "g1-ultra-")
+}
+
 // Client Antigravity API 客户端
 type Client struct {
 	httpClient *http.Client

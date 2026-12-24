@@ -223,7 +223,13 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 
 				fallbackWrapped, err := s.wrapV1InternalRequest(projectID, fallbackModel, injectedBody)
 				if err == nil {
-					fallbackReq, err := antigravity.NewAPIRequest(ctx, upstreamAction, accessToken, fallbackWrapped)
+					// Use the same host as the first attempt: consumer accounts are
+					// refused on the production host even with quota left.
+					fallbackBaseURL := resolveAntigravityForwardBaseURL(account)
+					if fallbackBaseURL == "" {
+						fallbackBaseURL = antigravity.BaseURL
+					}
+					fallbackReq, err := antigravity.NewAPIRequestWithURL(ctx, fallbackBaseURL, upstreamAction, accessToken, fallbackWrapped)
 					if err == nil {
 						fallbackResp, err := doCatalogCheckedGeneration(s.httpUpstream, s.accountRepo, fallbackReq, proxyURL, account)
 						if err == nil && fallbackResp.StatusCode < 400 {

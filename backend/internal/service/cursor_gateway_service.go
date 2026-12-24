@@ -93,6 +93,23 @@ func NewCursorGatewayService(sessions *CursorSessionProvider, settings SettingRe
 	return &CursorGatewayService{sessions: sessions, settings: settings, native: cursor.NewClient(), relayClient: &http.Client{Transport: httpclient.NewPublicTransport(&http.Transport{Proxy: http.ProxyFromEnvironment}), Timeout: 5 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, catalog: make(map[string]cursorCatalogEntry)}
 }
 
+const cursorNonTextMessage = "cursor: only text content is supported"
+
+// cursorNonTextFailover moves a request that carries media to another configured
+// platform. Cursor's verified Run contract is text-only and nothing has been
+// sent upstream, so skipping Cursor for this request is safe. It returns nil
+// when the request is not a media rejection or no other platform is configured,
+// so a Cursor-only route still gets the explicit 400.
+func cursorNonTextFailover(ctx context.Context, account *Account, err error) error {
+	if account == nil || !errors.Is(err, cursor.ErrNonTextContent) || !hasAlternateCompositePlatform(ctx, account.Platform) {
+		return nil
+	}
+	return &UpstreamFailoverError{StatusCode: http.StatusBadRequest,
+		Reason: RequestCompatibilityRejectedReason, Scope: GatewayFailureScopeRequest,
+		NextAccountAction: NextAccountRetry, ExcludePlatformOnFailover: true,
+		ClientStatusCode: http.StatusBadRequest, ClientMessage: cursorNonTextMessage}
+}
+
 func cursorFailover(err error) error {
 	if IsAttemptAdmissionError(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
@@ -207,7 +224,10 @@ func (gateway *CursorGatewayService) forwardChat(ctx context.Context, requestCon
 			// The request carries media that the verified Run text contract has no
 			// field for; keep the error explicit instead of reporting malformed
 			// JSON, and never forward the part as text.
-			message = "cursor: only text content is supported"
+			message = cursorNonTextMessage
+			if failover := cursorNonTextFailover(ctx, account, err); failover != nil {
+				return nil, failover
+			}
 		}
 		requestContext.JSON(http.StatusBadRequest, cursorErrorPayload(output.protocol, gin.H{"type": "invalid_request_error", "message": message}))
 		return nil, fmt.Errorf("cursor: invalid Chat request")

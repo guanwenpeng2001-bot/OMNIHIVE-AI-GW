@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -160,7 +161,14 @@ func (gateway *CursorGatewayService) forwardProtocol(ctx context.Context, reques
 	}
 	encoded, model, err := cursorNormalizeRequest(body, protocol)
 	if err != nil {
-		requestContext.JSON(http.StatusBadRequest, cursorErrorPayload(protocol, gin.H{"type": "invalid_request_error", "message": err.Error()}))
+		if failover := cursorNonTextFailover(ctx, account, err); failover != nil {
+			return nil, failover
+		}
+		message := err.Error()
+		if errors.Is(err, cursor.ErrNonTextContent) {
+			message = cursorNonTextMessage
+		}
+		requestContext.JSON(http.StatusBadRequest, cursorErrorPayload(protocol, gin.H{"type": "invalid_request_error", "message": message}))
 		return nil, err
 	}
 	output := newCursorOutput(requestContext, protocol, model)
@@ -249,7 +257,7 @@ func cursorNormalizeRequest(body []byte, protocol string) ([]byte, string, error
 			}
 			for _, part := range parts {
 				if part.Type != "text" {
-					return nil, "", fmt.Errorf("cursor: only text content is supported")
+					return nil, "", fmt.Errorf("cursor: only text content is supported: %w", cursor.ErrNonTextContent)
 				}
 				content += part.Text
 			}
