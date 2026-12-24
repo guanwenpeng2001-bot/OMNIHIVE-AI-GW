@@ -320,3 +320,62 @@ func (noHoldProjectBudgetCoordinator) ReserveProjectBudget(context.Context, scop
 func (noHoldProjectBudgetCoordinator) ReleaseProjectBudget(context.Context, scope.Authorized, string) error {
 	return nil
 }
+
+func TestCompositePaidLaneUpgradeRechecksBalance(t *testing.T) {
+	const model = "claude-sonnet-5-5"
+	first := &Account{ID: 7, Platform: PlatformCursor, Type: AccountTypeOAuth}
+	claude := &Account{ID: 10, Platform: PlatformAnthropic, Type: AccountTypeAPIKey}
+	price := func(platform string) ChannelModelPricing {
+		return ChannelModelPricing{Platform: platform, Models: []string{model}, BillingMode: BillingModeToken,
+			InputPrice: priceFactNumber(2e-6), OutputPrice: priceFactNumber(1e-5), CacheReadPrice: priceFactNumber(1e-7), CacheWritePrice: priceFactNumber(2.5e-6)}
+	}
+	group := &Group{ID: 2, Platform: PlatformComposite, RateMultiplier: 1, ModelPricing: []ChannelModelPricing{price(first.Platform), price(claude.Platform)}}
+	hold, err := money.NewMoney("USD", "0.00264")
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name      string
+		limit     string
+		keyBudget bool
+		wantErr   error
+	}{
+		{name: "affordable", limit: "1"},
+		{name: "balance covers only the first lane", limit: "0.00264", wantErr: ErrAPIKeyBudgetInsufficientBalance},
+		{name: "existing key hold is not raised", limit: "1", keyBudget: true, wantErr: ErrAPIKeyBudgetUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			limit, err := money.NewMoney("USD", tc.limit)
+			require.NoError(t, err)
+			plan := NewGatewayRequestPlan(GatewayRequestSpec{Model: model, UserID: 1, APIKeyID: 2, ExecutionID: "paid-to-cached"})
+			plan.billing = NewBillingService(&config.Config{}, nil)
+			plan.catalogRepo = &mockAccountRepoForPlatform{accountsByID: map[int64]*Account{first.ID: first, claude.ID: claude}}
+			plan.budgetPlatform = PlatformComposite
+			plan.budgetEstimate = &RequestBudgetEstimate{Group: group, InputTokens: 1000, OutputTokens: 64, SkipKeyBudget: true}
+			plan.balanceBudgetCheck = func(_ context.Context, amount *money.Money) error {
+				if amount.Amount().Compare(limit.Amount()) > 0 {
+					return ErrAPIKeyBudgetInsufficientBalance
+				}
+				return nil
+			}
+			ctx := WithCompositeRouteTargets(WithGatewayRequestPlan(t.Context(), plan), []CompositeRouteTarget{
+				{TargetPlatform: first.Platform, UpstreamModel: model, Enabled: true},
+				{TargetPlatform: claude.Platform, UpstreamModel: model, Enabled: true},
+			})
+			require.NoError(t, plan.admitPublicModelLane(withTPMWire(WithResolvedTargetPlatform(ctx, first.Platform), []byte(`{"model":"claude-sonnet-5-5"}`), "/v1/chat/completions"), first.ID))
+			require.Zero(t, plan.selectedPrice.Load().amount.Amount().Compare(hold.Amount()))
+			if tc.keyBudget {
+				plan.budgetEstimate.SkipKeyBudget = false
+			}
+
+			cached := []byte(`{"model":"claude-sonnet-5-5","system":[{"type":"text","text":"x","cache_control":{"type":"ephemeral"}}],"messages":[]}`)
+			err = plan.admitPublicModelLane(withTPMWire(WithResolvedTargetPlatform(ctx, claude.Platform), cached, "/v1/messages"), claude.ID)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, claude.Platform, plan.selectedPrice.Load().provider)
+			require.Equal(t, "0.00314000", plan.selectedPrice.Load().amount.String())
+		})
+	}
+}
