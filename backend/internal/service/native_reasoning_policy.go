@@ -69,6 +69,27 @@ func normalizeCommandCodeReasoningWithPolicy(c *gin.Context, body []byte, model 
 	return applied, err
 }
 
+// Command Code accepts only off, low, medium, high, xhigh and max on the wire
+// (its TUI models Anthropic's "none" as "off"). This runs at the final outbound
+// boundary only; the canonical requested effort stays unchanged for billing.
+func sanitizeCommandCodeReasoningEffort(body []byte) []byte {
+	allowed := map[string]bool{"off": true, "low": true, "medium": true, "high": true, "xhigh": true, "max": true}
+	for _, path := range []string{"reasoning_effort", "reasoning.effort"} {
+		value := strings.ToLower(strings.TrimSpace(gjson.GetBytes(body, path).String()))
+		if value == "" || allowed[value] {
+			continue
+		}
+		next := "off"
+		if value != "none" && value != "minimal" && value != "disabled" {
+			next = "high"
+		}
+		if updated, err := sjson.SetBytes(body, path, next); err == nil {
+			body = updated
+		}
+	}
+	return body
+}
+
 func nativePolicyErrorResponse(err error) (int, string) {
 	if errors.Is(err, ErrUnverifiedModelPrice) {
 		return http.StatusBadRequest, "model_pricing_unavailable"
