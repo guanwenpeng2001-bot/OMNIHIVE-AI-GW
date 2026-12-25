@@ -16,7 +16,7 @@ import (
 // Only current account catalog evidence may resolve a suffixed variant; bundled
 // default names never grant availability. Explicit account mappings win.
 
-var geminiThinkingVariantSuffixes = []string{"-low", "-medium", "-high", "-tiered"}
+var geminiThinkingVariantSuffixes = []string{"-low", "-medium", "-high", "-xhigh", "-tiered"}
 
 var errAntigravityEffortModelChanged = errors.New("output_config.effort cannot be represented when tool routing changes the upstream model")
 

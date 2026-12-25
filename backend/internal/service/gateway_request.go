@@ -1433,11 +1433,17 @@ func NormalizeClaudeOutputEffort(raw string) *string {
 // using the same thresholds as the Anthropic -> Responses bridge. This keeps
 // usage_log.reasoning_effort populated for Claude Code harness traffic that
 // enables thinking with budget_tokens instead of output_config.effort.
-func AnthropicRequestedEffortFromBody(body []byte) *string {
+func AnthropicRequestedEffortFromBody(body []byte, model string) *string {
 	if effort := NormalizeClaudeOutputEffort(gjson.GetBytes(body, "output_config.effort").String()); effort != nil {
 		return effort
 	}
 	if !OpenAIBodyHasThinkingEnabled(body) {
+		return nil
+	}
+	// Passback-required models (Kimi/GLM/MiniMax/Qwen thinking variants) have no
+	// native effort scale; ApplyThinkingEnabledFallback defaults them to "high".
+	// Only native-effort models (DeepSeek) derive a level from the thinking budget.
+	if DefaultEffortForThinkingEnabled(model) != nil {
 		return nil
 	}
 	budget := gjson.GetBytes(body, "thinking.budget_tokens").Int()

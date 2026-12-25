@@ -257,6 +257,10 @@ func mapAntigravityModel(account *Account, requestedModel string) string {
 		return ""
 	}
 	requestedModel = strings.TrimPrefix(requestedModel, "models/")
+	// The CLI catalog exposes the tiered id; the bare id is not served by the daily endpoint.
+	if antigravity.UseAntigravityCLICompat() && requestedModel == "gemini-3.8-flash" {
+		return "gemini-3.8-flash-tiered"
+	}
 	if selection := account.restrictedPublicModels(); selection != nil {
 		if model, ok := selection.resolve(requestedModel); ok {
 			return model
