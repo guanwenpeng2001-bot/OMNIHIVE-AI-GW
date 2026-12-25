@@ -4,6 +4,13 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.37 - 2026-12-26
+
+### Fixed
+
+- Antigravity CLI compatibility now sends the consumer project selector (`aicode-consumers`), `x-aicode-account-track: consumer` and the full `antigravity/cli` user agent, so model discovery returns the CLI catalog including tiered Gemini 4 models and generation accepts them.
+- Derive `reasoning_effort` from Anthropic `thinking.budget_tokens` on native `/v1/messages` requests that omit `output_config.effort`, restoring the effort column for DeepSeek Flash traffic.
+
 ## 0.3.36 - 2026-12-26
 
 ### Added
