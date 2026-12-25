@@ -4,6 +4,16 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.38 - 2026-12-26
+
+### Added
+
+- Antigravity CLI compatibility: register Gemini 4 tiered models (gemini-4-neon/carbon/hydrogen/helium) with bare-family aliases, resolve tiered model pricing from the base catalog entry, and bind the family to the gemini tariff.
+
+### Fixed
+
+- Preserve the passback-required thinking-effort fallback so Kimi/GLM/MiniMax keep their high default while DeepSeek derives a level from the thinking budget.
+
 ## 0.3.37 - 2026-12-26
 
 ### Fixed
