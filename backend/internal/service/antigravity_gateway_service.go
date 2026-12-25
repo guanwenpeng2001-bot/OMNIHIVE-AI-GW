@@ -311,8 +311,10 @@ func (s *AntigravityGatewayService) getMappedModel(account *Account, requestedMo
 // getMappedModelForThinkingLevel resolves bare Gemini names only through the
 // account's approved catalog; all callers retain the existing send-time check.
 func (s *AntigravityGatewayService) getMappedModelForThinkingLevel(account *Account, requestedModel string, thinkingLevel string) string {
-	if mapped, ok := resolveGeminiThinkingVariantForLevel(account, requestedModel, thinkingLevel); ok {
-		return mapped
+	if account != nil && account.restrictedPublicModels() == nil {
+		if mapped, ok := resolveGeminiThinkingVariantForLevel(account, requestedModel, thinkingLevel); ok {
+			return mapped
+		}
 	}
 	return mapAntigravityModel(account, requestedModel)
 }

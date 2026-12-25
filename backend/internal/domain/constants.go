@@ -193,6 +193,11 @@ var DefaultAntigravityModelMapping = map[string]string{
 	"gemini-3-pro-image":         "gemini-3.1-flash-image",
 	"gemini-3-pro-image-preview": "gemini-3.1-flash-image",
 	// Antigravity CLI Gemini 4 tiered models
+	// Antigravity CLI Gemini 4 bare family aliases (default high tier)
+	"gemini-4-neon":                  "gemini-4-neon-high",
+	"gemini-4-carbon":                "gemini-4-carbon-high",
+	"gemini-4-hydrogen":              "gemini-4-hydrogen-high",
+	"gemini-helium":                  "gemini-helium-high",
 	"gemini-4-neon-low":              "gemini-4-neon-low",
 	"gemini-4-neon-medium":           "gemini-4-neon-medium",
 	"gemini-4-neon-high":             "gemini-4-neon-high",
