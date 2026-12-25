@@ -214,7 +214,7 @@ func TestModelCatalogEventPostgres(t *testing.T) {
 		_, err = database.Exec("UPDATE accounts SET rate_limited_at=now(), rate_limit_reset_at=now()+interval '5 minutes', overload_until=now()+interval '1 minute', temp_unschedulable_until=now()+interval '2 minutes', temp_unschedulable_reason='upstream 429' WHERE id=$1", account.ID)
 		require.NoError(t, err)
 		require.Equal(t, before, generation("catalog"), "a rate-limit cooldown must not invalidate the visible catalog")
-		_, err = database.Exec("UPDATE accounts SET schedulable=false WHERE id=$1", account.ID)
+		_, err = database.Exec("UPDATE accounts SET schedulable = NOT schedulable WHERE id=$1", account.ID)
 		require.NoError(t, err)
 		require.Greater(t, generation("catalog"), before, "scheduling eligibility is still catalog membership state")
 	})
