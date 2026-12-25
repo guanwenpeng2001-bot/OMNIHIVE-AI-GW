@@ -4,6 +4,14 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.34 - 2026-12-25
+
+### Fixed
+
+- Account rate-limit, overload and temporary-unschedulable timestamps no longer advance the model catalog generation, so an upstream 429 no longer invalidates model caches mid-resolution (migration 345). Catalog, model-requirement and "visible model catalog changed" 503s drop accordingly.
+- Map unsupported reasoning efforts (`none`, `minimal`) to Command Code's wire enum (`off`) at the outbound boundary, fixing `Invalid option: expected one of "off"|"low"|...` rejections on Kimi models while keeping the canonical effort for billing.
+- Raise the default per-user concurrency limit from 5 to 30.
+
 ## 0.3.33 - 2026-12-25
 
 ### Fixed
