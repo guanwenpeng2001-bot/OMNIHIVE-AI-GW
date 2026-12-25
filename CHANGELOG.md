@@ -4,6 +4,14 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.33 - 2026-12-25
+
+### Fixed
+
+- Fail media requests over to another platform instead of returning `cursor: only text content is supported` when the composite route has an alternate platform, and route Antigravity consumer accounts (Free/Plus/Pro/Ultra) to the daily-host endpoint so their unused quota is served.
+- Record the upstream response model on the protocol-conversion and native Anthropic chat-completions/responses paths, so the usage log no longer shows an empty upstream model.
+- Keep a conversation on the composite target that is already serving it after a failover, instead of jumping back to the head of the declared order and re-reading the whole context.
+
 ## 0.3.32 - 2026-12-24
 
 ### Fixed
