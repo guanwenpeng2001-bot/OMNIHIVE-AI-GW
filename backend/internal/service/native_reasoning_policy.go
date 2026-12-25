@@ -55,27 +55,23 @@ func prepareQianwenThinkingWithPolicy(ctx context.Context, c *gin.Context, sourc
 }
 
 func normalizeCommandCodeReasoningWithPolicy(c *gin.Context, body []byte, model string) ([]byte, error) {
-	applied := body
-	if group := nativeReasoningGroup(c, PlatformCommandCode); group != nil {
-		ceiling := group.MaxReasoningEffort
-		// Keep the known binary ceiling for this existing native integration. For
-		// other models, unknown capability metadata must not erase client controls.
-		if strings.EqualFold(strings.TrimSpace(model), "moonshotai/kimi-k2.7-code-highspeed") {
-			ceiling = binaryReasoningCeiling(ceiling)
-		}
-		var err error
-		applied, _, err = ApplyReasoningEffortPolicy(body, ceiling, group.ReasoningEffortMappings, group.MaxReasoningEffortOverLimit)
-		if err != nil {
-			return applied, err
-		}
+	group := nativeReasoningGroup(c, PlatformCommandCode)
+	if group == nil {
+		return body, nil
 	}
-	return sanitizeCommandCodeReasoningEffort(applied), nil
+	ceiling := group.MaxReasoningEffort
+	// Keep the known binary ceiling for this existing native integration. For
+	// other models, unknown capability metadata must not erase client controls.
+	if strings.EqualFold(strings.TrimSpace(model), "moonshotai/kimi-k2.7-code-highspeed") {
+		ceiling = binaryReasoningCeiling(ceiling)
+	}
+	applied, _, err := ApplyReasoningEffortPolicy(body, ceiling, group.ReasoningEffortMappings, group.MaxReasoningEffortOverLimit)
+	return applied, err
 }
 
-// Command Code accepts only off, low, medium, high, xhigh and max
-// (its TUI models Anthropic's "none" as "off"). Without this the generic
-// normalization leaked "none"/"minimal" and the upstream rejected the whole
-// request with "Invalid option: expected one of ...".
+// Command Code accepts only off, low, medium, high, xhigh and max on the wire
+// (its TUI models Anthropic's "none" as "off"). This runs at the final outbound
+// boundary only; the canonical requested effort stays unchanged for billing.
 func sanitizeCommandCodeReasoningEffort(body []byte) []byte {
 	allowed := map[string]bool{"off": true, "low": true, "medium": true, "high": true, "xhigh": true, "max": true}
 	for _, path := range []string{"reasoning_effort", "reasoning.effort"} {

@@ -22,12 +22,10 @@ func TestNormalizeCommandCodeReasoningMapsUnsupportedEfforts(t *testing.T) {
 	}
 	for input, want := range cases {
 		body := []byte(`{"model":"moonshotai/Kimi-K3.1-Pro","reasoning_effort":"` + input + `"}`)
-		got, err := normalizeCommandCodeReasoningWithPolicy(nil, body, "moonshotai/Kimi-K3.1-Pro")
-		require.NoError(t, err)
+		got := sanitizeCommandCodeReasoningEffort(body)
 		require.Equal(t, want, gjson.GetBytes(got, "reasoning_effort").String(), "input %q", input)
 	}
 	nested := []byte(`{"model":"moonshotai/Kimi-K3.1-Pro","reasoning":{"effort":"none"}}`)
-	got, err := normalizeCommandCodeReasoningWithPolicy(nil, nested, "moonshotai/Kimi-K3.1-Pro")
-	require.NoError(t, err)
+	got := sanitizeCommandCodeReasoningEffort(nested)
 	require.Equal(t, "off", gjson.GetBytes(got, "reasoning.effort").String())
 }

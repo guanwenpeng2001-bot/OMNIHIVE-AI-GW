@@ -267,6 +267,9 @@ func (s *OpenAIGatewayService) sendCCUpstreamRequest(
 		}
 		body = prepared
 	}
+	if account.IsCommandCode() {
+		body = sanitizeCommandCodeReasoningEffort(body)
+	}
 	if account.Platform == PlatformMistral {
 		// Messages and Responses conversions share the same native Chat schema
 		// as direct Chat callers, including the absence of stream_options.

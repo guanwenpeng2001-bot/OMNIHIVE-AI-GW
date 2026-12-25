@@ -39,11 +39,7 @@ func TestCommandCodeMessagesPreservesExplicitEffort(t *testing.T) {
 			want = "off"
 		}
 		require.Equal(t, want, gjson.GetBytes(u.lastBody, "reasoning_effort").String())
-		billed := want
-		if want == "off" {
-			billed = "" // off is a wire-only disable switch, not a billing effort level
-		}
-		require.Equal(t, billed, optionalStringValue(result.ReasoningEffort))
+		require.Equal(t, effort, optionalStringValue(result.ReasoningEffort))
 	}
 }
 
