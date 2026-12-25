@@ -330,3 +330,25 @@ func TestResponsesBufferedFromNativeAnthropic_ToolArgumentsAreValidJSON(t *testi
 		t.Fatalf("expected valid tool arguments, got %q", args)
 	}
 }
+
+func TestCCBufferedFromNativeAnthropic_RecordsUpstreamResponseModel(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := newNativeAnthropicHangTestService(5)
+
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	beginUpstreamResponseModelObservation(c)
+
+	resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(miniAnthropicSSEStream()))}
+	res, err := svc.handleCCBufferedFromNativeAnthropic(resp, c, "glm-4.7", "glm-4.7", "glm-4.7", nil, time.Now())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res == nil {
+		t.Fatal("expected result")
+	}
+	if res.UpstreamResponseModel != "glm-4.7" {
+		t.Fatalf("expected upstream response model glm-4.7, got %q", res.UpstreamResponseModel)
+	}
+}
