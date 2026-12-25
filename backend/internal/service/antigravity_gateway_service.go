@@ -323,6 +323,9 @@ func resolveAntigravityProjectID(account *Account) (string, error) {
 	if account == nil {
 		return "", errAntigravityProjectIDRequired
 	}
+	if antigravity.UseAntigravityCLICompat() && accountUsesAntigravityDailyEndpoint(account) {
+		return antigravity.AntigravityCLIConsumerProject, nil
+	}
 	if projectID := strings.TrimSpace(account.GetCredential("project_id")); projectID != "" {
 		return projectID, nil
 	}

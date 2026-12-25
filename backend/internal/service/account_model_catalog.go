@@ -1032,10 +1032,14 @@ func (s *AccountTestService) fetchAntigravityCatalog(ctx context.Context, accoun
 	if err != nil {
 		return nil, nil, newUpstreamModelSyncConfigError("Failed to configure Antigravity client", err)
 	}
+	projectID := strings.TrimSpace(account.GetCredential("project_id"))
+	if antigravity.UseAntigravityCLICompat() && accountUsesAntigravityDailyEndpoint(account) {
+		projectID = antigravity.AntigravityCLIConsumerProject
+	}
 	modelsResp, raw, err := client.FetchAvailableModels(
 		ctx,
 		accessToken,
-		strings.TrimSpace(account.GetCredential("project_id")),
+		projectID,
 		resolveModelsListReadLimit(s.cfg),
 	)
 	if err != nil {
