@@ -4,6 +4,12 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.35 - 2026-12-25
+
+### Added
+
+- Cursor accounts accept inline base64 PNG/JPEG/GIF/WebP user images (Chat Completions, Responses and Anthropic messages) and encode them in the AgentService Run via `selected_images`. Remote image URLs and non-image media still fail over to another platform.
+
 ## 0.3.34 - 2026-12-25
 
 ### Fixed
