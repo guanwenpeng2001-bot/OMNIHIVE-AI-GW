@@ -1427,6 +1427,34 @@ func NormalizeClaudeOutputEffort(raw string) *string {
 	}
 }
 
+// AnthropicRequestedEffortFromBody derives the reasoning effort a native
+// Anthropic /v1/messages request asked for. output_config.effort wins; when it
+// is absent but thinking is enabled, the thinking budget selects the level
+// using the same thresholds as the Anthropic -> Responses bridge. This keeps
+// usage_log.reasoning_effort populated for Claude Code harness traffic that
+// enables thinking with budget_tokens instead of output_config.effort.
+func AnthropicRequestedEffortFromBody(body []byte) *string {
+	if effort := NormalizeClaudeOutputEffort(gjson.GetBytes(body, "output_config.effort").String()); effort != nil {
+		return effort
+	}
+	if !OpenAIBodyHasThinkingEnabled(body) {
+		return nil
+	}
+	budget := gjson.GetBytes(body, "thinking.budget_tokens").Int()
+	var effort string
+	switch {
+	case budget <= 0:
+		effort = "high"
+	case budget <= 4096:
+		effort = "low"
+	case budget <= 16384:
+		effort = "medium"
+	default:
+		effort = "high"
+	}
+	return &effort
+}
+
 // DefaultEffortForThinkingEnabled 给"开启了 thinking 但协议层没有 effort 档位概念"
 // 的国产模型族返回一个默认 effort 字符串（"high"），用于 usage_log.reasoning_effort
 // 字段，避免该字段长期为 NULL 导致用量分析无法区分 thinking 开/关。
