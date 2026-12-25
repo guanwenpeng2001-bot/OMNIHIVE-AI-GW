@@ -33,9 +33,17 @@ func TestCommandCodeMessagesPreservesExplicitEffort(t *testing.T) {
 		result, err := s.forwardAnthropicViaRawChatCompletions(context.Background(), c, a, body, "")
 		require.NoError(t, err)
 		require.NotNil(t, result)
+		// Command Code accepts only off/low/medium/high/xhigh/max on the wire.
 		want := effort
+		if effort == "none" || effort == "minimal" {
+			want = "off"
+		}
 		require.Equal(t, want, gjson.GetBytes(u.lastBody, "reasoning_effort").String())
-		require.Equal(t, want, optionalStringValue(result.ReasoningEffort))
+		billed := want
+		if want == "off" {
+			billed = "" // off is a wire-only disable switch, not a billing effort level
+		}
+		require.Equal(t, billed, optionalStringValue(result.ReasoningEffort))
 	}
 }
 
