@@ -4,6 +4,12 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.36 - 2026-12-26
+
+### Added
+
+- Opt-in Antigravity CLI compatibility (`ANTIGRAVITY_CLI_COMPAT=true`): uses the Antigravity CLI client identity and queries the daily endpoint first for available models, preparing support for CLI-offered tiered Gemini 4 models.
+
 ## 0.3.35 - 2026-12-25
 
 ### Added
