@@ -36,15 +36,19 @@ func TestChatMessageAcceptsBothContentShapes(t *testing.T) {
 	require.Equal(t, ChatMessage{Role: "tool", Content: "sunny", ToolCallID: "call-1"}, toolResult)
 }
 
-// Media parts have no field in the verified Run text contract, so they must be
-// rejected with ErrNonTextContent instead of reaching upstream as text or being
+// Remote images and non-image media have no carrier in the Run contract, so they
+// must be rejected with ErrNonTextContent instead of reaching upstream as text or being
 // dropped. This is the Cursor side of the visual-input boundary: the gateway
 // never passes an image on as if it were text.
 func TestChatMessageRejectsNonTextContent(t *testing.T) {
 	for name, part := range map[string]string{
 		"openai_image_url":   `{"type":"image_url","image_url":{"url":"https://example.test/a.png"}}`,
-		"openai_input_image": `{"type":"input_image","image_url":"data:image/png;base64,AAAA"}`,
-		"anthropic_image":    `{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}`,
+		"openai_input_image": `{"type":"input_image","image_url":"https://example.test/a.png"}`,
+		"openai_file_id":     `{"type":"input_image","file_id":"file-1"}`,
+		"anthropic_image":    `{"type":"image","source":{"type":"url","url":"https://example.test/a.png"}}`,
+		"unsupported_type":   `{"type":"image_url","image_url":{"url":"data:image/svg+xml;base64,AAAA"}}`,
+		"not_base64":         `{"type":"image_url","image_url":{"url":"data:image/png,AAAA"}}`,
+		"video":              `{"type":"video_url","video_url":{"url":"data:video/mp4;base64,AAAA"}}`,
 		"audio":              `{"type":"input_audio","input_audio":{"data":"AAAA","format":"wav"}}`,
 		"file":               `{"type":"file","file":{"filename":"notes.pdf"}}`,
 	} {

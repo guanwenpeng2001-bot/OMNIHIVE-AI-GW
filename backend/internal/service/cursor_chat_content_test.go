@@ -92,12 +92,12 @@ func TestCursorChatContentPartsReachTheRunWire(t *testing.T) {
 	require.Contains(t, string(captured.frame), result.UpstreamModel, "the resolved Cursor model must reach the Run frame")
 }
 
-// Media parts have no verified field in the Run text contract. The request must
-// fail closed on every Cursor ingress, before any upstream call, and must never
+// Remote images have no carrier in the Run contract. The request must fail closed
+// on every Cursor ingress, before any upstream call, and must never
 // be forwarded as if the media were text.
 func TestCursorMediaContentPartsFailClosed(t *testing.T) {
 	chatBody := []byte(`{"model":"default","messages":[{"role":"user","content":[{"type":"text","text":"describe"},{"type":"image_url","image_url":{"url":"https://example.test/a.png"}}]}]}`)
-	anthropicBody := []byte(`{"model":"default","max_tokens":100,"messages":[{"role":"user","content":[{"type":"text","text":"describe"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]}]}`)
+	anthropicBody := []byte(`{"model":"default","max_tokens":100,"messages":[{"role":"user","content":[{"type":"text","text":"describe"},{"type":"image","source":{"type":"url","url":"https://example.test/a.png"}}]}]}`)
 	for name, call := range map[string]func(*CursorGatewayService, *gin.Context, *Account, []byte) (*ForwardResult, error){
 		"chat": func(gateway *CursorGatewayService, requestContext *gin.Context, account *Account, body []byte) (*ForwardResult, error) {
 			return gateway.ForwardAsChatCompletions(context.Background(), requestContext, account, body)
@@ -123,7 +123,7 @@ func TestCursorMediaContentPartsFailClosed(t *testing.T) {
 		require.Error(t, err, name)
 		require.Nil(t, result, name)
 		require.Equal(t, http.StatusBadRequest, writer.Code, name)
-		require.Contains(t, writer.Body.String(), "only text content is supported", name)
+		require.Contains(t, writer.Body.String(), cursorNonTextMessage, name)
 		require.Zero(t, nativeCalls, "%s must not start an upstream Run", name)
 	}
 }
@@ -180,10 +180,10 @@ func TestCursorChatContentPartsPreserveToolHistory(t *testing.T) {
 	require.Equal(t, "and tomorrow?", messages[2].Content)
 }
 
-// A request with media must move on to another configured platform instead of
-// failing the client: Cursor's Run contract is text-only, other targets are not.
+// A request with media the Run cannot carry must move on to another configured
+// platform instead of failing the client.
 func TestCursorMediaContentFailsOverWhenAnotherPlatformIsConfigured(t *testing.T) {
-	body := []byte(`{"model":"default","max_tokens":100,"messages":[{"role":"user","content":[{"type":"text","text":"describe"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]}]}`)
+	body := []byte(`{"model":"default","max_tokens":100,"messages":[{"role":"user","content":[{"type":"text","text":"describe"},{"type":"image","source":{"type":"url","url":"https://example.test/a.png"}}]}]}`)
 	nativeCalls := 0
 	gateway, account, _ := cursorTestGateway()
 	gateway.native = cursorDriverStub{run: func(_ context.Context, _ cursor.Credentials, _ []cursor.ChatMessage, _ string, _ func(cursor.StreamEvent) error) (cursor.TokenUsage, error) {
@@ -214,10 +214,10 @@ func TestCursorMediaContentFailsOverWhenAnotherPlatformIsConfigured(t *testing.T
 	require.Error(t, err)
 	require.False(t, errors.As(err, &failover))
 	require.Equal(t, http.StatusBadRequest, soloWriter.Code)
-	require.Contains(t, soloWriter.Body.String(), "only text content is supported")
+	require.Contains(t, soloWriter.Body.String(), cursorNonTextMessage)
 
 	// The Chat Completions entry takes the same decision.
-	chatBody := []byte(`{"model":"default","messages":[{"role":"user","content":[{"type":"text","text":"describe"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}]}]}`)
+	chatBody := []byte(`{"model":"default","messages":[{"role":"user","content":[{"type":"text","text":"describe"},{"type":"image_url","image_url":{"url":"https://example.test/a.png"}}]}]}`)
 	chatContext, _ := gin.CreateTestContext(httptest.NewRecorder())
 	_, err = gateway.ForwardAsChatCompletions(ctx, chatContext, account, chatBody)
 	require.ErrorAs(t, err, &failover)
