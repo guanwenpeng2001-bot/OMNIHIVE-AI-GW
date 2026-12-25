@@ -137,6 +137,19 @@ func UseAntigravityCLICompat() bool {
 	}
 }
 
+// AntigravityCLIConsumerProject is the project selector the Antigravity CLI
+// sends for consumer OAuth accounts. The daily endpoint serves the CLI model
+// catalog (including tiered Gemini 4 models) only for this project selector.
+const AntigravityCLIConsumerProject = "aicode-consumers"
+
+// ApplyCLICompatHeaders adds the CLI consumer request headers when CLI
+// compatibility mode is enabled.
+func ApplyCLICompatHeaders(req *http.Request) {
+	if req != nil && UseAntigravityCLICompat() {
+		req.Header.Set("x-aicode-account-track", "consumer")
+	}
+}
+
 // BuildUserAgent 使用指定版本号构造 User-Agent；版本为空或非法时回退默认值。
 func BuildUserAgent(version string) string {
 	normalized := NormalizeUserAgentVersion(version)
@@ -144,7 +157,7 @@ func BuildUserAgent(version string) string {
 		normalized = defaultUserAgentVersion
 	}
 	if UseAntigravityCLICompat() {
-		return fmt.Sprintf("antigravity-cli/%s", normalized)
+		return fmt.Sprintf("antigravity/cli/%s (aidev_client; os_type=windows; arch=amd64; cl=1051926885; auth_method=consumer; datacollection_opt_in=false; telemetry_force_disabled=true)", normalized)
 	}
 	return fmt.Sprintf("antigravity/%s windows/amd64", normalized)
 }

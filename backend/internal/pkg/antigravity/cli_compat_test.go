@@ -4,9 +4,10 @@ import "testing"
 
 func TestBuildUserAgentCLICompat(t *testing.T) {
 	t.Setenv(AntigravityCLICompatEnv, "true")
-	t.Setenv(AntigravityUserAgentVersionEnv, "1.6.2")
-	if got := BuildUserAgent("1.6.2"); got != "antigravity-cli/1.6.2" {
-		t.Fatalf("BuildUserAgent() = %q, want antigravity-cli/1.6.2", got)
+	t.Setenv(AntigravityUserAgentVersionEnv, "1.6.4")
+	want := "antigravity/cli/1.6.4 (aidev_client; os_type=windows; arch=amd64; cl=1051926885; auth_method=consumer; datacollection_opt_in=false; telemetry_force_disabled=true)"
+	if got := BuildUserAgent("1.6.4"); got != want {
+		t.Fatalf("BuildUserAgent() = %q, want %q", got, want)
 	}
 	if !UseAntigravityCLICompat() {
 		t.Fatal("expected CLI compatibility mode")
