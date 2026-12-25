@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -177,4 +178,49 @@ func TestCursorChatContentPartsPreserveToolHistory(t *testing.T) {
 	require.Equal(t, "sunny", messages[1].Content)
 	require.Equal(t, "call-1", messages[1].ToolCallID)
 	require.Equal(t, "and tomorrow?", messages[2].Content)
+}
+
+// A request with media must move on to another configured platform instead of
+// failing the client: Cursor's Run contract is text-only, other targets are not.
+func TestCursorMediaContentFailsOverWhenAnotherPlatformIsConfigured(t *testing.T) {
+	body := []byte(`{"model":"default","max_tokens":100,"messages":[{"role":"user","content":[{"type":"text","text":"describe"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]}]}`)
+	nativeCalls := 0
+	gateway, account, _ := cursorTestGateway()
+	gateway.native = cursorDriverStub{run: func(_ context.Context, _ cursor.Credentials, _ []cursor.ChatMessage, _ string, _ func(cursor.StreamEvent) error) (cursor.TokenUsage, error) {
+		nativeCalls++
+		return cursor.TokenUsage{}, nil
+	}}
+	writer := httptest.NewRecorder()
+	requestContext, _ := gin.CreateTestContext(writer)
+	ctx := WithCompositeRouteTargets(context.Background(), []CompositeRouteTarget{
+		{TargetPlatform: PlatformCursor, UpstreamModel: "default", Enabled: true},
+		{TargetPlatform: PlatformAnthropic, UpstreamModel: "default", Enabled: true},
+	})
+
+	result, err := gateway.ForwardAsAnthropic(ctx, requestContext, account, body)
+	require.Nil(t, result)
+	var failover *UpstreamFailoverError
+	require.ErrorAs(t, err, &failover)
+	require.Equal(t, NextAccountRetry, failover.NextAccountAction)
+	require.True(t, failover.ExcludePlatformOnFailover)
+	require.Equal(t, RequestCompatibilityRejectedReason, failover.Reason)
+	require.False(t, requestContext.Writer.Written(), "no client response may be written before failover")
+	require.Zero(t, nativeCalls)
+
+	// A Cursor-only route has nowhere else to go: keep the explicit 400.
+	soloWriter := httptest.NewRecorder()
+	soloContext, _ := gin.CreateTestContext(soloWriter)
+	_, err = gateway.ForwardAsAnthropic(context.Background(), soloContext, account, body)
+	require.Error(t, err)
+	require.False(t, errors.As(err, &failover))
+	require.Equal(t, http.StatusBadRequest, soloWriter.Code)
+	require.Contains(t, soloWriter.Body.String(), "only text content is supported")
+
+	// The Chat Completions entry takes the same decision.
+	chatBody := []byte(`{"model":"default","messages":[{"role":"user","content":[{"type":"text","text":"describe"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}]}]}`)
+	chatContext, _ := gin.CreateTestContext(httptest.NewRecorder())
+	_, err = gateway.ForwardAsChatCompletions(ctx, chatContext, account, chatBody)
+	require.ErrorAs(t, err, &failover)
+	require.True(t, failover.ExcludePlatformOnFailover)
+	require.False(t, chatContext.Writer.Written())
 }

@@ -2337,3 +2337,32 @@ func TestForwardAsAnthropic_AstraContinuationRestoresHistoryAndDisablesUnsupport
 	require.False(t, isOpenAICompatPreviousResponseUnsupported(http.StatusUnauthorized, "previous_response_id is not available for this user", nil))
 	require.False(t, isOpenAICompatPreviousResponseUnsupported(http.StatusBadRequest, "The model is not available for this user", nil))
 }
+
+// The upstream's declared model must reach the usage record on the
+// Messages -> Chat Completions stream path (WorkBuddy, Command Code, ...).
+func TestStreamChatCompletionsAsAnthropic_RecordsUpstreamResponseModel(t *testing.T) {
+	t.Parallel()
+	gin.SetMode(gin.TestMode)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	beginUpstreamResponseModelObservation(c)
+
+	upstreamBody := strings.Join([]string{
+		`data: {"id":"c1","object":"chat.completion.chunk","model":"deepseek-v4.1-flash","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"}}]}`,
+		"",
+		`data: {"id":"c1","object":"chat.completion.chunk","model":"deepseek-v4.1-flash","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":1,"total_tokens":6}}`,
+		"",
+		"data: [DONE]",
+		"",
+	}, "\n")
+	resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(upstreamBody))}
+	svc := &OpenAIGatewayService{cfg: &config.Config{}}
+	account := &Account{ID: 57, Platform: PlatformWorkBuddy, Type: AccountTypeOAuth}
+
+	result, err := svc.streamChatCompletionsAsAnthropic(c, resp, account, "deepseek-flash", "deepseek-v4.1-flash", "deepseek-v4.1-flash", nil, nil, time.Now())
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Equal(t, "deepseek-v4.1-flash", result.UpstreamResponseModel)
+	require.False(t, result.UpstreamResponseModelConflict)
+}
