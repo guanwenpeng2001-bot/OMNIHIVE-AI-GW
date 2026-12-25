@@ -55,18 +55,43 @@ func prepareQianwenThinkingWithPolicy(ctx context.Context, c *gin.Context, sourc
 }
 
 func normalizeCommandCodeReasoningWithPolicy(c *gin.Context, body []byte, model string) ([]byte, error) {
-	group := nativeReasoningGroup(c, PlatformCommandCode)
-	if group == nil {
-		return body, nil
+	applied := body
+	if group := nativeReasoningGroup(c, PlatformCommandCode); group != nil {
+		ceiling := group.MaxReasoningEffort
+		// Keep the known binary ceiling for this existing native integration. For
+		// other models, unknown capability metadata must not erase client controls.
+		if strings.EqualFold(strings.TrimSpace(model), "moonshotai/kimi-k2.7-code-highspeed") {
+			ceiling = binaryReasoningCeiling(ceiling)
+		}
+		var err error
+		applied, _, err = ApplyReasoningEffortPolicy(body, ceiling, group.ReasoningEffortMappings, group.MaxReasoningEffortOverLimit)
+		if err != nil {
+			return applied, err
+		}
 	}
-	ceiling := group.MaxReasoningEffort
-	// Keep the known binary ceiling for this existing native integration. For
-	// other models, unknown capability metadata must not erase client controls.
-	if strings.EqualFold(strings.TrimSpace(model), "moonshotai/kimi-k2.7-code-highspeed") {
-		ceiling = binaryReasoningCeiling(ceiling)
+	return sanitizeCommandCodeReasoningEffort(applied), nil
+}
+
+// Command Code accepts only off, low, medium, high, xhigh and max
+// (its TUI models Anthropic's "none" as "off"). Without this the generic
+// normalization leaked "none"/"minimal" and the upstream rejected the whole
+// request with "Invalid option: expected one of ...".
+func sanitizeCommandCodeReasoningEffort(body []byte) []byte {
+	allowed := map[string]bool{"off": true, "low": true, "medium": true, "high": true, "xhigh": true, "max": true}
+	for _, path := range []string{"reasoning_effort", "reasoning.effort"} {
+		value := strings.ToLower(strings.TrimSpace(gjson.GetBytes(body, path).String()))
+		if value == "" || allowed[value] {
+			continue
+		}
+		next := "off"
+		if value != "none" && value != "minimal" && value != "disabled" {
+			next = "high"
+		}
+		if updated, err := sjson.SetBytes(body, path, next); err == nil {
+			body = updated
+		}
 	}
-	applied, _, err := ApplyReasoningEffortPolicy(body, ceiling, group.ReasoningEffortMappings, group.MaxReasoningEffortOverLimit)
-	return applied, err
+	return body
 }
 
 func nativePolicyErrorResponse(err error) (int, string) {
