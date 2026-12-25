@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/domain"
@@ -35,6 +36,7 @@ type builtinModel struct {
 	Provider    string   `json:"provider"`
 	Model       string   `json:"model_id"`
 	DisplayName string   `json:"display_name"`
+	Description string   `json:"description,omitempty"`
 	Mode        string   `json:"mode"`
 	Context     int64    `json:"context_window"`
 	ContextKind string   `json:"context_limit_kind"`
@@ -111,7 +113,7 @@ func supplementalFacts(id ModelIdentity) []RegistryModel {
 			continue
 		}
 		modalities, actions := TaskPresentation(m.Mode)
-		f := Facts{SupportedMethods: slices.Clone(m.Methods)}
+		f := Facts{SupportedMethods: slices.Clone(m.Methods), Description: strings.TrimSpace(m.Description)}
 		if m.Reasoning != nil {
 			reasoning := *m.Reasoning
 			f.Reasoning = &reasoning

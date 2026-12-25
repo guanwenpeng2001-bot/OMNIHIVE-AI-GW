@@ -236,6 +236,10 @@ func (b PlazaCatalogBinding) CatalogModelFacts(expires, now time.Time) []catalog
 		name  string
 		apply func(*catalog.Facts) bool
 	}{
+		{"description", func(f *catalog.Facts) bool {
+			f.Description = strings.TrimSpace(m.Description)
+			return f.Description != ""
+		}},
 		{"context_window", func(f *catalog.Facts) bool {
 			f.Context = knownCatalogLimit(m.ContextWindow)
 			if AuthoritativeCatalogModelField(m, "context_limit_kind") {

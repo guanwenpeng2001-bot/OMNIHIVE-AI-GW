@@ -491,6 +491,13 @@ onBeforeUnmount(() => {
                   <span class="min-w-0 truncate">{{ vm.model }}</span>
                   <CopyButton :value="vm.model" size="xs" :aria-label="isZh ? '复制模型 ID' : 'Copy model ID'" />
                 </div>
+                <p
+                  v-if="vm.description"
+                  class="mt-1 line-clamp-2 text-xs text-oh-secondary"
+                  data-testid="model-row-description"
+                >
+                  {{ vm.description }}
+                </p>
               </td>
               <td class="px-4 py-3">
                 <div
@@ -614,7 +621,14 @@ onBeforeUnmount(() => {
                       data-testid="model-card-vendor-label"
                     >
                       <VendorIcon v-if="vm.vendor" :vendor="vm.vendor" size="xs" />
-                      <span class="truncate">{{ vm.vendorLabel }} · {{ vm.contextDisplay }}</span>
+                      <span class="truncate">{{ vm.vendorLabel }} · {{ vm.contextDisplay }}<template v-if="vm.maxOutputTokens"> · {{ isZh ? '输出' : 'Out' }} {{ vm.maxOutputDisplay }}</template></span>
+                    </p>
+                    <p
+                      v-if="vm.description"
+                      class="mt-1.5 line-clamp-2 text-xs leading-relaxed text-oh-secondary"
+                      data-testid="model-card-description"
+                    >
+                      {{ vm.description }}
                     </p>
                   </div>
                   <button

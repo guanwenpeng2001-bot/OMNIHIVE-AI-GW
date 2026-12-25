@@ -32,6 +32,7 @@ type PlatformPresetModel struct {
 	VerifiedAt            string                     `json:"verified_at,omitempty"`
 	ID                    string                     `json:"id"`
 	DisplayName           string                     `json:"display_name"`
+	Description           string                     `json:"description,omitempty"`
 	TaskType              string                     `json:"task_type"`
 	InputModalities       []string                   `json:"input_modalities"`
 	OutputModalities      []string                   `json:"output_modalities"`

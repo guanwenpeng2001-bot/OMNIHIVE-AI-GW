@@ -348,4 +348,79 @@ describe('toCatalogModelVM 3-axis projection', () => {
     expect(unknownRelayModel.vendor).toBe('omnihive')
     expect(unknownRelayModel.vendorLabel).toBe('OmniHive')
   })
+
+  it('projects description, context kind, and output limits from the plaza summary and detail facts', () => {
+    const summaryVm = toCatalogModelVM(
+      baseSummary({
+        provider: 'openai',
+        description: 'Catalog description',
+        connected: false,
+        availability_state: 'catalog_only',
+        context_tokens: '128000',
+        context_kind: 'total',
+        max_output_tokens: '16384',
+        modalities: ['text', 'image', 'audio', 'video']
+      }),
+      null,
+      { isZh: false }
+    )
+    expect(summaryVm.description).toBe('Catalog description')
+    expect(summaryVm.provider).toBe('openai')
+    expect(summaryVm.contextKind).toBe('total')
+    expect(summaryVm.contextDisplay).toBe('128K')
+    expect(summaryVm.maxOutputTokens).toBe('16384')
+    expect(summaryVm.maxOutputDisplay).toBe('16K')
+    expect(summaryVm.modalities).toEqual(['text', 'image', 'audio', 'video'])
+    expect(summaryVm.raw.connected).toBe(false)
+
+    const detailVm = toCatalogModelVM(baseSummary({ description: 'Summary description' }), {
+      model: baseSummary(),
+      aliases: [],
+      model_facts: [],
+      common_facts: {
+        description: 'Detail description',
+        context_kind: 'input',
+        embedding_dimensions: null,
+        vision: null,
+        reasoning: null,
+        prompt_caching: null,
+        pdf: null,
+        context_tokens: '256000',
+        max_output_tokens: '32000',
+        modalities: ['text'],
+        tools: null
+      },
+      capabilities: [],
+      endpoints: [],
+      price_version: null,
+      price_source: '',
+      additional_rates: [],
+      time_bands: [],
+      metrics: {
+        window_start: '',
+        window_end: '',
+        source: 'unavailable',
+        requests: null,
+        ttft_samples: null,
+        speed_samples: null,
+        success_rate: null,
+        ttft_p50_ms: null,
+        output_tokens_per_second: null,
+        state: 'insufficient_samples'
+      },
+      benchmarks: [],
+      documentation_url: null,
+      redactions: []
+    })
+    expect(detailVm.description).toBe('Detail description')
+    expect(detailVm.contextKind).toBe('input')
+    expect(detailVm.maxOutputTokens).toBe('32000')
+    expect(detailVm.maxOutputDisplay).toBe('32K')
+
+    const absentVm = toCatalogModelVM(baseSummary({ context_tokens: null }), null, { isZh: false })
+    expect(absentVm.description).toBe('')
+    expect(absentVm.contextKind).toBe('')
+    expect(absentVm.maxOutputTokens).toBeNull()
+    expect(absentVm.maxOutputDisplay).toBe('—')
+  })
 })

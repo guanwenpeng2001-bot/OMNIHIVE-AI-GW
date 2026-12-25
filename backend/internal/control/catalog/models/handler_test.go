@@ -246,3 +246,93 @@ func TestAvailabilityAndModalityPagination(t *testing.T) {
 		require.False(t, f.matches(a))
 	}
 }
+
+type metadataCatalog struct{}
+
+func (metadataCatalog) Snapshot(_ context.Context, p catalog.Perspective, at time.Time) (catalog.Snapshot, error) {
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	limit := func(v int64) *int64 { return &v }
+	origin := catalog.Provenance{SourceKind: catalog.PlatformPreset, Provider: "openai", Profile: "openai-default",
+		MatchRule: "exact_public_name", Trust: "reviewed", Scope: "public"}
+	evidence := catalog.Observation("approved_registry", "stable", at.Add(-time.Hour), time.Time{}, at)
+	input := catalog.Input{
+		Registry: []catalog.RegistryModel{
+			{
+				Provider: "openai", Model: "catalog-only-model", DisplayName: "Catalog Only",
+				Facts: catalog.ModelFacts{
+					Facts: catalog.Facts{
+						Description: "  Catalog-only description.  ",
+						Context:     limit(128000), ContextKind: "total", Output: limit(16384),
+						Modalities: []string{"text", "image", "audio", "video"},
+					},
+					Evidence: evidence, Origin: origin,
+				},
+			},
+			{
+				Provider: "openai", Model: "connected-model", DisplayName: "Connected",
+				Facts: catalog.ModelFacts{
+					Facts: catalog.Facts{
+						Description: "Connected description.",
+						Context:     limit(256000), ContextKind: "input", Output: limit(32768),
+						Modalities: []string{"text"},
+					},
+					Evidence: evidence, Origin: origin,
+				},
+			},
+		},
+		Models: []catalog.Candidate{
+			{Provider: "openai", Model: "catalog-only-model", Offers: []catalog.Offer{{Access: true, CatalogOnly: true}}},
+			{Provider: "openai", Model: "connected-model", Offers: []catalog.Offer{{Access: true, Eligible: true, Published: true}}},
+		},
+	}
+	return catalog.Project(p, input, catalog.Window{}, at), nil
+}
+
+func TestPublicCatalogExposesConnectedFlagAndModelMetadata(t *testing.T) {
+	engine := gin.New()
+	engine.Use(fixtureDefault)
+	Register(engine.Group("/api/v2"), New(metadataCatalog{}, nil, &config.Config{}), nil, nil)
+	res := httptest.NewRecorder()
+	engine.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/v2/public/models", nil))
+	require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+	var result struct{ Data page }
+	require.NoError(t, json.Unmarshal(res.Body.Bytes(), &result))
+	require.Len(t, result.Data.Items, 2, "the default plaza list must include catalog-only models")
+
+	items := make(map[string]catalog.Summary, len(result.Data.Items))
+	for _, item := range result.Data.Items {
+		items[item.Model] = item
+	}
+
+	catalogOnly := items["catalog-only-model"]
+	require.NotNil(t, catalogOnly.Connected)
+	require.False(t, *catalogOnly.Connected)
+	require.Equal(t, "catalog_only", catalogOnly.AvailabilityState)
+	require.Equal(t, "Catalog-only description.", catalogOnly.Description)
+	require.Equal(t, "openai", catalogOnly.Provider)
+	require.NotNil(t, catalogOnly.Context)
+	require.Equal(t, int64(128000), *catalogOnly.Context)
+	require.Equal(t, "total", catalogOnly.ContextKind)
+	require.NotNil(t, catalogOnly.MaxOutputTokens)
+	require.Equal(t, int64(16384), *catalogOnly.MaxOutputTokens)
+	require.Equal(t, []string{"audio", "image", "text", "video"}, catalogOnly.Modalities)
+
+	connected := items["connected-model"]
+	require.NotNil(t, connected.Connected)
+	require.True(t, *connected.Connected)
+	require.Equal(t, "live", connected.AvailabilityState)
+	require.Equal(t, "Connected description.", connected.Description)
+	require.Equal(t, "input", connected.ContextKind)
+	require.NotNil(t, connected.MaxOutputTokens)
+	require.Equal(t, int64(32768), *connected.MaxOutputTokens)
+
+	filtered := httptest.NewRecorder()
+	engine.ServeHTTP(filtered, httptest.NewRequest(http.MethodGet, "/api/v2/public/models?connected=true", nil))
+	require.Equal(t, http.StatusOK, filtered.Code, filtered.Body.String())
+	var connectedPage struct{ Data page }
+	require.NoError(t, json.Unmarshal(filtered.Body.Bytes(), &connectedPage))
+	require.Len(t, connectedPage.Data.Items, 1)
+	require.Equal(t, "connected-model", connectedPage.Data.Items[0].Model)
+}

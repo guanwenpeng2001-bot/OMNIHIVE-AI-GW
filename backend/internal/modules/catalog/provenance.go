@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -69,7 +70,21 @@ func setField(name string, access func(*Facts) *[]string) factField {
 	}}
 }
 
+func stringField(name string, access func(*Facts) *string) factField {
+	return factField{name, func(f Facts) any {
+		if value := strings.TrimSpace(*access(&f)); value != "" {
+			return value
+		}
+		return nil
+	}, func(f *Facts, value any) {
+		if v, ok := value.(string); ok {
+			*access(f) = strings.TrimSpace(v)
+		}
+	}}
+}
+
 var factFields = []factField{
+	stringField("description", func(f *Facts) *string { return &f.Description }),
 	{"context_window", func(f Facts) any {
 		if f.Context == nil {
 			return nil

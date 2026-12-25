@@ -264,6 +264,9 @@ func projectModel(p Perspective, m Candidate, entries []RegistryModel, w Window,
 	d.Provenance = redactProvenance(p, append(provenance, historical...))
 	d.CommonFacts = &common
 	d.Model.Context = common.Context
+	d.Model.ContextKind = common.ContextKind
+	d.Model.MaxOutputTokens = common.Output
+	d.Model.Description = modelDescription(m.Provider, m.Model, d.Model.DisplayName, common)
 	d.Model.Modalities = append(d.Model.Modalities, common.Modalities...)
 	modalities, _ := TaskPresentation(m.DescriptiveTask)
 	d.Model.Modalities = append(d.Model.Modalities, modalities...)

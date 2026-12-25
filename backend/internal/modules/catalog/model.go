@@ -72,6 +72,7 @@ func Observation(source, maturity string, observed, expires time.Time, now time.
 }
 
 type Facts struct {
+	Description         string   `json:"description,omitempty"`
 	Context             *int64   `json:"context_tokens,string"`
 	ContextKind         string   `json:"context_kind"`
 	Output              *int64   `json:"max_output_tokens,string"`
@@ -249,12 +250,15 @@ type Summary struct {
 	DisplayName       string          `json:"display_name"`
 	Provider          string          `json:"provider"`
 	Vendor            string          `json:"vendor"`
+	Description       string          `json:"description,omitempty"`
 	CapabilityTags    []string        `json:"capability_tags,omitempty"`
 	Modalities        []string        `json:"modalities"`
 	Protocols         []string        `json:"protocols"`
 	Actions           []string        `json:"actions"`
 	Regions           []string        `json:"regions"`
 	Context           *int64          `json:"context_tokens,string"`
+	ContextKind       string          `json:"context_kind,omitempty"`
+	MaxOutputTokens   *int64          `json:"max_output_tokens,string,omitempty"`
 	Maturity          string          `json:"maturity"`
 	Version           string          `json:"catalog_version"`
 	CatalogState      string          `json:"catalog_state"`

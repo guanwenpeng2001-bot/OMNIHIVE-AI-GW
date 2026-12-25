@@ -406,7 +406,10 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
         provider: 'openai',
         model: 'gpt-4o',
         display_name: 'GPT-4o',
+        description: 'Balanced multimodal model for everyday chat.',
         context_tokens: '128000',
+        context_kind: 'total',
+        max_output_tokens: '16384',
         modalities: ['text'],
         actions: ['text.chat'],
         protocols: ['openai_chat'],
@@ -421,7 +424,10 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
         provider: 'openai',
         model: 'gpt-image-1',
         display_name: 'GPT Image 1',
+        description: 'Image generation model from the reviewed catalog.',
         context_tokens: null,
+        context_kind: 'total',
+        max_output_tokens: '4096',
         modalities: ['image'],
         actions: ['image.generate'],
         protocols: ['openai_images'],
@@ -510,6 +516,13 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     expect(wrapper.get('[data-testid="availability-badge-live"]').text()).toContain('Connected')
     expect(wrapper.get('[data-testid="availability-badge-catalog_only"]').text()).toContain('Not connected')
     expect(wrapper.text()).not.toContain('Catalog Only')
+    const rowDescriptions = wrapper.findAll('[data-testid="model-row-description"]').map((item) => item.text())
+    expect(rowDescriptions).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('Balanced multimodal model'),
+        expect.stringContaining('Image generation model')
+      ])
+    )
     for (const forbidden of ['Ref $5.00', 'Community Catalog', 'Non-settlement', 'pi-ai', 'On demand', 'Undeclared', 'Unobserved']) {
       expect(wrapper.text()).not.toContain(forbidden)
     }
@@ -549,6 +562,15 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     expect(router.currentRoute.value.query.availability_state).toBeUndefined()
     expect(wrapper.get('[data-testid="card-availability-badge-live"]').text()).toContain('Connected')
     expect(wrapper.get('[data-testid="card-availability-badge-catalog_only"]').text()).toContain('Not connected')
+    const cardDescriptions = wrapper.findAll('[data-testid="model-card-description"]').map((item) => item.text())
+    expect(cardDescriptions).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('Balanced multimodal model'),
+        expect.stringContaining('Image generation model')
+      ])
+    )
+    expect(wrapper.text()).toContain('Out 16K')
+    expect(wrapper.text()).toContain('Out 4K')
 
     const tableRadio = wrapper.findAll('button[role="radio"]').find((btn) => btn.text().trim() === 'Table')
     expect(tableRadio).toBeTruthy()
@@ -616,7 +638,14 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     expect(detailWrapper.get('[data-testid="detail-availability-badge-catalog_only"]').text()).toContain(
       'Not available'
     )
+    expect(detailWrapper.get('[data-testid="detail-description"]').text()).toContain(
+      'Image generation model from the reviewed catalog.'
+    )
     expect(detailWrapper.get('[data-testid="detail-modality-badge-image"]').text()).toContain('Image')
+    expect(detailWrapper.text()).toContain('Max output')
+    expect(detailWrapper.text()).toContain('4,096 tokens')
+    expect(detailWrapper.text()).toContain('Provider')
+    expect(detailWrapper.text()).toContain('openai')
     for (const forbidden of ['Ref $5.00', 'Community Catalog', 'Non-settlement', 'pi-ai', 'On demand', 'Undeclared', 'Unobserved']) {
       expect(detailWrapper.text()).not.toContain(forbidden)
     }
