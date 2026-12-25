@@ -218,6 +218,11 @@ func cursorNormalizeRequest(body []byte, protocol string) ([]byte, string, error
 				return nil, "", fmt.Errorf("cursor: only custom function tools are supported")
 			}
 		}
+		for _, item := range request.Messages {
+			if item.Role != "assistant" && cursorAnthropicUnbridgedMedia(item.Content) {
+				return nil, "", cursor.ErrNonTextContent
+			}
+		}
 		clearAnthropicToolCacheControl(&request)
 		chat, err = apicompat.AnthropicToChatCompletionsRequest(&request)
 		// Cursor has its own max variant; preserve explicit effort on that scale.
@@ -237,6 +242,9 @@ func cursorNormalizeRequest(body []byte, protocol string) ([]byte, string, error
 		if _, toolErr := apicompat.EffectiveResponsesTools(&request); toolErr != nil {
 			return nil, "", fmt.Errorf("cursor: tools are not supported")
 		}
+		if cursorResponsesUnbridgedMedia(request.Input) {
+			return nil, "", cursor.ErrNonTextContent
+		}
 		chat, err = apicompat.ResponsesToChatCompletionsRequest(&request)
 	default:
 		return body, "", nil
@@ -244,9 +252,10 @@ func cursorNormalizeRequest(body []byte, protocol string) ([]byte, string, error
 	if err != nil {
 		return nil, "", fmt.Errorf("cursor: %w", err)
 	}
-	messages := make([]cursor.ChatMessage, 0, len(chat.Messages))
+	messages := make([]any, 0, len(chat.Messages))
 	for _, item := range chat.Messages {
 		var content string
+		hasMedia := false
 		if len(item.Content) > 0 && json.Unmarshal(item.Content, &content) != nil {
 			var parts []struct {
 				Type string `json:"type"`
@@ -257,10 +266,31 @@ func cursorNormalizeRequest(body []byte, protocol string) ([]byte, string, error
 			}
 			for _, part := range parts {
 				if part.Type != "text" {
-					return nil, "", fmt.Errorf("cursor: only text content is supported: %w", cursor.ErrNonTextContent)
+					hasMedia = true
+					break
 				}
 				content += part.Text
 			}
+		}
+		if hasMedia {
+			// forwardChat decodes this body as cursor.ChatMessage, the single
+			// place that accepts, bounds or rejects media parts.
+			// Text blocks keep the blank-line separator of text-only messages.
+			var parts []apicompat.ChatContentPart
+			if json.Unmarshal(item.Content, &parts) != nil {
+				return nil, "", fmt.Errorf("cursor: invalid message content")
+			}
+			seenText := false
+			for index := range parts {
+				if parts[index].Type == "text" {
+					if seenText {
+						parts[index].Text = "\n\n" + parts[index].Text
+					}
+					seenText = true
+				}
+			}
+			messages = append(messages, gin.H{"role": item.Role, "content": parts})
+			continue
 		}
 		var calls json.RawMessage
 		if len(item.ToolCalls) > 0 {
@@ -272,6 +302,85 @@ func cursorNormalizeRequest(body []byte, protocol string) ([]byte, string, error
 	_ = json.Unmarshal(body, &extras)
 	encoded, err := json.Marshal(gin.H{"model": chat.Model, "tools": chat.Tools, "messages": messages, "stream": chat.Stream, "reasoning_effort": chat.ReasoningEffort, "cursor_thinking": thinking, "fast": extras["fast"], "stream_options": gin.H{"include_usage": true}})
 	return encoded, chat.Model, err
+}
+
+// cursorAnthropicUnbridgedMedia reports media blocks that the shared Anthropic
+// to Chat conversion would drop without an error: images without inline data
+// (url and file sources) and documents, including those inside tool results.
+func cursorAnthropicUnbridgedMedia(raw json.RawMessage) bool {
+	var blocks []struct {
+		Type    string                          `json:"type"`
+		Source  *apicompat.AnthropicImageSource `json:"source"`
+		Content json.RawMessage                 `json:"content"`
+	}
+	if json.Unmarshal(raw, &blocks) != nil {
+		return false
+	}
+	for _, block := range blocks {
+		switch block.Type {
+		case "image":
+			if block.Source == nil || block.Source.Data == "" {
+				return true
+			}
+		case "document", "container_upload", "file", "audio", "input_audio", "video":
+			return true
+		case "tool_result":
+			if cursorAnthropicUnbridgedMedia(block.Content) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// cursorResponsesUnbridgedMedia does the same for Responses input: files, audio,
+// video and images referenced by file_id. Assistant history is not media input.
+func cursorResponsesUnbridgedMedia(raw json.RawMessage) bool {
+	type part struct {
+		Type     string          `json:"type"`
+		ImageURL json.RawMessage `json:"image_url"`
+	}
+	unbridged := func(item part) bool {
+		switch item.Type {
+		case "input_image", "image_url":
+			value := string(item.ImageURL)
+			return value == "" || value == "null" || value == `""`
+		case "input_file", "file", "input_audio", "audio", "input_video", "video", "video_url":
+			return true
+		}
+		return false
+	}
+	var items []json.RawMessage
+	if json.Unmarshal(raw, &items) != nil {
+		return false
+	}
+	for _, encoded := range items {
+		var item struct {
+			part
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		}
+		if json.Unmarshal(encoded, &item) != nil || item.Role == "assistant" {
+			continue
+		}
+		if unbridged(item.part) {
+			return true
+		}
+		var parts []part
+		if json.Unmarshal(item.Content, &parts) != nil {
+			var single part
+			if json.Unmarshal(item.Content, &single) != nil {
+				continue
+			}
+			parts = []part{single}
+		}
+		for _, nested := range parts {
+			if unbridged(nested) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func cursorErrorPayload(protocol string, detail any) gin.H {

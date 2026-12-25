@@ -93,10 +93,10 @@ func NewCursorGatewayService(sessions *CursorSessionProvider, settings SettingRe
 	return &CursorGatewayService{sessions: sessions, settings: settings, native: cursor.NewClient(), relayClient: &http.Client{Transport: httpclient.NewPublicTransport(&http.Transport{Proxy: http.ProxyFromEnvironment}), Timeout: 5 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, catalog: make(map[string]cursorCatalogEntry)}
 }
 
-const cursorNonTextMessage = "cursor: only text content is supported"
+var cursorNonTextMessage = cursor.ErrNonTextContent.Error()
 
-// cursorNonTextFailover moves a request that carries media to another configured
-// platform. Cursor's verified Run contract is text-only and nothing has been
+// cursorNonTextFailover moves a request with media the Cursor Run cannot carry
+// (anything but inline images) to another configured platform. Nothing has been
 // sent upstream, so skipping Cursor for this request is safe. It returns nil
 // when the request is not a media rejection or no other platform is configured,
 // so a Cursor-only route still gets the explicit 400.
@@ -218,16 +218,22 @@ func (gateway *CursorGatewayService) forwardChat(ctx context.Context, requestCon
 			IncludeUsage bool `json:"include_usage"`
 		} `json:"stream_options"`
 	}
-	if err := json.Unmarshal(body, &request); err != nil || request.Model == "" || len(request.Messages) == 0 {
+	err := json.Unmarshal(body, &request)
+	if err == nil {
+		err = cursor.CheckImageBudget(request.Messages)
+	}
+	if err != nil || request.Model == "" || len(request.Messages) == 0 {
 		message := "Cursor requires valid text messages and function tools"
 		if errors.Is(err, cursor.ErrNonTextContent) {
-			// The request carries media that the verified Run text contract has no
-			// field for; keep the error explicit instead of reporting malformed
-			// JSON, and never forward the part as text.
+			// The request carries media the Run cannot take; keep the error
+			// explicit instead of reporting malformed JSON, and never forward
+			// the part as text.
 			message = cursorNonTextMessage
 			if failover := cursorNonTextFailover(ctx, account, err); failover != nil {
 				return nil, failover
 			}
+		} else if errors.Is(err, cursor.ErrInvalidImage) {
+			message = err.Error()
 		}
 		requestContext.JSON(http.StatusBadRequest, cursorErrorPayload(output.protocol, gin.H{"type": "invalid_request_error", "message": message}))
 		return nil, fmt.Errorf("cursor: invalid Chat request")

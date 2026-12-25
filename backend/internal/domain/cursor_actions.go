@@ -31,7 +31,7 @@ import "strings"
 //   - docs/gateway-platform-protocol-matrix.md, Cursor row: OAuth/upstream
 //     account forms, Cursor conversion, bridge/rejected/rejected.
 //   - The wired adapters themselves: internal/pkg/cursor (Run contract, NAL
-//     field layout, text-only content codec, KV blobs, MCP tool exchange),
+//     field layout, text and inline-image codec, KV blobs, MCP tool exchange),
 //     internal/service/cursor_* and routes/gateway.go "cursor.count_tokens".
 //   - The archived real-machine delivery record .pi/cursor-delivery-summary.md
 //     (2026-09-13) with the three-protocol, tool-call, PKCE, usage-window,
@@ -39,13 +39,13 @@ import "strings"
 //
 // Visual and file input, the platform focus of this task, resolves as follows:
 // Cursor's first-party agent surfaces publish image inputs (Cloud Agents
-// prompt.images, SDK SDKImage), but the Run encoding this gateway speaks has no
-// verified image or attachment field, so a native Cursor account keeps
-// rejecting media content parts on every ingress (internal/pkg/cursor/
-// chat_content.go) instead of claiming vision, and a relay account forwards
-// the body to its configured upstream. Media input stays unverified on the
-// native path with that evidence recorded here rather than written as
-// unsupported; carrying it would need a Run wire sample with an image field.
+// prompt.images, SDK SDKImage), and the generated schema of Cursor agent
+// 2026.10.01-e373342 defines UserMessage.selected_context.selected_images. A
+// native Cursor account sends inline png/jpeg/gif/webp user images in that
+// field and rejects every other media part (internal/pkg/cursor/
+// chat_content.go); a relay account forwards the body to its configured
+// upstream. The field comes from the client schema and has not been confirmed
+// against the live service, so vision is not advertised in the model metadata.
 //
 // Missing credentials were never treated as absence of a capability, and no
 // cell was written as unsupported.
@@ -69,12 +69,11 @@ const cursorSnapshotEvidence = "The saved Cursor capability snapshot (backend/in
 const cursorConnectEvidence = "The verified Cursor Connect families remain agent.v1.AgentService/Run (internal/pkg/cursor) and aiserver.v1.DashboardService (internal/service/account_usage_service.go)."
 
 // cursorImageInputAnchor records the visual/file-input boundary of this
-// platform task: Cursor's first-party agent surfaces do accept images, while the
-// Run contract this gateway speaks has no verified image field, so native
-// Cursor accounts must fail closed on media parts instead of forwarding them as
-// text. Relay accounts pass the request through and their configured upstream
-// decides.
-const cursorImageInputAnchor = "Cursor does publish image inputs in its first-party agent surfaces (Cloud Agents API prompt.images, max 5 images of 15 MB, png/jpeg/gif/webp, https://cursor.com/docs/cloud-agent/api/endpoints, and the TypeScript SDK SDKImage {url} or {data,mimeType}, https://cursor.com/docs/sdk/typescript.md, both verified 2026-09-21), but no image or attachment field is verified in the Run encoding this gateway speaks (internal/pkg/cursor/nal.go, real-machine records 2026-09-12/2026-09-13), so native Cursor accounts reject media content parts (internal/pkg/cursor/chat_content.go) and relay accounts pass the request through to their configured upstream unchanged."
+// platform task: native Cursor accounts carry inline user images in the Run
+// field Cursor's own client uses and must fail closed on every other media part
+// instead of forwarding it as text. Relay accounts pass the request through and
+// their configured upstream decides.
+const cursorImageInputAnchor = "Cursor does publish image inputs in its first-party agent surfaces (Cloud Agents API prompt.images, max 5 images of 15 MB, png/jpeg/gif/webp, https://cursor.com/docs/cloud-agent/api/endpoints, and the TypeScript SDK SDKImage {url} or {data,mimeType}, https://cursor.com/docs/sdk/typescript.md, both verified 2026-09-21), and native Cursor accounts send inline png/jpeg/gif/webp user images as UserMessage.selected_context.selected_images (internal/pkg/cursor/nal.go, field numbers from the Cursor agent 2026.10.01-e373342 schema, not yet confirmed against the live service), reject every other media content part (internal/pkg/cursor/chat_content.go), and relay accounts pass the request through to their configured upstream unchanged."
 
 // cursorAbsenceEvidence renders one absence row: the verified claim, its
 // first-party anchors and the review date.

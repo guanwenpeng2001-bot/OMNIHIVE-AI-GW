@@ -21,6 +21,7 @@ const (
 	runTools            = 4
 	runConversationID   = 5
 	runRequestedModel   = 9
+	runInlineImages     = 19
 	runIdentifier       = 25
 	stateMode           = 10
 	agentMode           = 1
@@ -31,7 +32,12 @@ const (
 	userActionPrepend   = 4
 	userMessageText     = 1
 	userMessageID       = 2
+	userMessageContext  = 3
 	userMessageMode     = 4
+	contextImages       = 1
+	imageIdentifier     = 2
+	imageMimeType       = 7
+	imageData           = 8
 	contextEnvironment  = 4
 	environmentTimezone = 10
 	modelIdentifier     = 1
@@ -53,12 +59,29 @@ type ChatMessage struct {
 	// ToolExecID is internal history metadata, restored by the gateway from the
 	// client-visible ID. Native execution acknowledgements retain the same ID.
 	ToolExecID string `json:"cursor_exec_id,omitempty"`
+	// Images travel in their own wire field and never enter the JSON history text.
+	Images []Image `json:"-"`
 }
 
-func encodeUserMessage(text string, mode uint64) message {
+// encodeUserMessage writes images as UserMessage.selected_context (field 3).
+// selected_images: SelectedImage{uuid, mime_type, data}, the shape Cursor agent
+// 2026.10.01-e373342 sends for its own prompts. A message without images keeps
+// the text-only encoding.
+func encodeUserMessage(text string, mode uint64, images ...Image) message {
 	var encoded message
 	encoded.text(userMessageText, text)
 	encoded.text(userMessageID, uuid.NewString())
+	if len(images) > 0 {
+		var selected message
+		for _, image := range images {
+			var item message
+			item.text(imageIdentifier, uuid.NewString())
+			item.text(imageMimeType, image.MimeType)
+			item.bytes(imageData, image.Data)
+			selected.bytes(contextImages, item)
+		}
+		encoded.bytes(userMessageContext, selected)
+	}
 	encoded.number(userMessageMode, mode)
 	return encoded
 }
@@ -104,13 +127,15 @@ func encodeRun(messages []ChatMessage, model string, tools ...ToolDefinition) (m
 		if item.Role != "user" {
 			text = item.Role + ": " + text
 		}
-		userAction.bytes(userActionPrepend, encodeUserMessage(text, mode))
+		userAction.bytes(userActionPrepend, encodeUserMessage(text, mode, item.Images...))
 	}
 	actionText := ""
+	var actionImages []Image
 	if actionIndex >= 0 {
 		actionText = messages[actionIndex].historyText()
+		actionImages = messages[actionIndex].Images
 	}
-	userAction.bytes(userActionMessage, encodeUserMessage(actionText, mode))
+	userAction.bytes(userActionMessage, encodeUserMessage(actionText, mode, actionImages...))
 	var action, state, modelDetails, run, client message
 	action.bytes(actionUserMessage, userAction)
 	state.number(stateMode, mode)
@@ -121,6 +146,13 @@ func encodeRun(messages []ChatMessage, model string, tools ...ToolDefinition) (m
 	run.bytes(runTools, encodeTools(tools))
 	run.text(runConversationID, uuid.NewString())
 	run.bytes(runRequestedModel, modelDetails)
+	for _, item := range messages {
+		if len(item.Images) > 0 {
+			// client_supports_inline_images: declared only when images are sent.
+			run.number(runInlineImages, 1)
+			break
+		}
+	}
 	runID := uuid.NewString()
 	run.text(runIdentifier, runID)
 	client.bytes(clientRun, run)
