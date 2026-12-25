@@ -121,12 +121,32 @@ func GetUserAgentVersionForContext(ctx context.Context) string {
 	return defaultUserAgentVersion
 }
 
+// AntigravityCLICompatEnv switches the client identity to the Antigravity CLI
+// surface ("antigravity-cli/<version>"), which the daily endpoint serves with
+// the CLI model catalog (tiered Gemini 4 models) and accepts those model IDs
+// for generation. Disabled by default.
+const AntigravityCLICompatEnv = "ANTIGRAVITY_CLI_COMPAT"
+
+// UseAntigravityCLICompat reports whether requests should use the CLI surface.
+func UseAntigravityCLICompat() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(AntigravityCLICompatEnv))) {
+	case "1", "true", "on", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
 // BuildUserAgent 使用指定版本号构造 User-Agent；版本为空或非法时回退默认值。
 func BuildUserAgent(version string) string {
-	if normalized := NormalizeUserAgentVersion(version); normalized != "" {
-		return fmt.Sprintf("antigravity/%s windows/amd64", normalized)
+	normalized := NormalizeUserAgentVersion(version)
+	if normalized == "" {
+		normalized = defaultUserAgentVersion
 	}
-	return fmt.Sprintf("antigravity/%s windows/amd64", defaultUserAgentVersion)
+	if UseAntigravityCLICompat() {
+		return fmt.Sprintf("antigravity-cli/%s", normalized)
+	}
+	return fmt.Sprintf("antigravity/%s windows/amd64", normalized)
 }
 
 // GetUserAgentForContext 返回当前请求应使用的 User-Agent。

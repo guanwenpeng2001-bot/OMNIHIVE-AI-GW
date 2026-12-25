@@ -704,8 +704,11 @@ func (c *Client) FetchAvailableModels(ctx context.Context, accessToken, projectI
 		return nil, nil, fmt.Errorf("序列化请求失败: %w", err)
 	}
 
-	// 固定顺序：prod -> daily
+	// 默认顺序：prod -> daily。CLI 兼容模式使用 CLI 实际调用的 daily 主机优先。
 	availableURLs := BaseURLs
+	if UseAntigravityCLICompat() && len(availableURLs) > 1 {
+		availableURLs = []string{availableURLs[1], availableURLs[0]}
+	}
 
 	fetchClient := c.fetchAvailableModelsHTTPClient()
 	var lastErr error
