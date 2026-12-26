@@ -344,7 +344,7 @@ func (h *GatewayHandler) ModelCatalog(ctx *gin.Context) {
 	if !ok {
 		return
 	}
-	ids := view.Models
+	var ids []string
 	next := ""
 	if id := ctx.Param("model"); id != "" {
 		id, found := publicModelDetailID(view, id)
@@ -392,7 +392,7 @@ func (h *GatewayHandler) publicGoogleModels(ctx *gin.Context) {
 	if !ok {
 		return
 	}
-	ids := view.Models
+	var ids []string
 	next := ""
 	if id := ctx.Param("model"); id != "" {
 		id, found := publicModelDetailID(view, id)

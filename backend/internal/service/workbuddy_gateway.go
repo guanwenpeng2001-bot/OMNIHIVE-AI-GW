@@ -422,7 +422,7 @@ func (s *OpenAIGatewayService) normalizeWorkBuddyResponse(ctx context.Context, a
 		}
 		return nil, err
 	}
-	if data != nil && !(stream && workBuddyGenerationEvidence(gjson.ParseBytes(data))) {
+	if data != nil && (!stream || !workBuddyGenerationEvidence(gjson.ParseBytes(data))) {
 		_ = original.Close()
 		if workBuddyPreGenerationRejection(data) {
 			markWorkBuddyRejection(ctx, resp)
