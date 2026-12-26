@@ -1074,8 +1074,8 @@ func applySyntheticWindowStats(info *UsageInfo, extra map[string]any) {
 		return
 	}
 	info.FiveHour.WindowStats = &WindowStats{
-		Requests:     int64(parseExtraInt(raw["requests"])),
-		Tokens:       int64(parseExtraInt(raw["tokens"])),
+		Requests:     int64(ParseExtraInt(raw["requests"])),
+		Tokens:       int64(ParseExtraInt(raw["tokens"])),
 		Cost:         parseExtraFloat64(raw["cost"]),
 		StandardCost: parseExtraFloat64(raw["standard_cost"]),
 		UserCost:     parseExtraFloat64(raw["user_cost"]),
@@ -1988,7 +1988,7 @@ func buildCodexUsageProgressFromExtra(extra map[string]any, window string, now t
 		}
 	}
 	if progress.ResetsAt == nil {
-		if resetAfterSeconds := parseExtraInt(extra[resetAfterKey]); resetAfterSeconds > 0 {
+		if resetAfterSeconds := ParseExtraInt(extra[resetAfterKey]); resetAfterSeconds > 0 {
 			base := now
 			if updatedAtRaw, ok := extra["codex_usage_updated_at"]; ok {
 				if updatedAt, err := parseTime(fmt.Sprint(updatedAtRaw)); err == nil {

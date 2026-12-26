@@ -286,9 +286,9 @@ func (a *Account) IsOAuth() bool {
 func (a *Account) IsPrivacySet() bool {
 	switch a.Platform {
 	case PlatformOpenAI:
-		return a.getExtraString("privacy_mode") == PrivacyModeTrainingOff
+		return a.GetExtraString("privacy_mode") == PrivacyModeTrainingOff
 	case PlatformAntigravity:
-		return a.getExtraString("privacy_mode") == AntigravityPrivacySet
+		return a.GetExtraString("privacy_mode") == AntigravityPrivacySet
 	default:
 		return true
 	}
@@ -497,9 +497,9 @@ func (a *Account) GetTempUnschedulableRules() []TempUnschedulableRule {
 		}
 
 		rule := TempUnschedulableRule{
-			ErrorCode:       parseTempUnschedInt(entry["error_code"]),
+			ErrorCode:       ParseExtraInt(entry["error_code"]),
 			Keywords:        parseTempUnschedStrings(entry["keywords"]),
-			DurationMinutes: parseTempUnschedInt(entry["duration_minutes"]),
+			DurationMinutes: ParseExtraInt(entry["duration_minutes"]),
 			Description:     parseTempUnschedString(entry["description"]),
 		}
 
@@ -560,26 +560,6 @@ func normalizeAccountNotes(value *string) *string {
 		return nil
 	}
 	return &trimmed
-}
-
-func parseTempUnschedInt(value any) int {
-	switch v := value.(type) {
-	case int:
-		return v
-	case int64:
-		return int(v)
-	case float64:
-		return int(v)
-	case json.Number:
-		if i, err := v.Int64(); err == nil {
-			return int(i)
-		}
-	case string:
-		if i, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
-			return i
-		}
-	}
-	return 0
 }
 
 const (
@@ -1114,15 +1094,8 @@ func (a *Account) GetGeminiBaseURL(defaultBaseURL string) string {
 }
 
 func (a *Account) GetExtraString(key string) string {
-	if a.Extra == nil {
-		return ""
-	}
-	if v, ok := a.Extra[key]; ok {
-		if s, ok := v.(string); ok {
-			return s
-		}
-	}
-	return ""
+	value, _ := a.Extra[key].(string)
+	return value
 }
 
 func (a *Account) GetClaudeUserID() string {
@@ -2983,22 +2956,9 @@ func (a *Account) getExtraBool(key string) bool {
 	return false
 }
 
-// getExtraString 从 Extra 中读取指定 key 的字符串值
-func (a *Account) getExtraString(key string) string {
-	if a.Extra == nil {
-		return ""
-	}
-	if v, ok := a.Extra[key]; ok {
-		if s, ok := v.(string); ok {
-			return s
-		}
-	}
-	return ""
-}
-
 // getExtraStringDefault 从 Extra 中读取指定 key 的字符串值，不存在时返回 defaultVal
 func (a *Account) getExtraStringDefault(key, defaultVal string) string {
-	if v := a.getExtraString(key); v != "" {
+	if v := a.GetExtraString(key); v != "" {
 		return v
 	}
 	return defaultVal
@@ -3017,7 +2977,7 @@ func (a *Account) getExtraInt(key string) int {
 
 // GetQuotaDailyResetMode 获取日额度重置模式："rolling"（默认）或 "fixed"
 func (a *Account) GetQuotaDailyResetMode() string {
-	if m := a.getExtraString("quota_daily_reset_mode"); m == "fixed" {
+	if m := a.GetExtraString("quota_daily_reset_mode"); m == "fixed" {
 		return "fixed"
 	}
 	return "rolling"
@@ -3030,7 +2990,7 @@ func (a *Account) GetQuotaDailyResetHour() int {
 
 // GetQuotaWeeklyResetMode 获取周额度重置模式："rolling"（默认）或 "fixed"
 func (a *Account) GetQuotaWeeklyResetMode() string {
-	if m := a.getExtraString("quota_weekly_reset_mode"); m == "fixed" {
+	if m := a.GetExtraString("quota_weekly_reset_mode"); m == "fixed" {
 		return "fixed"
 	}
 	return "rolling"
@@ -3054,7 +3014,7 @@ func (a *Account) GetQuotaWeeklyResetHour() int {
 
 // GetQuotaResetTimezone 获取固定重置的时区名（IANA），默认 "UTC"
 func (a *Account) GetQuotaResetTimezone() string {
-	if tz := a.getExtraString("quota_reset_timezone"); tz != "" {
+	if tz := a.GetExtraString("quota_reset_timezone"); tz != "" {
 		return tz
 	}
 	return "UTC"
@@ -3435,7 +3395,7 @@ func (a *Account) GetMaxSessions() int {
 		return 0
 	}
 	if v, ok := a.Extra["max_sessions"]; ok {
-		return parseExtraInt(v)
+		return ParseExtraInt(v)
 	}
 	return 0
 }
@@ -3447,7 +3407,7 @@ func (a *Account) GetSessionIdleTimeoutMinutes() int {
 		return 5
 	}
 	if v, ok := a.Extra["session_idle_timeout_minutes"]; ok {
-		val := parseExtraInt(v)
+		val := ParseExtraInt(v)
 		if val > 0 {
 			return val
 		}
@@ -3462,7 +3422,7 @@ func (a *Account) GetBaseRPM() int {
 		return 0
 	}
 	if v, ok := a.Extra["base_rpm"]; ok {
-		val := parseExtraInt(v)
+		val := ParseExtraInt(v)
 		if val > 0 {
 			return val
 		}
@@ -3494,7 +3454,7 @@ func (a *Account) GetRPMStickyBuffer() int {
 
 	// 手动 override 最高优先级
 	if v, ok := a.Extra["rpm_sticky_buffer"]; ok {
-		val := parseExtraInt(v)
+		val := ParseExtraInt(v)
 		if val > 0 {
 			return val
 		}
@@ -3628,14 +3588,9 @@ func parseExtraTime(value any) time.Time {
 	return time.Time{}
 }
 
-// parseExtraInt 从 extra 字段解析 int 值
 // ParseExtraInt 从 extra 字段的 any 值解析为 int。
 // 支持 int, int64, float64, json.Number, string 类型，无法解析时返回 0。
 func ParseExtraInt(value any) int {
-	return parseExtraInt(value)
-}
-
-func parseExtraInt(value any) int {
 	switch v := value.(type) {
 	case int:
 		return v

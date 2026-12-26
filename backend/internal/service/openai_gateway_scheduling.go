@@ -762,7 +762,7 @@ func openAICodexWindowResetAt(extra map[string]any, window string) (time.Time, b
 			return resetAt, true
 		}
 	}
-	resetAfter := parseExtraInt(extra["codex_"+window+"_reset_after_seconds"])
+	resetAfter := ParseExtraInt(extra["codex_"+window+"_reset_after_seconds"])
 	if resetAfter <= 0 {
 		return time.Time{}, false
 	}
