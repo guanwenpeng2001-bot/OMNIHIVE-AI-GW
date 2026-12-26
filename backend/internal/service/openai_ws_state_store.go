@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,37 +22,56 @@ const (
 	openAIWSStateStoreRedisTimeout     = 3 * time.Second
 )
 
-type openAIWSAccountBinding struct {
-	accountID int64
+type openAIWSBinding[T any] struct {
+	value     T
 	expiresAt time.Time
 }
 
-type openAIHTTPResponseOwnerBinding struct {
-	userID    int64
-	apiKeyID  int64
-	expiresAt time.Time
+type openAIWSBindings[T any] struct {
+	mu      sync.RWMutex
+	entries map[string]openAIWSBinding[T]
 }
 
-type openAIWSConnBinding struct {
-	connID    string
-	expiresAt time.Time
+func newOpenAIWSBindings[T any](size int) openAIWSBindings[T] {
+	return openAIWSBindings[T]{entries: make(map[string]openAIWSBinding[T], size)}
 }
 
-type openAIWSTurnStateBinding struct {
-	turnState string
-	expiresAt time.Time
+func (b *openAIWSBindings[T]) set(key string, value T, expiresAt time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	ensureBindingCapacity(b.entries, key, openAIWSStateStoreMaxEntriesPerMap)
+	b.entries[key] = openAIWSBinding[T]{value: value, expiresAt: expiresAt}
 }
 
-type openAIWSSessionConnBinding struct {
-	connID    string
-	expiresAt time.Time
+func (b *openAIWSBindings[T]) lookup(key string) (openAIWSBinding[T], bool) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	binding, ok := b.entries[key]
+	return binding, ok
 }
 
-// openAIWSInvalidEncryptedBinding 记录一个会话中已被上游判定失效的
-// encrypted_content 摘要（invalid_encrypted_content lineage）。
-type openAIWSInvalidEncryptedBinding struct {
-	digests   map[string]struct{}
-	expiresAt time.Time
+func (b *openAIWSBindings[T]) remove(key string) {
+	if key == "" {
+		return
+	}
+	b.mu.Lock()
+	delete(b.entries, key)
+	b.mu.Unlock()
+}
+
+func (b *openAIWSBindings[T]) cleanup(now time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	scanned := 0
+	for key, binding := range b.entries {
+		if now.After(binding.expiresAt) {
+			delete(b.entries, key)
+		}
+		scanned++
+		if scanned >= openAIWSStateStoreCleanupMaxPerMap {
+			break
+		}
+	}
 }
 
 // openAIWSInvalidEncryptedDigestsPerSession 是单会话摘要集合的存储自保护上限。
@@ -97,19 +117,12 @@ type OpenAIWSStateStore interface {
 type defaultOpenAIWSStateStore struct {
 	cache GatewayCache
 
-	responseToAccountMu  sync.RWMutex
-	responseToAccount    map[string]openAIWSAccountBinding
-	responseOwnerMu      sync.RWMutex
-	responseOwners       map[string]openAIHTTPResponseOwnerBinding
-	responseToConnMu     sync.RWMutex
-	responseToConn       map[string]openAIWSConnBinding
-	sessionToTurnStateMu sync.RWMutex
-	sessionToTurnState   map[string]openAIWSTurnStateBinding
-	sessionToConnMu      sync.RWMutex
-	sessionToConn        map[string]openAIWSSessionConnBinding
-
-	sessionInvalidEncryptedMu sync.RWMutex
-	sessionInvalidEncrypted   map[string]openAIWSInvalidEncryptedBinding
+	responseToAccount       openAIWSBindings[int64]
+	responseOwners          openAIWSBindings[openAIHTTPResponseOwner]
+	responseToConn          openAIWSBindings[string]
+	sessionToTurnState      openAIWSBindings[string]
+	sessionToConn           openAIWSBindings[string]
+	sessionInvalidEncrypted openAIWSBindings[map[string]struct{}]
 
 	lastCleanupUnixNano atomic.Int64
 }
@@ -118,12 +131,12 @@ type defaultOpenAIWSStateStore struct {
 func NewOpenAIWSStateStore(cache GatewayCache) OpenAIWSStateStore {
 	store := &defaultOpenAIWSStateStore{
 		cache:                   cache,
-		responseToAccount:       make(map[string]openAIWSAccountBinding, 256),
-		responseOwners:          make(map[string]openAIHTTPResponseOwnerBinding, 256),
-		responseToConn:          make(map[string]openAIWSConnBinding, 256),
-		sessionToTurnState:      make(map[string]openAIWSTurnStateBinding, 256),
-		sessionToConn:           make(map[string]openAIWSSessionConnBinding, 256),
-		sessionInvalidEncrypted: make(map[string]openAIWSInvalidEncryptedBinding),
+		responseToAccount:       newOpenAIWSBindings[int64](256),
+		responseOwners:          newOpenAIWSBindings[openAIHTTPResponseOwner](256),
+		responseToConn:          newOpenAIWSBindings[string](256),
+		sessionToTurnState:      newOpenAIWSBindings[string](256),
+		sessionToConn:           newOpenAIWSBindings[string](256),
+		sessionInvalidEncrypted: newOpenAIWSBindings[map[string]struct{}](0),
 	}
 	store.lastCleanupUnixNano.Store(time.Now().UnixNano())
 	return store
@@ -138,22 +151,17 @@ func (s *defaultOpenAIWSStateStore) BindHTTPResponseOwner(ctx context.Context, g
 	s.maybeCleanup()
 
 	mapKey := openAIWSResponseAccountMapKey(groupID, id)
-	s.responseOwnerMu.Lock()
-	ensureBindingCapacity(s.responseOwners, mapKey, openAIWSStateStoreMaxEntriesPerMap)
-	s.responseOwners[mapKey] = openAIHTTPResponseOwnerBinding{
-		userID: userID, apiKeyID: apiKeyID, expiresAt: time.Now().Add(ttl),
-	}
-	s.responseOwnerMu.Unlock()
+	s.responseOwners.set(mapKey, openAIHTTPResponseOwner{userID: userID, apiKeyID: apiKeyID}, time.Now().Add(ttl))
 
 	if s.cache == nil {
 		return nil
 	}
 	cacheCtx, cancel := withOpenAIWSStateStoreRedisTimeout(ctx)
 	defer cancel()
-	if err := s.cache.SetSessionAccountID(cacheCtx, groupID, openAIHTTPResponseOwnerCacheKey(openAIHTTPResponseOwnerUserPrefix, id), userID, ttl); err != nil {
+	if err := s.cache.SetSessionAccountID(cacheCtx, groupID, openAIResponseCacheKey(openAIHTTPResponseOwnerUserPrefix, id), userID, ttl); err != nil {
 		return err
 	}
-	return s.cache.SetSessionAccountID(cacheCtx, groupID, openAIHTTPResponseOwnerCacheKey(openAIHTTPResponseOwnerKeyPrefix, id), apiKeyID, ttl)
+	return s.cache.SetSessionAccountID(cacheCtx, groupID, openAIResponseCacheKey(openAIHTTPResponseOwnerKeyPrefix, id), apiKeyID, ttl)
 }
 
 func (s *defaultOpenAIWSStateStore) GetHTTPResponseOwner(ctx context.Context, groupID int64, responseID string) (int64, int64, bool, error) {
@@ -165,33 +173,25 @@ func (s *defaultOpenAIWSStateStore) GetHTTPResponseOwner(ctx context.Context, gr
 
 	now := time.Now()
 	mapKey := openAIWSResponseAccountMapKey(groupID, id)
-	s.responseOwnerMu.RLock()
-	if binding, ok := s.responseOwners[mapKey]; ok && now.Before(binding.expiresAt) {
-		s.responseOwnerMu.RUnlock()
-		return binding.userID, binding.apiKeyID, true, nil
+	if binding, ok := s.responseOwners.lookup(mapKey); ok && now.Before(binding.expiresAt) {
+		return binding.value.userID, binding.value.apiKeyID, true, nil
 	}
-	s.responseOwnerMu.RUnlock()
 
 	if s.cache == nil {
 		return 0, 0, false, nil
 	}
 	cacheCtx, cancel := withOpenAIWSStateStoreRedisTimeout(ctx)
 	defer cancel()
-	userID, err := s.cache.GetSessionAccountID(cacheCtx, groupID, openAIHTTPResponseOwnerCacheKey(openAIHTTPResponseOwnerUserPrefix, id))
+	userID, err := s.cache.GetSessionAccountID(cacheCtx, groupID, openAIResponseCacheKey(openAIHTTPResponseOwnerUserPrefix, id))
 	if err != nil || userID <= 0 {
 		return 0, 0, false, err
 	}
-	apiKeyID, err := s.cache.GetSessionAccountID(cacheCtx, groupID, openAIHTTPResponseOwnerCacheKey(openAIHTTPResponseOwnerKeyPrefix, id))
+	apiKeyID, err := s.cache.GetSessionAccountID(cacheCtx, groupID, openAIResponseCacheKey(openAIHTTPResponseOwnerKeyPrefix, id))
 	if err != nil || apiKeyID <= 0 {
 		return 0, 0, false, err
 	}
 
-	s.responseOwnerMu.Lock()
-	ensureBindingCapacity(s.responseOwners, mapKey, openAIWSStateStoreMaxEntriesPerMap)
-	s.responseOwners[mapKey] = openAIHTTPResponseOwnerBinding{
-		userID: userID, apiKeyID: apiKeyID, expiresAt: now.Add(time.Minute),
-	}
-	s.responseOwnerMu.Unlock()
+	s.responseOwners.set(mapKey, openAIHTTPResponseOwner{userID: userID, apiKeyID: apiKeyID}, now.Add(time.Minute))
 	return userID, apiKeyID, true, nil
 }
 
@@ -205,10 +205,7 @@ func (s *defaultOpenAIWSStateStore) BindResponseAccount(ctx context.Context, gro
 
 	expiresAt := time.Now().Add(ttl)
 	mapKey := openAIWSResponseAccountMapKey(groupID, id)
-	s.responseToAccountMu.Lock()
-	ensureBindingCapacity(s.responseToAccount, mapKey, openAIWSStateStoreMaxEntriesPerMap)
-	s.responseToAccount[mapKey] = openAIWSAccountBinding{accountID: accountID, expiresAt: expiresAt}
-	s.responseToAccountMu.Unlock()
+	s.responseToAccount.set(mapKey, accountID, expiresAt)
 
 	if s.cache == nil {
 		return nil
@@ -217,22 +214,6 @@ func (s *defaultOpenAIWSStateStore) BindResponseAccount(ctx context.Context, gro
 	cacheCtx, cancel := withOpenAIWSStateStoreRedisTimeout(ctx)
 	defer cancel()
 	return s.cache.SetSessionAccountID(cacheCtx, groupID, cacheKey, accountID, ttl)
-}
-
-func cleanupExpiredHTTPResponseOwnerBindings(bindings map[string]openAIHTTPResponseOwnerBinding, now time.Time, maxScan int) {
-	if len(bindings) == 0 || maxScan <= 0 {
-		return
-	}
-	scanned := 0
-	for key, binding := range bindings {
-		if now.After(binding.expiresAt) {
-			delete(bindings, key)
-		}
-		scanned++
-		if scanned >= maxScan {
-			break
-		}
-	}
 }
 
 func (s *defaultOpenAIWSStateStore) GetResponseAccount(ctx context.Context, groupID int64, responseID string) (int64, error) {
@@ -244,15 +225,9 @@ func (s *defaultOpenAIWSStateStore) GetResponseAccount(ctx context.Context, grou
 
 	now := time.Now()
 	mapKey := openAIWSResponseAccountMapKey(groupID, id)
-	s.responseToAccountMu.RLock()
-	if binding, ok := s.responseToAccount[mapKey]; ok {
-		if now.Before(binding.expiresAt) {
-			accountID := binding.accountID
-			s.responseToAccountMu.RUnlock()
-			return accountID, nil
-		}
+	if binding, ok := s.responseToAccount.lookup(mapKey); ok && now.Before(binding.expiresAt) {
+		return binding.value, nil
 	}
-	s.responseToAccountMu.RUnlock()
 
 	if s.cache == nil {
 		return 0, nil
@@ -274,9 +249,7 @@ func (s *defaultOpenAIWSStateStore) DeleteResponseAccount(ctx context.Context, g
 	if id == "" {
 		return nil
 	}
-	s.responseToAccountMu.Lock()
-	delete(s.responseToAccount, openAIWSResponseAccountMapKey(groupID, id))
-	s.responseToAccountMu.Unlock()
+	s.responseToAccount.remove(openAIWSResponseAccountMapKey(groupID, id))
 
 	if s.cache == nil {
 		return nil
@@ -286,139 +259,62 @@ func (s *defaultOpenAIWSStateStore) DeleteResponseAccount(ctx context.Context, g
 	return s.cache.DeleteSessionAccountID(cacheCtx, groupID, openAIWSResponseAccountCacheKey(id))
 }
 
-func (s *defaultOpenAIWSStateStore) BindResponseConn(responseID, connID string, ttl time.Duration) {
-	id := normalizeOpenAIWSResponseID(responseID)
-	conn := strings.TrimSpace(connID)
-	if id == "" || conn == "" {
+func (s *defaultOpenAIWSStateStore) bindString(bindings *openAIWSBindings[string], key, value string, ttl time.Duration) {
+	value = strings.TrimSpace(value)
+	if key == "" || value == "" {
 		return
 	}
-	ttl = normalizeOpenAIWSTTL(ttl)
 	s.maybeCleanup()
+	bindings.set(key, value, time.Now().Add(normalizeOpenAIWSTTL(ttl)))
+}
 
-	s.responseToConnMu.Lock()
-	ensureBindingCapacity(s.responseToConn, id, openAIWSStateStoreMaxEntriesPerMap)
-	s.responseToConn[id] = openAIWSConnBinding{
-		connID:    conn,
-		expiresAt: time.Now().Add(ttl),
+func (s *defaultOpenAIWSStateStore) getString(bindings *openAIWSBindings[string], key string) (string, bool) {
+	if key == "" {
+		return "", false
 	}
-	s.responseToConnMu.Unlock()
+	s.maybeCleanup()
+	now := time.Now()
+	binding, ok := bindings.lookup(key)
+	if !ok || now.After(binding.expiresAt) {
+		return "", false
+	}
+	return binding.value, true
+}
+
+func (s *defaultOpenAIWSStateStore) BindResponseConn(responseID, connID string, ttl time.Duration) {
+	s.bindString(&s.responseToConn, normalizeOpenAIWSResponseID(responseID), connID, ttl)
 }
 
 func (s *defaultOpenAIWSStateStore) GetResponseConn(responseID string) (string, bool) {
-	id := normalizeOpenAIWSResponseID(responseID)
-	if id == "" {
-		return "", false
-	}
-	s.maybeCleanup()
-
-	now := time.Now()
-	s.responseToConnMu.RLock()
-	binding, ok := s.responseToConn[id]
-	s.responseToConnMu.RUnlock()
-	if !ok || now.After(binding.expiresAt) || strings.TrimSpace(binding.connID) == "" {
-		return "", false
-	}
-	return binding.connID, true
+	return s.getString(&s.responseToConn, normalizeOpenAIWSResponseID(responseID))
 }
 
 func (s *defaultOpenAIWSStateStore) DeleteResponseConn(responseID string) {
-	id := normalizeOpenAIWSResponseID(responseID)
-	if id == "" {
-		return
-	}
-	s.responseToConnMu.Lock()
-	delete(s.responseToConn, id)
-	s.responseToConnMu.Unlock()
+	s.responseToConn.remove(normalizeOpenAIWSResponseID(responseID))
 }
 
 func (s *defaultOpenAIWSStateStore) BindSessionTurnState(groupID int64, sessionHash, turnState string, ttl time.Duration) {
-	key := openAIWSSessionTurnStateKey(groupID, sessionHash)
-	state := strings.TrimSpace(turnState)
-	if key == "" || state == "" {
-		return
-	}
-	ttl = normalizeOpenAIWSTTL(ttl)
-	s.maybeCleanup()
-
-	s.sessionToTurnStateMu.Lock()
-	ensureBindingCapacity(s.sessionToTurnState, key, openAIWSStateStoreMaxEntriesPerMap)
-	s.sessionToTurnState[key] = openAIWSTurnStateBinding{
-		turnState: state,
-		expiresAt: time.Now().Add(ttl),
-	}
-	s.sessionToTurnStateMu.Unlock()
+	s.bindString(&s.sessionToTurnState, openAIWSSessionTurnStateKey(groupID, sessionHash), turnState, ttl)
 }
 
 func (s *defaultOpenAIWSStateStore) GetSessionTurnState(groupID int64, sessionHash string) (string, bool) {
-	key := openAIWSSessionTurnStateKey(groupID, sessionHash)
-	if key == "" {
-		return "", false
-	}
-	s.maybeCleanup()
-
-	now := time.Now()
-	s.sessionToTurnStateMu.RLock()
-	binding, ok := s.sessionToTurnState[key]
-	s.sessionToTurnStateMu.RUnlock()
-	if !ok || now.After(binding.expiresAt) || strings.TrimSpace(binding.turnState) == "" {
-		return "", false
-	}
-	return binding.turnState, true
+	return s.getString(&s.sessionToTurnState, openAIWSSessionTurnStateKey(groupID, sessionHash))
 }
 
 func (s *defaultOpenAIWSStateStore) DeleteSessionTurnState(groupID int64, sessionHash string) {
-	key := openAIWSSessionTurnStateKey(groupID, sessionHash)
-	if key == "" {
-		return
-	}
-	s.sessionToTurnStateMu.Lock()
-	delete(s.sessionToTurnState, key)
-	s.sessionToTurnStateMu.Unlock()
+	s.sessionToTurnState.remove(openAIWSSessionTurnStateKey(groupID, sessionHash))
 }
 
 func (s *defaultOpenAIWSStateStore) BindSessionConn(groupID int64, sessionHash, connID string, ttl time.Duration) {
-	key := openAIWSSessionTurnStateKey(groupID, sessionHash)
-	conn := strings.TrimSpace(connID)
-	if key == "" || conn == "" {
-		return
-	}
-	ttl = normalizeOpenAIWSTTL(ttl)
-	s.maybeCleanup()
-
-	s.sessionToConnMu.Lock()
-	ensureBindingCapacity(s.sessionToConn, key, openAIWSStateStoreMaxEntriesPerMap)
-	s.sessionToConn[key] = openAIWSSessionConnBinding{
-		connID:    conn,
-		expiresAt: time.Now().Add(ttl),
-	}
-	s.sessionToConnMu.Unlock()
+	s.bindString(&s.sessionToConn, openAIWSSessionTurnStateKey(groupID, sessionHash), connID, ttl)
 }
 
 func (s *defaultOpenAIWSStateStore) GetSessionConn(groupID int64, sessionHash string) (string, bool) {
-	key := openAIWSSessionTurnStateKey(groupID, sessionHash)
-	if key == "" {
-		return "", false
-	}
-	s.maybeCleanup()
-
-	now := time.Now()
-	s.sessionToConnMu.RLock()
-	binding, ok := s.sessionToConn[key]
-	s.sessionToConnMu.RUnlock()
-	if !ok || now.After(binding.expiresAt) || strings.TrimSpace(binding.connID) == "" {
-		return "", false
-	}
-	return binding.connID, true
+	return s.getString(&s.sessionToConn, openAIWSSessionTurnStateKey(groupID, sessionHash))
 }
 
 func (s *defaultOpenAIWSStateStore) DeleteSessionConn(groupID int64, sessionHash string) {
-	key := openAIWSSessionTurnStateKey(groupID, sessionHash)
-	if key == "" {
-		return
-	}
-	s.sessionToConnMu.Lock()
-	delete(s.sessionToConn, key)
-	s.sessionToConnMu.Unlock()
+	s.sessionToConn.remove(openAIWSSessionTurnStateKey(groupID, sessionHash))
 }
 
 func (s *defaultOpenAIWSStateStore) MarkSessionInvalidEncryptedContent(groupID int64, sessionHash string, digests []string, ttl time.Duration) {
@@ -431,28 +327,29 @@ func (s *defaultOpenAIWSStateStore) MarkSessionInvalidEncryptedContent(groupID i
 
 	now := time.Now()
 	overflowed := 0
-	s.sessionInvalidEncryptedMu.Lock()
-	ensureBindingCapacity(s.sessionInvalidEncrypted, key, openAIWSStateStoreMaxEntriesPerMap)
-	binding, ok := s.sessionInvalidEncrypted[key]
-	if !ok || now.After(binding.expiresAt) || binding.digests == nil {
-		binding = openAIWSInvalidEncryptedBinding{digests: make(map[string]struct{}, len(digests))}
+	bindings := &s.sessionInvalidEncrypted
+	bindings.mu.Lock()
+	ensureBindingCapacity(bindings.entries, key, openAIWSStateStoreMaxEntriesPerMap)
+	binding := bindings.entries[key]
+	if binding.value == nil || now.After(binding.expiresAt) {
+		binding.value = make(map[string]struct{}, len(digests))
 	}
 	for _, digest := range digests {
 		digest = strings.TrimSpace(digest)
 		if digest == "" {
 			continue
 		}
-		if len(binding.digests) >= openAIWSInvalidEncryptedDigestsPerSession {
-			if _, exists := binding.digests[digest]; !exists {
+		if len(binding.value) >= openAIWSInvalidEncryptedDigestsPerSession {
+			if _, exists := binding.value[digest]; !exists {
 				overflowed++
 			}
 			continue
 		}
-		binding.digests[digest] = struct{}{}
+		binding.value[digest] = struct{}{}
 	}
 	binding.expiresAt = now.Add(ttl)
-	s.sessionInvalidEncrypted[key] = binding
-	s.sessionInvalidEncryptedMu.Unlock()
+	bindings.entries[key] = binding
+	bindings.mu.Unlock()
 
 	// HasAny/Get 在每个 OpenAI 请求热路径上抢同一把锁，日志 IO 必须在锁外。
 	if overflowed > 0 {
@@ -472,23 +369,21 @@ func (s *defaultOpenAIWSStateStore) GetSessionInvalidEncryptedContentDigests(gro
 	s.maybeCleanup()
 
 	now := time.Now()
-	s.sessionInvalidEncryptedMu.RLock()
-	defer s.sessionInvalidEncryptedMu.RUnlock()
-	binding, ok := s.sessionInvalidEncrypted[key]
-	if !ok || now.After(binding.expiresAt) || len(binding.digests) == 0 {
+	bindings := &s.sessionInvalidEncrypted
+	bindings.mu.RLock()
+	defer bindings.mu.RUnlock()
+	binding := bindings.entries[key]
+	if now.After(binding.expiresAt) || len(binding.value) == 0 {
 		return nil
 	}
-	digests := make(map[string]struct{}, len(binding.digests))
-	for digest := range binding.digests {
-		digests[digest] = struct{}{}
-	}
-	return digests
+	return maps.Clone(binding.value)
 }
 
 func (s *defaultOpenAIWSStateStore) HasAnySessionInvalidEncryptedContent() bool {
-	s.sessionInvalidEncryptedMu.RLock()
-	defer s.sessionInvalidEncryptedMu.RUnlock()
-	return len(s.sessionInvalidEncrypted) > 0
+	bindings := &s.sessionInvalidEncrypted
+	bindings.mu.RLock()
+	defer bindings.mu.RUnlock()
+	return len(bindings.entries) > 0
 }
 
 func (s *defaultOpenAIWSStateStore) maybeCleanup() {
@@ -505,109 +400,12 @@ func (s *defaultOpenAIWSStateStore) maybeCleanup() {
 	}
 
 	// 增量限额清理，避免高规模下一次性全量扫描导致长时间阻塞。
-	s.responseToAccountMu.Lock()
-	cleanupExpiredAccountBindings(s.responseToAccount, now, openAIWSStateStoreCleanupMaxPerMap)
-	s.responseToAccountMu.Unlock()
-
-	s.responseOwnerMu.Lock()
-	cleanupExpiredHTTPResponseOwnerBindings(s.responseOwners, now, openAIWSStateStoreCleanupMaxPerMap)
-	s.responseOwnerMu.Unlock()
-
-	s.responseToConnMu.Lock()
-	cleanupExpiredConnBindings(s.responseToConn, now, openAIWSStateStoreCleanupMaxPerMap)
-	s.responseToConnMu.Unlock()
-
-	s.sessionToTurnStateMu.Lock()
-	cleanupExpiredTurnStateBindings(s.sessionToTurnState, now, openAIWSStateStoreCleanupMaxPerMap)
-	s.sessionToTurnStateMu.Unlock()
-
-	s.sessionToConnMu.Lock()
-	cleanupExpiredSessionConnBindings(s.sessionToConn, now, openAIWSStateStoreCleanupMaxPerMap)
-	s.sessionToConnMu.Unlock()
-
-	s.sessionInvalidEncryptedMu.Lock()
-	cleanupExpiredInvalidEncryptedBindings(s.sessionInvalidEncrypted, now, openAIWSStateStoreCleanupMaxPerMap)
-	s.sessionInvalidEncryptedMu.Unlock()
-}
-
-func cleanupExpiredInvalidEncryptedBindings(bindings map[string]openAIWSInvalidEncryptedBinding, now time.Time, maxScan int) {
-	if len(bindings) == 0 || maxScan <= 0 {
-		return
-	}
-	scanned := 0
-	for key, binding := range bindings {
-		if now.After(binding.expiresAt) {
-			delete(bindings, key)
-		}
-		scanned++
-		if scanned >= maxScan {
-			break
-		}
-	}
-}
-
-func cleanupExpiredAccountBindings(bindings map[string]openAIWSAccountBinding, now time.Time, maxScan int) {
-	if len(bindings) == 0 || maxScan <= 0 {
-		return
-	}
-	scanned := 0
-	for key, binding := range bindings {
-		if now.After(binding.expiresAt) {
-			delete(bindings, key)
-		}
-		scanned++
-		if scanned >= maxScan {
-			break
-		}
-	}
-}
-
-func cleanupExpiredConnBindings(bindings map[string]openAIWSConnBinding, now time.Time, maxScan int) {
-	if len(bindings) == 0 || maxScan <= 0 {
-		return
-	}
-	scanned := 0
-	for key, binding := range bindings {
-		if now.After(binding.expiresAt) {
-			delete(bindings, key)
-		}
-		scanned++
-		if scanned >= maxScan {
-			break
-		}
-	}
-}
-
-func cleanupExpiredTurnStateBindings(bindings map[string]openAIWSTurnStateBinding, now time.Time, maxScan int) {
-	if len(bindings) == 0 || maxScan <= 0 {
-		return
-	}
-	scanned := 0
-	for key, binding := range bindings {
-		if now.After(binding.expiresAt) {
-			delete(bindings, key)
-		}
-		scanned++
-		if scanned >= maxScan {
-			break
-		}
-	}
-}
-
-func cleanupExpiredSessionConnBindings(bindings map[string]openAIWSSessionConnBinding, now time.Time, maxScan int) {
-	if len(bindings) == 0 || maxScan <= 0 {
-		return
-	}
-	scanned := 0
-	for key, binding := range bindings {
-		if now.After(binding.expiresAt) {
-			delete(bindings, key)
-		}
-		scanned++
-		if scanned >= maxScan {
-			break
-		}
-	}
+	s.responseToAccount.cleanup(now)
+	s.responseOwners.cleanup(now)
+	s.responseToConn.cleanup(now)
+	s.sessionToTurnState.cleanup(now)
+	s.sessionToConn.cleanup(now)
+	s.sessionInvalidEncrypted.cleanup(now)
 }
 
 func ensureBindingCapacity[T any](bindings map[string]T, incomingKey string, maxEntries int) {
@@ -629,11 +427,10 @@ func normalizeOpenAIWSResponseID(responseID string) string {
 }
 
 func openAIWSResponseAccountCacheKey(responseID string) string {
-	sum := sha256.Sum256([]byte(responseID))
-	return openAIWSResponseAccountCachePrefix + hex.EncodeToString(sum[:])
+	return openAIResponseCacheKey(openAIWSResponseAccountCachePrefix, responseID)
 }
 
-func openAIHTTPResponseOwnerCacheKey(prefix, responseID string) string {
+func openAIResponseCacheKey(prefix, responseID string) string {
 	sum := sha256.Sum256([]byte(responseID))
 	return prefix + hex.EncodeToString(sum[:])
 }

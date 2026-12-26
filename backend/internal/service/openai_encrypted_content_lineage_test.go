@@ -194,11 +194,11 @@ func TestOpenAIWSStateStoreInvalidEncryptedContentLineage(t *testing.T) {
 		raw.MarkSessionInvalidEncryptedContent(1, "session-b", []string{"d1"}, time.Minute)
 		store, ok := raw.(*defaultOpenAIWSStateStore)
 		require.True(t, ok)
-		store.sessionInvalidEncryptedMu.Lock()
-		binding := store.sessionInvalidEncrypted["1:session-b"]
+		store.sessionInvalidEncrypted.mu.Lock()
+		binding := store.sessionInvalidEncrypted.entries["1:session-b"]
 		binding.expiresAt = time.Now().Add(-time.Second)
-		store.sessionInvalidEncrypted["1:session-b"] = binding
-		store.sessionInvalidEncryptedMu.Unlock()
+		store.sessionInvalidEncrypted.entries["1:session-b"] = binding
+		store.sessionInvalidEncrypted.mu.Unlock()
 		require.Nil(t, store.GetSessionInvalidEncryptedContentDigests(1, "session-b"))
 	})
 
