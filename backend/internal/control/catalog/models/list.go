@@ -128,6 +128,46 @@ func filters(q url.Values, p catalog.Perspective) (filter, int, error) {
 	return f, limit, nil
 }
 
+type publicListRead struct {
+	done     chan struct{}
+	snapshot catalog.Snapshot
+	err      error
+	finished bool
+}
+
+// Concurrent anonymous first pages use the same inventory. Each request checks
+// access before joining and applies its own filters after the read completes.
+func (h *Handler) listSnapshot(ctx context.Context, p catalog.Perspective, at time.Time) (catalog.Snapshot, error) {
+	if !at.IsZero() || p != (catalog.Perspective{Workspace: p.Workspace}) ||
+		catalog.PublicViewerAuthenticated(ctx) || catalog.OmitSalePrices(ctx) {
+		return h.reader.Snapshot(ctx, p, at)
+	}
+
+	for ctx.Err() == nil {
+		read := &publicListRead{done: make(chan struct{})}
+		current, loaded := h.publicLists.LoadOrStore(p.Workspace, read)
+		if !loaded {
+			defer close(read.done)
+			defer h.publicLists.Delete(p.Workspace)
+			read.snapshot, read.err = h.reader.Snapshot(ctx, p, at)
+			read.finished = read.err == nil || ctx.Err() == nil
+			return read.snapshot, read.err
+		}
+
+		other := current.(*publicListRead)
+		select {
+		case <-ctx.Done():
+			return catalog.Snapshot{}, ctx.Err()
+		case <-other.done:
+			if other.finished {
+				return other.snapshot, other.err
+			}
+			// The first caller disconnected. A remaining caller can take over.
+		}
+	}
+	return catalog.Snapshot{}, ctx.Err()
+}
+
 func (h *Handler) list(ctx context.Context, p catalog.Perspective, c *gin.Context) (any, error) {
 	q, err := parseQuery(c)
 	if err != nil {
@@ -155,7 +195,7 @@ func (h *Handler) list(ctx context.Context, p catalog.Perspective, c *gin.Contex
 			return nil, snapshotExpired
 		}
 	}
-	snapshot, err := h.reader.Snapshot(ctx, p, continuation.AsOf)
+	snapshot, err := h.listSnapshot(ctx, p, continuation.AsOf)
 	if err != nil {
 		return nil, err
 	}
