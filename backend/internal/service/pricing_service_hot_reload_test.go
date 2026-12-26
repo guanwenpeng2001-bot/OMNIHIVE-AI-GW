@@ -7,7 +7,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -172,6 +174,168 @@ func (c stubPricingRemoteClient) FetchPricingJSON(context.Context, string) ([]by
 
 func (c stubPricingRemoteClient) FetchHashText(context.Context, string) (string, error) {
 	return "", nil
+}
+
+type startupPricingRemoteClient struct {
+	pricingCalls int
+	hashCalls    int
+	hashValue    string
+	hashErr      error
+}
+
+func (c *startupPricingRemoteClient) FetchPricingJSON(context.Context, string) ([]byte, error) {
+	c.pricingCalls++
+	return nil, errors.New("unexpected pricing download")
+}
+
+func (c *startupPricingRemoteClient) FetchHashText(context.Context, string) (string, error) {
+	c.hashCalls++
+	return c.hashValue, c.hashErr
+}
+
+func TestPricingStartupSidecar(t *testing.T) {
+	hash := sha256.Sum256([]byte(hotReloadCatalogJSON))
+	currentHash := hex.EncodeToString(hash[:])
+	oldHash := strings.Repeat("0", sha256.Size*2) + "\n"
+
+	for _, tc := range []struct {
+		name        string
+		sidecar     string
+		wantSidecar string
+		kind        string
+		remoteHash  bool
+		remoteError bool
+		failRename  bool
+		wantRename  bool
+		readOnly    bool
+	}{
+		{name: "repairs stale sidecar", sidecar: oldHash, wantSidecar: currentHash + "\n", wantRename: true, readOnly: true},
+		{name: "current sidecar is unchanged", sidecar: currentHash + "\n", wantSidecar: currentHash + "\n"},
+		{name: "equivalent sidecar is unchanged", sidecar: strings.ToUpper(currentHash) + "\r\n", wantSidecar: strings.ToUpper(currentHash) + "\r\n"},
+		{name: "missing sidecar stays missing", kind: "missing"},
+		{name: "directory sidecar is ignored", kind: "directory"},
+		{name: "symlink sidecar is ignored", kind: "symlink", sidecar: oldHash, wantSidecar: oldHash},
+		{name: "oversized sidecar is repaired", sidecar: strings.Repeat("x", 1<<20), wantSidecar: currentHash + "\n", wantRename: true},
+		{name: "repair failure is advisory", sidecar: oldHash, wantSidecar: oldHash, failRename: true, wantRename: true},
+		{name: "remote anchor is preserved", sidecar: oldHash, wantSidecar: oldHash, remoteHash: true},
+		{name: "remote anchor is preserved when hash fetch fails", sidecar: oldHash, wantSidecar: oldHash, remoteHash: true, remoteError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			cfg := &config.Config{}
+			cfg.Pricing.DataDir = dir
+			cfg.Pricing.UpdateIntervalHours = 24
+			if tc.remoteHash {
+				cfg.Pricing.HashURL = "https://example.com/pricing.sha256"
+			}
+			client := &startupPricingRemoteClient{hashValue: currentHash}
+			if tc.remoteError {
+				client.hashErr = errors.New("remote hash unavailable")
+			}
+			svc := NewPricingService(cfg, client)
+			pricingFile, hashFile := svc.getPricingFilePath(), svc.getHashFilePath()
+			require.NoError(t, os.WriteFile(pricingFile, []byte(hotReloadCatalogJSON), 0644))
+			catalogTime := time.Now().Add(-time.Hour).Round(time.Second)
+			require.NoError(t, os.Chtimes(pricingFile, catalogTime, catalogTime))
+			pricingBefore, err := os.Stat(pricingFile)
+			require.NoError(t, err)
+
+			switch tc.kind {
+			case "missing":
+			case "directory":
+				require.NoError(t, os.Mkdir(hashFile, 0755))
+			case "symlink":
+				target := filepath.Join(dir, "other.sha256")
+				require.NoError(t, os.WriteFile(target, []byte(tc.sidecar), 0644))
+				if err := os.Symlink(target, hashFile); err != nil {
+					t.Skipf("symlinks are unavailable: %v", err)
+				}
+			default:
+				require.NoError(t, os.WriteFile(hashFile, []byte(tc.sidecar), 0644))
+				oldTime := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+				require.NoError(t, os.Chtimes(hashFile, oldTime, oldTime))
+				if tc.readOnly && runtime.GOOS != "windows" {
+					require.NoError(t, os.Chmod(hashFile, 0444))
+				}
+			}
+			var sidecarBefore os.FileInfo
+			if tc.kind != "missing" {
+				sidecarBefore, err = os.Lstat(hashFile)
+				require.NoError(t, err)
+			}
+
+			originalRename := renamePricingFile
+			t.Cleanup(func() { renamePricingFile = originalRename })
+			var renameCount int
+			var beforeReplace []byte
+			renamePricingFile = func(oldpath, newpath string) error {
+				if newpath == hashFile {
+					renameCount++
+					if tc.name == "repairs stale sidecar" {
+						beforeReplace, err = os.ReadFile(hashFile)
+						require.NoError(t, err)
+					}
+					if tc.failRename {
+						return errors.New("sidecar rename blocked")
+					}
+				}
+				return originalRename(oldpath, newpath)
+			}
+
+			logSink, restore := captureStructuredLog(t)
+			defer restore()
+			require.NoError(t, svc.Initialize())
+			defer svc.Stop()
+
+			assert.Zero(t, client.pricingCalls)
+			if tc.remoteHash {
+				assert.Equal(t, 1, client.hashCalls)
+			} else {
+				assert.Zero(t, client.hashCalls)
+			}
+			price := svc.GetModelPricing("remote-model")
+			require.NotNil(t, price)
+			assert.InDelta(t, 1e-6, price.InputCostPerToken, 1e-12)
+			assert.Equal(t, currentHash[:8], svc.GetStatus()["local_hash"])
+			pricingAfter, err := os.Stat(pricingFile)
+			require.NoError(t, err)
+			assert.True(t, pricingBefore.ModTime().Equal(pricingAfter.ModTime()))
+			catalog, err := os.ReadFile(pricingFile)
+			require.NoError(t, err)
+			assert.Equal(t, hotReloadCatalogJSON, string(catalog))
+
+			assert.Equal(t, tc.wantRename, renameCount > 0, "sidecar replacement")
+			if tc.name == "repairs stale sidecar" {
+				assert.Equal(t, tc.sidecar, string(beforeReplace), "old hash must remain until atomic replacement")
+			}
+			if tc.failRename {
+				assert.True(t, logSink.ContainsMessageAtLevel("save pricing hash", "warn"))
+			}
+			sidecarAfter, statErr := os.Lstat(hashFile)
+			if tc.kind == "missing" {
+				assert.True(t, os.IsNotExist(statErr))
+				return
+			}
+			require.NoError(t, statErr)
+			if !tc.wantRename || tc.failRename {
+				assert.True(t, os.SameFile(sidecarBefore, sidecarAfter), "unchanged sidecar must not be replaced")
+				assert.True(t, sidecarBefore.ModTime().Equal(sidecarAfter.ModTime()))
+			}
+			if tc.kind == "directory" {
+				assert.True(t, sidecarAfter.IsDir())
+				return
+			}
+			if tc.kind == "symlink" {
+				assert.NotZero(t, sidecarAfter.Mode()&os.ModeSymlink)
+			}
+			sidecar, err := os.ReadFile(hashFile)
+			require.NoError(t, err)
+			if !assert.LessOrEqual(t, len(sidecar), sha256.Size*2+2, "sidecar must have a short digest") {
+				return
+			}
+			assert.Equal(t, tc.wantSidecar, string(sidecar))
+		})
+	}
 }
 
 func TestPricingRemoteSyncSidecar(t *testing.T) {
