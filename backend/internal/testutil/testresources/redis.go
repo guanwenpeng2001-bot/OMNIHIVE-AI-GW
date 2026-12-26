@@ -92,7 +92,9 @@ func (h namespaceHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 		if err := h.prefixCmd(cmd); err != nil {
 			return err
 		}
-		return next(ctx, cmd)
+		err := next(ctx, cmd)
+		h.restoreScanKeys(cmd)
+		return err
 	}
 }
 
@@ -103,7 +105,23 @@ func (h namespaceHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis
 				return err
 			}
 		}
-		return next(ctx, cmds)
+		err := next(ctx, cmds)
+		for _, cmd := range cmds {
+			h.restoreScanKeys(cmd)
+		}
+		return err
+	}
+}
+
+// SCAN returns physical keys. Callers compare them to the logical keys they supplied.
+func (h namespaceHook) restoreScanKeys(cmd redis.Cmder) {
+	scan, ok := cmd.(*redis.ScanCmd)
+	if !ok || !strings.EqualFold(scan.Name(), "scan") {
+		return
+	}
+	keys, _ := scan.Val()
+	for i, key := range keys {
+		keys[i] = strings.TrimPrefix(key, h.prefix)
 	}
 }
 
@@ -154,11 +172,7 @@ func (h namespaceHook) prefixCmd(cmd redis.Cmder) error {
 		"sadd", "srem", "smembers", "scard", "sismember", "sscan",
 		"zadd", "zcard", "zrange", "zrangebyscore", "zrem", "zremrangebyscore", "zrevrange", "zrevrangebyscore", "zscore":
 		prefixOne(1)
-	case "mget", "exists":
-		for i := 1; i < len(args); i++ {
-			prefixOne(i)
-		}
-	case "del", "unlink":
+	case "mget", "exists", "del", "unlink":
 		for i := 1; i < len(args); i++ {
 			prefixOne(i)
 		}

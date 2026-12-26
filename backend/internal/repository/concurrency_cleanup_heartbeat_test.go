@@ -59,7 +59,7 @@ func TestCleanupStaleProcessSlotsPreservesLivePeerSlotsAndWaitKeys(t *testing.T)
 	require.Greater(t, ttl, time.Duration(0))
 }
 
-func TestCleanupStaleProcessSlotsDeletesWaitKeyWhenNoLiveMemberRemains(t *testing.T) {
+func TestCleanupStaleProcessSlotsPreservesWaitersWithoutLiveSlots(t *testing.T) {
 	_, cache := newMiniredisConcurrencyCacheForTest(t)
 	ctx := context.Background()
 	require.NoError(t, cache.rdb.Set(ctx, legacyWaitSweepMarkerKey, "1", 0).Err())
@@ -82,19 +82,31 @@ func TestCleanupStaleProcessSlotsDeletesWaitKeyWhenNoLiveMemberRemains(t *testin
 
 	require.NoError(t, cache.CleanupStaleProcessSlots(ctx, "mineproc"))
 
-	// Slot key had only dead members, so it is deleted.
 	slotExists, err := cache.rdb.Exists(ctx, slotKey).Result()
 	require.NoError(t, err)
 	require.EqualValues(t, 0, slotExists)
 
-	// Waiters remain (waitCount 4 > 0), so the wait key survives and the
-	// active index member is refreshed, never removed.
 	waitVal, err := cache.rdb.Get(ctx, waitKey).Int()
 	require.NoError(t, err)
 	require.EqualValues(t, 4, waitVal)
 
 	_, err = cache.rdb.ZScore(ctx, userActiveIndexKey, strconv.FormatInt(userID, 10)).Result()
 	require.NoError(t, err)
+}
+
+func TestCleanupStaleProcessSlotsPreservesUnreadableWaitKey(t *testing.T) {
+	_, cache := newMiniredisConcurrencyCacheForTest(t)
+	ctx := context.Background()
+	require.NoError(t, cache.rdb.Set(ctx, legacyWaitSweepMarkerKey, "1", 0).Err())
+	key := accountWaitKey(706)
+	require.NoError(t, cache.rdb.HSet(ctx, key, "value", 3).Err())
+	require.NoError(t, cache.rdb.ZAdd(ctx, accountActiveIndexKey, redis.Z{Member: "706", Score: 1}).Err())
+
+	require.Error(t, cache.CleanupStaleProcessSlots(ctx, "mineproc"))
+	value, err := cache.rdb.HGet(ctx, key, "value").Int()
+	require.NoError(t, err)
+	require.Equal(t, 3, value)
+	require.NoError(t, cache.rdb.ZScore(ctx, accountActiveIndexKey, "706").Err())
 }
 
 func TestCleanupStaleProcessSlotsDeletesWaitKeyWhenNoWaitersRemain(t *testing.T) {
