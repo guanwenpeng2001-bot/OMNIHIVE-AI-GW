@@ -198,19 +198,16 @@ func TestVendorCatalogAntigravityTargetsOnlyFromLiveCatalog(t *testing.T) {
 func TestVendorCatalogAntigravityRequiresLiveCatalog(t *testing.T) {
 	cases := []struct {
 		name   string
-		mutate func(*Account)
+		mutate func(*AccountModelCatalogSnapshot)
 	}{
-		{"missing snapshot", func(account *Account) {
-			delete(account.Extra, UpstreamModelCatalogExtraKey)
+		{"missing snapshot", nil},
+		{"incomplete snapshot", func(snapshot *AccountModelCatalogSnapshot) {
+			snapshot.Complete = false
 		}},
-		{"incomplete snapshot", func(account *Account) {
-			account.Extra[UpstreamModelCatalogExtraKey].(*AccountModelCatalogSnapshot).Complete = false
+		{"non-live source", func(snapshot *AccountModelCatalogSnapshot) {
+			snapshot.SourceKind = "discovery"
 		}},
-		{"non-live source", func(account *Account) {
-			account.Extra[UpstreamModelCatalogExtraKey].(*AccountModelCatalogSnapshot).SourceKind = "discovery"
-		}},
-		{"empty discovered catalog", func(account *Account) {
-			snapshot := account.Extra[UpstreamModelCatalogExtraKey].(*AccountModelCatalogSnapshot)
+		{"empty discovered catalog", func(snapshot *AccountModelCatalogSnapshot) {
 			snapshot.DiscoveredModels = nil
 			snapshot.EligibleModels = nil
 		}},
@@ -224,7 +221,13 @@ func TestVendorCatalogAntigravityRequiresLiveCatalog(t *testing.T) {
 				"gemini-3.8-flash-low": "gemini-3.8-flash-low",
 				"gemini-4-neon-high":   "gemini-4-neon-high",
 			})
-			tc.mutate(&account)
+			if tc.mutate == nil {
+				delete(account.Extra, UpstreamModelCatalogExtraKey)
+			} else {
+				snapshot, ok := account.Extra[UpstreamModelCatalogExtraKey].(*AccountModelCatalogSnapshot)
+				require.True(t, ok)
+				tc.mutate(snapshot)
+			}
 			idx := buildServedRelayIndex([]Account{account}, nil)
 			for key, platforms := range idx {
 				require.NotContains(t, platforms, PlatformAntigravity, "unexpected Antigravity target for %s", key)
