@@ -4,44 +4,46 @@ set -eu
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$repo_root"
 
-gateway_variables=$(mktemp "${TMPDIR:-/tmp}/omnihive-gateway-env.XXXXXX")
-cleanup() {
-  rm -f "$gateway_variables"
-}
-trap cleanup EXIT HUP INT TERM
-
-awk '
-  /^GATEWAY_[A-Z0-9_]+=/ {
-    separator = index($0, "=")
-    print substr($0, 1, separator - 1) "\t" substr($0, separator + 1)
-  }
-' deploy/.env.example > "$gateway_variables"
-
 for compose_file in \
   deploy/docker-compose.yml \
   deploy/docker-compose.local.yml \
   deploy/docker-compose.standalone.yml \
   deploy/docker-compose.dev.yml
 do
-  tab=$(printf '\t')
-  while IFS="$tab" read -r key value; do
-    # .env.example intentionally includes high-capacity tuning examples for
-    # these values. An unconfigured Compose deployment must retain the
-    # backend defaults instead of silently adopting the examples.
-    case "$key" in
-      GATEWAY_MAX_CONNS_PER_HOST) value=1024 ;;
-      GATEWAY_MAX_IDLE_CONNS) value=2560 ;;
-      GATEWAY_MAX_IDLE_CONNS_PER_HOST) value=120 ;;
-    esac
-
-    expected=$(printf '      - %s=${%s:-%s}' "$key" "$key" "$value")
-    expected_count=$(grep -Fxc "$expected" "$compose_file" || true)
-    key_count=$(grep -Ec "^[[:space:]]*-[[:space:]]*${key}([[:space:]]*=.*)?[[:space:]]*$" "$compose_file" || true)
-    if [ "$expected_count" -ne 1 ] || [ "$key_count" -ne 1 ]; then
-      printf '%s must pass %s with the expected fallback exactly once\n' "$compose_file" "$key" >&2
-      exit 1
-    fi
-  done < "$gateway_variables"
+  # The example shows high-capacity tuning. Compose must keep the backend
+  # defaults for unconfigured deployments.
+  awk '
+    NR == FNR {
+      if ($0 !~ /^(GATEWAY|MODEL_CATALOG_REFRESH)_[A-Z0-9_]+=/) next
+      separator = index($0, "=")
+      key = substr($0, 1, separator - 1)
+      value = substr($0, separator + 1)
+      if (key == "GATEWAY_MAX_CONNS_PER_HOST") value = 1024
+      if (key == "GATEWAY_MAX_IDLE_CONNS") value = 2560
+      if (key == "GATEWAY_MAX_IDLE_CONNS_PER_HOST") value = 120
+      expected[key] = "      - " key "=${" key ":-" value "}"
+      next
+    }
+    /^[[:space:]]*-[[:space:]]*/ {
+      key = $0
+      sub(/^[[:space:]]*-[[:space:]]*/, "", key)
+      sub(/[[:space:]]*=.*/, "", key)
+      sub(/[[:space:]]+$/, "", key)
+      if (key in expected) {
+        seen[key]++
+        if ($0 == expected[key]) correct[key]++
+      }
+    }
+    END {
+      for (key in expected) {
+        if (seen[key] != 1 || correct[key] != 1) {
+          printf "%s must pass %s with the expected fallback exactly once\n", FILENAME, key > "/dev/stderr"
+          failed = 1
+        }
+      }
+      exit failed
+    }
+  ' deploy/.env.example "$compose_file"
 done
 
-printf 'docker compose Gateway environment test passed\n'
+printf 'docker compose Gateway and model catalog refresh environment test passed\n'

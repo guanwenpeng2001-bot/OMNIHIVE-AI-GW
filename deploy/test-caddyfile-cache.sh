@@ -45,8 +45,42 @@ if printf '%s\n' "$normalized_config" | grep -Eiq 'cache-control.*immutable'; th
 	exit 1
 fi
 
-if ! printf '%s\n' "$normalized_config" | grep -Eq '^reverse_proxy localhost:8080([[:space:]]|$)'; then
-	echo "Caddyfile must continue proxying all application routes to localhost:8080" >&2
+single_block() {
+	printf '%s\n' "$normalized_config" | awk -v name="$1" -v target="${2:-}" '
+		$1 == name && (target == "" || $2 == target) { count++; in_block = 1 }
+		in_block {
+			print
+			for (field = 1; field <= NF; field++) {
+				if ($field == "{") depth++
+				if ($field == "}") depth--
+			}
+			if (depth == 0) in_block = 0
+		}
+		END { exit !(count == 1 && !in_block) }
+	'
+}
+
+if ! actual_reverse_proxy_block=$(single_block reverse_proxy localhost:8080); then
+	echo "Caddyfile must contain exactly one localhost:8080 reverse_proxy block" >&2
+	exit 1
+fi
+if ! printf '%s\n' "$actual_reverse_proxy_block" | awk '
+	$1 == "health_uri" { uri++; if ($2 != "/ready" || NF != 2) invalid = 1 }
+	$1 == "health_interval" { interval++; if ($2 != "5s" || NF != 2) invalid = 1 }
+	$1 == "health_timeout" { timeout++; if ($2 != "2s" || NF != 2) invalid = 1 }
+	$1 == "health_status" { status++; if ($2 != "200" || NF != 2) invalid = 1 }
+	END { exit !(uri == 1 && interval == 1 && timeout == 1 && status == 1 && !invalid) }
+'; then
+	echo "Caddyfile must actively check /ready every 5s with a 2s timeout and require status 200" >&2
+	exit 1
+fi
+
+if printf '%s\n' "$actual_reverse_proxy_block" | awk '
+	$1 == "fail_duration" || $1 == "max_fails" || $1 == "unhealthy_status" ||
+	$1 == "unhealthy_latency" || $1 == "unhealthy_request_count" { found = 1 }
+	END { exit !found }
+'; then
+	echo "Caddyfile must not passively evict the single upstream after request failures" >&2
 	exit 1
 fi
 
@@ -71,26 +105,13 @@ if printf '%s\n' "$normalized_config" | grep -Eiq '^flush_interval([[:space:]]|$
 	exit 1
 fi
 
-encode_directive_count=$(printf '%s\n' "$normalized_config" | awk '$1 == "encode" { count++ } END { print count + 0 }')
-if [ "$encode_directive_count" -ne 1 ]; then
+if ! actual_encode_block=$(single_block encode); then
 	echo "Caddyfile must contain exactly one explicit encode block" >&2
 	exit 1
 fi
-
-actual_encode_block=$(printf '%s\n' "$normalized_config" | awk '
-	$1 == "encode" { in_block = 1 }
-	in_block {
-		print
-		for (field = 1; field <= NF; field++) {
-			if ($field == "{") depth++
-			if ($field == "}") depth--
-		}
-		if (depth == 0) exit
-	}
-')
 if [ "$actual_encode_block" != "$expected_encode_block" ]; then
 	echo "Caddyfile encode block must keep the canonical non-SSE compression policy" >&2
 	exit 1
 fi
 
-echo "Caddyfile preserves HSTS, backend cache policy, SSE streaming, and non-SSE compression"
+echo "Caddyfile preserves active /ready checks, avoids passive upstream eviction, and keeps HSTS, backend cache policy, SSE streaming, and non-SSE compression"

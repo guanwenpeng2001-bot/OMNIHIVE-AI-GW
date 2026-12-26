@@ -315,6 +315,7 @@ before draining so in-flight usage receipts can be persisted.
 | `BACKUP_SECRET_ENCRYPTION_KEY_PREVIOUS` | No | *(empty)* | Optional read-only previous backup key used only while rotating the primary key. |
 | `MODEL_CATALOG_REFRESH_ENABLED` | No | `false` | Opt-in periodic outbound model catalog refresh. v0.3.4 defaults to `false`. |
 | `MODEL_CATALOG_REFRESH_INTERVAL_MINUTES` | No | `360` | Interval in minutes between periodic model catalog refreshes (`5-1440`). |
+| `GATEWAY_GENERATION_DEADLINE_SECONDS` | No | `1800` | Maximum wall-clock time, in seconds, for one generation request (including streaming) or WebSocket turn (`60-7200`). |
 | `GATEWAY_VENDOR_CATALOG_SYNC_ENABLED` | No | `false` | Reconcile first-party vendor composite groups on the catalog refresh interval. Preview with `POST /api/v1/admin/vendor-catalog/sync?dry_run=true`. |
 | `GATEWAY_VENDOR_CATALOG_SYNC_AGGREGATE_GROUP` | No | `omni-all` | Name or ID of the aggregate composite group in the default workspace. |
 | `TURNSTILE_REQUIRED` | No | `false` | Deployment hard requirement for Turnstile, enforced only in release mode. |
