@@ -3,8 +3,8 @@
   "alias_version": "exact-profile-id-v1",
   "aliases_sha256": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
   "applicability": "reviewed-profile-model",
-  "approved_generation": 1797790670,
-  "catalog_sha256": "76ad7a5b44516eb7c00f824074fbc53d5a6a75e34c6a242bfef3e01b4ab30180",
+  "approved_generation": 1798300309,
+  "catalog_sha256": "1f0dab065ddfe2e31998a4a0bc22f6326d06e9237402a57f06b6e82941c27a3d",
   "code_versions": {
     "internal/domain/compatible_plan.go": "a9aea22ba2d288fee4c00184d27a1b8efe25bbc7da09b441c1c5c39bf5a3f7e7",
     "internal/domain/compatible_provider.go": "78afa4f38c3290512fcb367a66ee4fc6aed76fd13a4268e901526d39f16eea2c",
@@ -100,13 +100,13 @@
     "internal/service/native_provider_profiles.go": "2d74cacd2972b770a41826a08f2638e70fb40efb17939ce162538a8478ea0e8b",
     "internal/service/platform_model_catalog.go": "608b1c5ea54192d3cc0c583ffc4fe552bd9bc99c6165241c7f10ced432d7df00",
     "internal/service/upstream_models.go": "7bd91a53e3eeaf1129967487f783bc2c129ea2bb94dc247818054d7cc61b25da",
-    "internal/service/visible_model_resolver.go": "bd53f3789eb2ae628e8c53b7f9438bbc3bb58e61c4a94fcc035770dacbe9b3ff",
+    "internal/service/visible_model_resolver.go": "c65295a061f47bd5ea1e89bf5b667f86d73b65f016ed11aaa7e6daa01ab54607",
     "resources/model-capabilities/release.go": "162d39bad99e33835ea6e901edf07a418eb0fd734705e4325a1770dcde4417d0"
   },
   "inputs_sha256": "7dab1df7181d924eb89b8205d0970cade87aa3e6561cf8172a98ca067ca066b6",
   "presets_sha256": "a3f13e774f291715c9c3ebf291f6ae8caf7876c0aa5ba3d0c543b3c81c28a253",
   "record_count": 912,
-  "review_sha256": "bb4bf9da1de296c120871e983a81279b8f4ccf256bfbc8ef78acfb331b4e8a2c",
+  "review_sha256": "91c709382d9c2f37e1015fadd4e5fa565f2e2e6a49547014c8b53c406f5a57c7",
   "rules_version": "endpoint-contract-v1+name-rules-v1",
   "schema_version": 1
 }
