@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/config"
 	"github.com/lib/pq"
 	"gopkg.in/yaml.v3"
 )
@@ -72,8 +73,8 @@ func TestSetupDefaultAdminConcurrency(t *testing.T) {
 
 	t.Run("standard mode keeps existing default", func(t *testing.T) {
 		t.Setenv("RUN_MODE", "standard")
-		if got := setupDefaultAdminConcurrency(); got != defaultUserConcurrency {
-			t.Fatalf("setupDefaultAdminConcurrency()=%d, want %d", got, defaultUserConcurrency)
+		if got := setupDefaultAdminConcurrency(); got != config.DefaultUserConcurrency {
+			t.Fatalf("setupDefaultAdminConcurrency()=%d, want %d", got, config.DefaultUserConcurrency)
 		}
 	})
 }
@@ -246,11 +247,11 @@ func TestWriteConfigFileOmitsObsoleteRateLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFile() error = %v", err)
 	}
-	var config map[string]any
-	if err := yaml.Unmarshal(data, &config); err != nil {
+	var settings map[string]any
+	if err := yaml.Unmarshal(data, &settings); err != nil {
 		t.Fatalf("generated config is invalid YAML: %v", err)
 	}
-	if rateLimit, exists := config["rate_limit"]; exists {
+	if rateLimit, exists := settings["rate_limit"]; exists {
 		fields, ok := rateLimit.(map[string]any)
 		if !ok {
 			t.Fatalf("generated rate_limit must be a mapping: %#v", rateLimit)
@@ -261,16 +262,16 @@ func TestWriteConfigFileOmitsObsoleteRateLimit(t *testing.T) {
 			}
 		}
 	}
-	redis, ok := config["redis"].(map[string]any)
+	redis, ok := settings["redis"].(map[string]any)
 	if !ok || redis["host"] != "redis" || redis["port"] != 6379 || redis["username"] != "app-user" {
-		t.Fatalf("generated config lost Redis settings: %#v", config["redis"])
+		t.Fatalf("generated config lost Redis settings: %#v", settings["redis"])
 	}
-	if config["timezone"] != "UTC" {
-		t.Fatalf("generated config timezone = %#v, want UTC", config["timezone"])
+	if settings["timezone"] != "UTC" {
+		t.Fatalf("generated config timezone = %#v, want UTC", settings["timezone"])
 	}
-	defaults, ok := config["default"].(map[string]any)
-	if !ok || defaults["user_concurrency"] != defaultUserConcurrency || defaults["api_key_prefix"] != "sk-" {
-		t.Fatalf("generated config lost default settings: %#v", config["default"])
+	defaults, ok := settings["default"].(map[string]any)
+	if !ok || defaults["user_concurrency"] != config.DefaultUserConcurrency || defaults["api_key_prefix"] != "sk-" {
+		t.Fatalf("generated config lost default settings: %#v", settings["default"])
 	}
 }
 

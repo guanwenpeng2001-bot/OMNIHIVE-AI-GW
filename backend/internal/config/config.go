@@ -510,11 +510,7 @@ func normalizeWeChatConnectScopes(raw, mode string) string {
 }
 
 func shouldApplyLegacyWeChatEnv(configKey, envKey string) bool {
-	if viper.InConfig(configKey) {
-		return false
-	}
-	_, hasNewEnv := os.LookupEnv(envKey)
-	return !hasNewEnv
+	return !hasExplicitConfigOrEnv(configKey, envKey)
 }
 
 func hasExplicitConfigOrEnv(configKey, envKey string) bool {
@@ -1768,13 +1764,17 @@ type TurnstileConfig struct {
 	Required bool `mapstructure:"required"`
 }
 
+const DefaultUserConcurrency = 30
+
 type DefaultConfig struct {
-	AdminEmail      string  `mapstructure:"admin_email"`
-	AdminPassword   string  `mapstructure:"admin_password"`
-	UserConcurrency int     `mapstructure:"user_concurrency"`
-	UserBalance     float64 `mapstructure:"user_balance"`
-	APIKeyPrefix    string  `mapstructure:"api_key_prefix"`
-	RateMultiplier  float64 `mapstructure:"rate_multiplier"`
+	AdminEmail            string  `mapstructure:"admin_email"`
+	AdminPassword         string  `mapstructure:"admin_password"`
+	UserConcurrency       int     `mapstructure:"user_concurrency"`
+	UserBalance           float64 `mapstructure:"user_balance"`
+	UserConcurrencyInFile bool    `mapstructure:"-" json:"-" yaml:"-"`
+	UserBalanceInFile     bool    `mapstructure:"-" json:"-" yaml:"-"`
+	APIKeyPrefix          string  `mapstructure:"api_key_prefix"`
+	RateMultiplier        float64 `mapstructure:"rate_multiplier"`
 }
 
 type RateLimitConfig struct {
@@ -1959,6 +1959,8 @@ func load(allowMissingJWTSecret, allowMissingConfigFile bool) (*Config, error) {
 		cfg.Security.ForwardedClientIPHeaders = normalizeStringSlice(strings.Split(forwardedClientIPHeadersEnv, ","))
 	}
 	cfg.Server.TrustedProxiesConfigured = trustedProxiesConfigured
+	cfg.Default.UserConcurrencyInFile = viper.InConfig("default.user_concurrency")
+	cfg.Default.UserBalanceInFile = viper.InConfig("default.user_balance")
 	if cfg.Gateway.OpenAIScheduler.StickyEscapeTTFTMs == 0 {
 		cfg.Gateway.OpenAIScheduler.StickyEscapeTTFTMs = 15000
 	}
@@ -2424,7 +2426,7 @@ func setDefaults() {
 	// Do not ship fixed defaults here to avoid insecure "known credentials" in production.
 	viper.SetDefault("default.admin_email", "")
 	viper.SetDefault("default.admin_password", "")
-	viper.SetDefault("default.user_concurrency", 30)
+	viper.SetDefault("default.user_concurrency", DefaultUserConcurrency)
 	viper.SetDefault("default.user_balance", 0)
 	viper.SetDefault("default.api_key_prefix", "sk-")
 	viper.SetDefault("default.rate_multiplier", 1.0)

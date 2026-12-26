@@ -302,8 +302,18 @@ func installSeedSourceForConfig(cfg *config.Config, environmentKey string) strin
 	if _, configured := os.LookupEnv(environmentKey); configured {
 		return "environment"
 	}
-	if cfg != nil && (environmentKey == "DEFAULT_USER_BALANCE" && cfg.Default.UserBalance != 0 || environmentKey == "DEFAULT_USER_CONCURRENCY" && cfg.Default.UserConcurrency != 5) {
-		return "yaml"
+	if cfg == nil {
+		return "default"
+	}
+	switch environmentKey {
+	case "DEFAULT_USER_CONCURRENCY":
+		if cfg.Default.UserConcurrencyInFile || cfg.Default.UserConcurrency != config.DefaultUserConcurrency {
+			return "yaml"
+		}
+	case "DEFAULT_USER_BALANCE":
+		if cfg.Default.UserBalanceInFile || cfg.Default.UserBalance != defaultRegistryBalance {
+			return "yaml"
+		}
 	}
 	return "default"
 }
