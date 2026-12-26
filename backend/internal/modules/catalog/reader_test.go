@@ -3,7 +3,9 @@ package catalog
 import (
 	"context"
 	"encoding/json"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -25,6 +27,53 @@ type countingPublisher struct{ calls int }
 func (c *countingPublisher) Publish(context.Context, Snapshot, string, time.Time) error {
 	c.calls++
 	return nil
+}
+
+type changingPublication struct {
+	withdrawn  atomic.Bool
+	publishing chan struct{}
+	release    chan struct{}
+}
+
+func (s *changingPublication) Load(context.Context, Perspective, Window, time.Time) (Input, error) {
+	if s.withdrawn.Load() {
+		return Input{Revision: "withdrawn"}, nil
+	}
+	return Input{Models: []Candidate{{Provider: "openai", Model: "old"}}}, nil
+}
+
+func (s *changingPublication) Publish(_ context.Context, snap Snapshot, _ string, _ time.Time) error {
+	if len(snap.Details) > 0 {
+		close(s.publishing)
+		<-s.release
+	}
+	return nil
+}
+
+func TestPublicSnapshotRefreshesDuringOlderPublication(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source := &changingPublication{publishing: make(chan struct{}), release: make(chan struct{})}
+		reader := NewReader(source, source)
+		load := func() <-chan Snapshot {
+			ch := make(chan Snapshot, 1)
+			go func() {
+				s, err := reader.Snapshot(t.Context(), Perspective{Workspace: 1}, time.Time{})
+				if err != nil {
+					t.Error(err)
+				}
+				ch <- s
+			}()
+			return ch
+		}
+		first := load()
+		<-source.publishing
+		source.withdrawn.Store(true)
+		next := load()
+		synctest.Wait()
+		close(source.release)
+		require.Len(t, (<-first).Details, 1)
+		require.Empty(t, (<-next).Details)
+	})
 }
 
 func TestPublicSnapshotDoesNotRepublishUnchangedProjection(t *testing.T) {
