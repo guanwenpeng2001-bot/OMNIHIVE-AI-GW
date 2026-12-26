@@ -19,14 +19,6 @@ export {
   publicValue,
   statusStateLabel,
   statusStateTone,
-  // Deprecated customer-safe shims retained solely until un-migrated public views remove their imports.
-  evidenceStateLabel,
-  formatCatalogOriginLabel,
-  formatMetricsSource,
-  formatPriceSourceLabel,
-  formatShortVersion,
-  metricsStateReason,
-  statusReasonLabel,
   type ModalityFilterKey,
   type ModalityFilterPill
 } from '@/features/catalog/statusPresentation'
