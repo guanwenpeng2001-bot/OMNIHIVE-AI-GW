@@ -224,6 +224,60 @@ func TestPriceBookFreeConflictAndSnapshotReplay(t *testing.T) {
 	require.Nil(t, after)
 }
 
+type catalogPricingAccountReader struct {
+	accounts map[int64]*Account
+	reads    int
+}
+
+func (r *catalogPricingAccountReader) GetByID(_ context.Context, id int64) (*Account, error) {
+	r.reads++
+	account := r.accounts[id]
+	if account == nil {
+		return nil, ErrAccountNotFound
+	}
+	return account, nil
+}
+
+func TestCatalogPricingReadsAccountOncePerSnapshot(t *testing.T) {
+	const model = "vendor/model:free"
+	free := true
+	account := catalogEvidenceAccount(1, PlatformOpenRouter, model)
+	account.Extra[UpstreamModelCatalogExtraKey].(*AccountModelCatalogSnapshot).SourceKind = "live"
+	account.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{Models: map[string]UpstreamModelMetadata{
+		model: {ID: model, Free: &free},
+	}})
+	other := catalogEvidenceAccount(2, PlatformOpenRouter, model)
+	repo := &catalogPricingAccountReader{accounts: map[int64]*Account{1: &account, 2: &other}}
+	book := NewPlatformPriceBook(NewModelPricingResolver(nil, NewBillingService(nil, NewPricingService(nil, nil))), repo)
+	plaza := &ModelPlazaService{}
+	at := time.Now()
+	snapshot := func() context.Context {
+		ctx, err := plaza.FreezeCatalogRead(WithCatalogReadTime(t.Context(), at))
+		require.NoError(t, err)
+		return ctx
+	}
+	price := func(ctx context.Context, accountID int64, wire string) string {
+		t.Helper()
+		description, err := book.Describe(ctx, pricing.Binding{
+			Provider: PlatformOpenRouter, Model: model, WireModel: wire, AccountID: accountID, RateMultiplier: 1, At: at,
+		})
+		require.NoError(t, err)
+		return description.BaseSource
+	}
+
+	ctx := snapshot()
+	require.Equal(t, "free_lane", price(ctx, 1, model))
+	require.NotEqual(t, "free_lane", price(ctx, 1, "another:free"))
+	require.NotEqual(t, "free_lane", price(ctx, 2, model))
+	require.Equal(t, "free_lane", price(ctx, 1, model))
+	require.Equal(t, 2, repo.reads)
+
+	replacement := catalogEvidenceAccount(1, PlatformOpenRouter, model)
+	repo.accounts[1] = &replacement
+	require.NotEqual(t, "free_lane", price(snapshot(), 1, model))
+	require.Equal(t, 3, repo.reads)
+}
+
 func TestPriceBookProductionFreeLanesAndAntigravityVariant(t *testing.T) {
 	at := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 	zen := freeAccount(PlatformOpenCodeGo, AccountModeZenFree)
