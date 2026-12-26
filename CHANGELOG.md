@@ -4,6 +4,20 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.40 - 2026-12-26
+
+### Fixed
+
+- Preserve manual composite routes, legacy names used by restricted keys and saved target settings during catalog refresh. Apply alias exclusions consistently during dispatch and model lookup.
+- Release budget reservations for confirmed WorkBuddy rejections. Keep incomplete responses and observed usage available for settlement review.
+- Preserve active Redis waiters during startup. Cancel stalled HTTP/2 uploads per stream and honor shutdown during the disconnect grace period.
+- Use exact prices before base rates for registered Gemini tiers. Record the upstream response model on both native Anthropic conversion paths.
+- Preserve saved model and pricing filters, empty free-model selections, and user data inside tool arguments and schema literals.
+
+### Changed
+
+- Share media handling, OAuth session storage, WebSocket expiry, quota forms and repository adapters. Remove unused payment and export components.
+
 ## 0.3.39 - 2026-12-26
 
 ### Fixed
