@@ -7,6 +7,7 @@ package service
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/config"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/apicompat"
+	"github.com/stretchr/testify/require"
 )
 
 func newNativeAnthropicHangTestService(intervalSec int) *OpenAIGatewayService {
@@ -328,5 +330,90 @@ func TestResponsesBufferedFromNativeAnthropic_ToolArgumentsAreValidJSON(t *testi
 	}
 	if args := body.Output[0].Arguments; !json.Valid([]byte(args)) || args != `{"query":"status"}` {
 		t.Fatalf("expected valid tool arguments, got %q", args)
+	}
+}
+
+func TestNativeAnthropicResponseModel(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := newNativeAnthropicHangTestService(5)
+	const clientModel, sentModel, actualModel = "client-model", "sent-model", "glm-4.7"
+	const errorFrame = "event:error\n" +
+		"data: {\"type\":\"error\",\"model\":\"error-model\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"overloaded\"}}\n\n"
+	const malformedFrame = "event: message_start\n" +
+		"data: {\"type\":\"message_start\",\"message\":{\"model\":\"malformed-model\"}\n\n"
+
+	withUsage := miniAnthropicSSEStream()
+	withoutUsage := strings.ReplaceAll(withUsage, `,"usage":{"input_tokens":10,"output_tokens":1}`, "")
+	withoutUsage = strings.ReplaceAll(withoutUsage, `,"usage":{"output_tokens":5}`, "")
+
+	for _, adapter := range [...]string{"chat", "responses"} {
+		for _, stream := range [...]bool{false, true} {
+			for _, tc := range []struct {
+				name, body, model string
+				usage             OpenAIUsage
+			}{
+				{name: "with_usage", body: withUsage, model: actualModel, usage: OpenAIUsage{InputTokens: 10, OutputTokens: 5}},
+				{name: "empty_usage", body: withoutUsage, model: actualModel},
+				{name: "ignores_error_and_malformed_frames", body: errorFrame + malformedFrame + withUsage, model: actualModel, usage: OpenAIUsage{InputTokens: 10, OutputTokens: 5}},
+				{name: "error_only", body: errorFrame},
+			} {
+				t.Run(fmt.Sprintf("%s/stream=%t/%s", adapter, stream, tc.name), func(t *testing.T) {
+					rec := httptest.NewRecorder()
+					c, _ := gin.CreateTestContext(rec)
+					c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+					var attempt *upstreamResponseModelObserver
+					if stream {
+						attempt = beginUpstreamResponseModelObservation(c)
+					}
+					resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(tc.body))}
+					defer resp.Body.Close()
+
+					start := time.Now()
+					var res *OpenAIForwardResult
+					var err error
+					switch {
+					case adapter == "chat" && stream:
+						res, err = svc.handleCCStreamingFromNativeAnthropic(resp, c, clientModel, sentModel, sentModel, nil, start, true)
+					case adapter == "chat":
+						res, err = svc.handleCCBufferedFromNativeAnthropic(resp, c, clientModel, sentModel, sentModel, nil, start)
+					case stream:
+						res, err = svc.handleResponsesStreamingFromNativeAnthropic(resp, c, clientModel, sentModel, sentModel, nil, start, apicompat.ResponsesClientToolMapping{})
+					default:
+						res, err = svc.handleResponsesBufferedFromNativeAnthropic(resp, c, clientModel, sentModel, sentModel, nil, start, apicompat.ResponsesClientToolMapping{})
+					}
+
+					contentType := rec.Header().Get("Content-Type")
+					body := rec.Body.String()
+
+					if tc.model == "" && !stream {
+						require.Equal(t, http.StatusBadGateway, rec.Code)
+						require.ErrorContains(t, err, "upstream stream ended without response")
+						require.Nil(t, res)
+						require.Empty(t, observedUpstreamResponseModel(c))
+						return
+					}
+					require.NoError(t, err)
+					require.Equal(t, http.StatusOK, rec.Code)
+					if stream {
+						require.Contains(t, contentType, "text/event-stream")
+						require.Same(t, attempt, upstreamResponseModelObserverFromContext(c))
+					} else {
+						require.Contains(t, contentType, "application/json")
+					}
+					require.NotNil(t, res)
+					require.Equal(t, tc.usage, res.Usage)
+					require.Equal(t, stream, res.Stream)
+					require.Equal(t, sentModel, res.UpstreamModel)
+					if tc.model != "" {
+						require.Contains(t, body, `"model":"client-model"`)
+						require.Contains(t, body, "Hello")
+					}
+					require.NotContains(t, body, actualModel)
+					require.NotContains(t, body, "error-model")
+					require.Equal(t, tc.model, res.UpstreamResponseModel)
+					require.False(t, res.UpstreamResponseModelConflict)
+				})
+			}
+		}
 	}
 }

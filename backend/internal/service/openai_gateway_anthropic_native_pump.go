@@ -7,9 +7,13 @@ package service
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"io"
 	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/apicompat"
 )
 
 // errAnthropicNativeStreamIdle 表示上游流读间隔超时（见上方文件注释）。
@@ -115,4 +119,26 @@ func (s *OpenAIGatewayService) anthropicNativeStreamInterval() time.Duration {
 		return time.Duration(s.cfg.Gateway.StreamDataIntervalTimeout) * time.Second
 	}
 	return 0
+}
+
+func decodeAnthropicNativeEvent(c *gin.Context, eventName, dataLine string, event *apicompat.AnthropicStreamEvent) bool {
+	payload, ok := extractOpenAISSEDataLine(dataLine)
+	if !ok {
+		return false
+	}
+	data := []byte(payload)
+	if err := json.Unmarshal(data, event); err != nil {
+		return false
+	}
+
+	// Only successful response payloads supply model observations.
+	if eventName == "error" || event.Type == "error" || event.Error != nil {
+		return true
+	}
+	observer := upstreamResponseModelObserverFromContext(c)
+	if observer == nil {
+		observer = beginUpstreamResponseModelObservation(c)
+	}
+	observer.ObserveAnthropic(data)
+	return true
 }
