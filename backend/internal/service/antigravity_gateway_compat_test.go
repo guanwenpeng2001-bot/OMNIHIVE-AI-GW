@@ -744,7 +744,7 @@ func TestAntigravityCompatTextlessStreamTermination(t *testing.T) {
 			name: "wrapped thoughts after finish",
 			wire: `data: {"response":{"usageMetadata":{"promptTokenCount":8}}}` + "\n\n" +
 				`data: {"response":{"candidates":[{"finishReason":"MAX_TOKENS"}]}}` + "\n\n" +
-				`data: {"response":{"usageMetadata":{"promptTokenCount":8,"cachedContentTokenCount":8,"thoughtsTokenCount":3}}}` + "\n\n",
+				`data: {"response":{"usageMetadata":{"promptTokenCount":8,"cachedContentTokenCount":8,"thoughtsTokenCount":3}}}` + "\n\ndata: [DONE]\n\n",
 			outputTokens: 3,
 			cachedTokens: 8,
 		},
@@ -752,6 +752,23 @@ func TestAntigravityCompatTextlessStreamTermination(t *testing.T) {
 			name:         "unwrapped generated tokens and thoughts",
 			wire:         `data: {"candidates":[{"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":1,"thoughtsTokenCount":2}}` + "\n\n",
 			outputTokens: 3,
+		},
+		{
+			name: "empty usage after done",
+			wire: `data: {"response":{"candidates":[{"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":8,"cachedContentTokenCount":2,"thoughtsTokenCount":3}}}` + "\n\ndata: [DONE]\n\n" +
+				`data: {"response":{"usageMetadata":{}}}` + "\n\n",
+			outputTokens: 3,
+			cachedTokens: 2,
+		},
+		{
+			name:         "signature-only thinking at token limit",
+			wire:         `data: {"response":{"candidates":[{"content":{"parts":[{"thought":true,"thoughtSignature":"compat_signature"}]},"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":8,"thoughtsTokenCount":3}}}` + "\n\ndata: [DONE]\n\n",
+			outputTokens: 3,
+		},
+		{
+			name: "generated usage after done",
+			wire: `data: {"response":{"candidates":[{"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":8}}}` + "\n\ndata: [DONE]\n\n" +
+				`data: {"response":{"usageMetadata":{"promptTokenCount":8,"thoughtsTokenCount":3}}}` + "\n\n",
 		},
 		{
 			name:         "client disconnect before terminal is written",
