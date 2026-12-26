@@ -301,7 +301,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropic(
 
 	if scan.Err != nil {
 		if scan.FailoverErr != nil && !c.Writer.Written() {
-			GatewayRequestPlanFromContext(c.Request.Context()).MarkLastAttemptPreGenerationRejected()
+			markWorkBuddyRejection(c.Request.Context(), resp)
 			return nil, scan.FailoverErr
 		}
 		clientAborted := clientDisconnected || c.Request.Context().Err() != nil || errors.Is(scan.Err, context.Canceled)

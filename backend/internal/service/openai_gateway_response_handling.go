@@ -1064,8 +1064,9 @@ func extractOpenAISSEEventLine(line string) (string, bool) {
 }
 
 type openAICompatSSEFrame struct {
-	EventType string
-	Data      string
+	EventType    string
+	Data         string
+	unterminated bool
 }
 
 type openAICompatSSEFrameParser struct {
@@ -1091,7 +1092,9 @@ func (p *openAICompatSSEFrameParser) AddLine(line string) (openAICompatSSEFrame,
 }
 
 func (p *openAICompatSSEFrameParser) Finish() (openAICompatSSEFrame, bool) {
-	return p.dispatch()
+	frame, ok := p.dispatch()
+	frame.unterminated = ok
+	return frame, ok
 }
 
 func (p *openAICompatSSEFrameParser) dispatch() (openAICompatSSEFrame, bool) {

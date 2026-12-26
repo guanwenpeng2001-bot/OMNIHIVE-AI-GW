@@ -20,11 +20,13 @@ import (
 	"time"
 
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/config"
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/core/money"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/core/scope"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/gateway/execution/attempt"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/gateway/execution/journal"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/gateway/execution/lifecycle"
 	compat "github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/legacy/execution"
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/modules/billing/readmodel"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/modules/identity/postgres"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/repository"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/service"
@@ -277,6 +279,74 @@ func TestRegistrationAndUncertainReplacement(t *testing.T) {
 	require.EqualValues(t, 1, id(t, db, "SELECT count(*) FROM gateway_execution_reconciliation WHERE request_id=$1 AND reason='abandoned_uncertain'", e.RequestID))
 	require.EqualValues(t, 0, id(t, db, "SELECT count(*) FROM usage_settlement_receipts WHERE request_id=$1 AND account_id=81", e.RequestID))
 	require.NoError(t, s.Finish(ctx, e.RequestID, lifecycle.Terminal, false))
+}
+
+func TestProtocolRejectionReleasesBothBudgetHolds(t *testing.T) {
+	db := database(t)
+	owner, digest := identity(t, db)
+	account := id(t, db, "INSERT INTO accounts(workspace_id,name,platform,type) VALUES($1,'execution fixture','openai','apikey') RETURNING id", owner.WorkspaceID)
+	ctx := journal.WithStore(scope.With(t.Context(), owner), journal.New(db))
+	ctx = (compat.Validator{DB: db, Scopes: postgres.New(db)}).Install(ctx)
+	ctx = compat.BindCredential(ctx, digest, "text.chat", "127.0.0.1", false, 0)
+	ctx, cancel := service.WithAttemptBudget(ctx, 2, time.Minute)
+	defer cancel()
+	settlement := service.NewUsageSettlementService(repository.NewUsageSettlementReceiptRepository(db), nil, nil)
+	gateway := service.ProvideOpenAIGatewayService(nil, nil, nil, nil, nil, nil, nil, &config.Config{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, settlement)
+	ctx, plan := gateway.CaptureRequestPlan(ctx, service.GatewayRequestSpec{
+		WorkspaceID: owner.WorkspaceID, UserID: owner.KeyOwnerID, APIKeyID: owner.KeyID,
+		Route: "/v1/responses", Model: "m", NonStreamingText: true,
+	})
+	execution, err := plan.AdmittedExecution()
+	require.NoError(t, err)
+	requestID := execution.RequestID
+	_, err = db.ExecContext(ctx, `UPDATE api_keys SET budget_period_mode='duration',budget_period_seconds=3600,
+		budget_period_anchor='first_use',budget_limit=1,budget_enforced=true WHERE id=$1`, owner.KeyID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO billing_project_budgets
+		(workspace_id,project_id,currency,mode,ceiling,period,timezone,include_external,version)
+		VALUES($1,$2,'USD','hard',1,'calendar_day','UTC',false,1)`, owner.WorkspaceID, owner.ProjectID)
+	require.NoError(t, err)
+	held, err := settlement.ReserveKeyBudget(ctx, &service.KeyBudgetReservationCommand{
+		RequestID: requestID, APIKeyID: owner.KeyID, UserID: owner.FundingUserID, HoldAmount: 0.25,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, held.Reservation)
+	project := readmodel.Store{DB: db}
+	amount, err := money.NewMoney("USD", "0.25000000")
+	require.NoError(t, err)
+	reserved, err := project.ReserveProjectBudget(ctx, owner, requestID, &amount)
+	require.NoError(t, err)
+	require.True(t, reserved)
+
+	finish, err := service.BeginGenerationAttempt(ctx, account)
+	require.NoError(t, err)
+	finish(http.StatusOK, nil)
+	release := func() {
+		t.Helper()
+		require.NoError(t, settlement.ReleaseKeyBudgetReservation(ctx, owner.KeyID, requestID))
+		require.NoError(t, project.ReleaseProjectBudget(ctx, owner, requestID))
+	}
+	check := func(wantStatus string, wantBalance float64, wantReleased bool) {
+		t.Helper()
+		var status string
+		var balance float64
+		var released bool
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT h.status,u.balance,p.released_at IS NOT NULL
+			FROM api_key_budget_reservations h JOIN users u ON u.id=h.user_id
+			JOIN billing_project_holds p ON p.request_id=h.request_id
+			WHERE h.request_id=$1 AND h.api_key_id=$2`, requestID, owner.KeyID).Scan(&status, &balance, &released))
+		require.Equal(t, wantStatus, status)
+		require.Equal(t, wantBalance, balance)
+		require.Equal(t, wantReleased, released)
+	}
+	release()
+	check("reserved", 0.75, false)
+	plan.MarkLastAttemptPreGenerationRejected()
+	plan.MarkLastAttemptPreGenerationRejected()
+	plan.Finalize(false)
+	release()
+	release()
+	check("released", 1, true)
 }
 
 func TestDecisionDoesNotEraseObservedHTTPRejection(t *testing.T) {

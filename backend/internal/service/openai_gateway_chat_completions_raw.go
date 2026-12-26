@@ -478,9 +478,12 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		line := "data: " + payload
 		if payload != "[DONE]" {
 			if account.Platform == PlatformWorkBuddy && (gjson.Get(payload, "error").Exists() || gjson.Get(payload, "code").Int() != 0) {
-				wbFailover := s.workBuddyFailover(c.Request.Context(), account, resp, []byte(payload))
-				if wbFailover != nil && !sawUpstreamFrame && !clientOutputStarted && !c.Writer.Written() && !observation.InputTokensKnown && !observation.OutputTokensKnown {
-					GatewayRequestPlanFromContext(c.Request.Context()).MarkLastAttemptPreGenerationRejected()
+				data := []byte(payload)
+				mergeOpenAIFrameUsage(data, &usage, observation, "")
+				wbFailover := s.workBuddyFailover(c.Request.Context(), account, resp, data)
+				if wbFailover != nil && !sawUpstreamFrame && !scanner.frame.unterminated && !clientOutputStarted && !c.Writer.Written() &&
+					!observation.InputTokensKnown && !observation.OutputTokensKnown && workBuddyPreGenerationRejection(data) {
+					markWorkBuddyRejection(c.Request.Context(), resp)
 					return nil, wbFailover
 				}
 				frameErr = fmt.Errorf("WorkBuddy stream failed")

@@ -159,17 +159,28 @@ func aggregateWorkBuddyChat(r io.Reader) ([]byte, error) {
 	out := map[string]any{"object": "chat.completion"}
 	done := false
 	usage := false
+	var parser openAICompatSSEFrameParser
+	sawEvidence := false
 	size := 0
+	eventSize := 0
 	for scanner.Scan() {
 		line := scanner.Text()
 		size += len(line) + 1
 		if size > 32<<20 {
 			return nil, errors.New("WorkBuddy response exceeds size limit")
 		}
-		if !strings.HasPrefix(line, "data:") {
+		eventSize += len(line)
+		if eventSize > 4<<20 {
+			return nil, errors.New("WorkBuddy SSE event too large")
+		}
+		if line == "" {
+			eventSize = 0
+		}
+		frame, ready := parser.AddLine(line)
+		if !ready {
 			continue
 		}
-		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		payload := strings.TrimSpace(frame.Data)
 		if payload == "[DONE]" {
 			done = true
 			break
@@ -181,8 +192,9 @@ func aggregateWorkBuddyChat(r io.Reader) ([]byte, error) {
 		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
 			return nil, fmt.Errorf("invalid WorkBuddy SSE chunk: %w", err)
 		}
+		sawEvidence = sawEvidence || workBuddyGenerationEvidence(gjson.Parse(payload))
 		if chunk["error"] != nil || gjson.Get(payload, "code").Int() != 0 || workBuddyQuotaError(200, []byte(payload)) {
-			return nil, &workBuddyStreamError{payload: []byte(payload), generated: len(choices) > 0 || usage}
+			return nil, &workBuddyStreamError{payload: []byte(payload), generated: sawEvidence}
 		}
 		for _, key := range []string{"id", "model", "created", "system_fingerprint", "service_tier"} {
 			if v, ok := chunk[key]; ok {
@@ -252,6 +264,12 @@ func aggregateWorkBuddyChat(r io.Reader) ([]byte, error) {
 	if err := scanner.Err(); err != nil {
 		return nil, err
 	}
+	if !done {
+		// Keep accepting a terminal sentinel at EOF. An unterminated error
+		// cannot prove the upstream rejected the request before generation.
+		last, ok := parser.Finish()
+		done = ok && strings.TrimSpace(last.Data) == "[DONE]"
+	}
 	if !done || len(choices) == 0 || !usage {
 		return nil, errors.New("WorkBuddy stream ended without complete usage and terminal event")
 	}
@@ -295,6 +313,76 @@ func aggregateWorkBuddyChat(r io.Reader) ([]byte, error) {
 	return json.Marshal(out)
 }
 
+func workBuddyGenerationEvidence(event gjson.Result) bool {
+	for _, path := range []string{"usage", "choices", "output", "data.usage", "data.choices", "data.output", "response.usage", "response.output"} {
+		if event.Get(path).Exists() {
+			return true
+		}
+	}
+	return false
+}
+
+// Only complete errors without output or usage establish that generation never began.
+func workBuddyPreGenerationRejection(data []byte) bool {
+	if !gjson.ValidBytes(data) {
+		return false
+	}
+	event := gjson.ParseBytes(data)
+	if !event.IsObject() || workBuddyGenerationEvidence(event) {
+		return false
+	}
+	if workBuddyQuotaError(http.StatusOK, data) {
+		return true
+	}
+	switch firstNonEmpty(event.Get("error.code").String(), event.Get("code").String(), event.Get("error.type").String()) {
+	case "11133", "11153", "invalid_request_error", "invalid_request", "invalid_function_parameters":
+		return true
+	case "":
+		return strings.EqualFold(strings.TrimSpace(event.Get("error.message").String()), "invalid request")
+	default:
+		return false
+	}
+}
+
+func markWorkBuddyRejection(ctx context.Context, resp *http.Response) {
+	body := resp.Body
+	if stream, ok := body.(*workBuddyReadCloser); ok {
+		body, _ = stream.Closer.(io.ReadCloser)
+	}
+	if attempt, ok := body.(*attemptResponseBody); ok && attempt.record != nil {
+		GatewayRequestPlanFromContext(ctx).markPreGenerationRejected(attempt.record)
+	}
+}
+
+// Read through the event delimiter before treating a first-line error as a
+// rejection. Normal data is replayed immediately to the protocol-specific reader.
+func readWorkBuddyErrorEvent(reader *bufio.Reader, prefix *bytes.Buffer) ([]byte, error) {
+	var parser openAICompatSSEFrameParser
+	for {
+		fragment, err := reader.ReadSlice('\n')
+		if err == bufio.ErrBufferFull || prefix.Len()+len(fragment) >= 4<<20 {
+			return nil, errors.New("WorkBuddy SSE event too large")
+		}
+		prefix.Write(fragment)
+		line := strings.TrimSuffix(strings.TrimSuffix(string(fragment), "\n"), "\r")
+		if data, ok := extractOpenAISSEDataLine(line); ok && len(parser.dataLines) == 0 {
+			if !gjson.Get(data, "error").Exists() && gjson.Get(data, "code").Int() == 0 &&
+				!workBuddyQuotaError(http.StatusOK, []byte(data)) {
+				return nil, nil
+			}
+		}
+		if err != nil {
+			return nil, fmt.Errorf("WorkBuddy stream ended before a response: %w", err)
+		}
+		if frame, ok := parser.AddLine(line); ok {
+			if !gjson.Valid(frame.Data) {
+				return nil, errors.New("invalid WorkBuddy error event")
+			}
+			return []byte(frame.Data), nil
+		}
+	}
+}
+
 // Inspect the first event before committing a downstream response, allowing a
 // quota error carried under HTTP 200 to move to the next account in the pool.
 func (s *OpenAIGatewayService) normalizeWorkBuddyResponse(ctx context.Context, a *Account, resp *http.Response, stream bool) (*http.Response, error) {
@@ -311,11 +399,13 @@ func (s *OpenAIGatewayService) normalizeWorkBuddyResponse(ctx context.Context, a
 		if resp.StatusCode == http.StatusBadRequest {
 			body = workBuddyPublicRejection(body)
 		}
-		resp.Body = io.NopCloser(bytes.NewReader(body))
 		if failure := s.workBuddyFailover(ctx, a, resp, body); failure != nil {
-			GatewayRequestPlanFromContext(ctx).MarkLastAttemptPreGenerationRejected()
+			if workBuddyPreGenerationRejection(body) {
+				markWorkBuddyRejection(ctx, resp)
+			}
 			return nil, failure
 		}
+		resp.Body = io.NopCloser(bytes.NewReader(body))
 		if resp.StatusCode < 400 {
 			resp.StatusCode = http.StatusBadGateway
 		}
@@ -324,56 +414,38 @@ func (s *OpenAIGatewayService) normalizeWorkBuddyResponse(ctx context.Context, a
 	original := resp.Body
 	reader := bufio.NewReaderSize(original, 4<<20)
 	var prefix bytes.Buffer
-	for prefix.Len() < 4<<20 {
-		fragment, err := reader.ReadSlice('\n')
-		if err == bufio.ErrBufferFull {
-			_ = original.Close()
-			return nil, errors.New("WorkBuddy SSE event too large")
-		}
-		line := string(fragment)
-		prefix.Write(fragment)
-		if strings.HasPrefix(line, "data:") {
-			data := []byte(strings.TrimSpace(strings.TrimPrefix(line, "data:")))
-			if failure := s.workBuddyFailover(ctx, a, resp, data); failure != nil {
-				_ = original.Close()
-				GatewayRequestPlanFromContext(ctx).MarkLastAttemptPreGenerationRejected()
-				return nil, failure
-			}
-			if gjson.GetBytes(data, "error").Exists() || gjson.GetBytes(data, "code").Int() != 0 {
-				_ = original.Close()
-				GatewayRequestPlanFromContext(ctx).MarkLastAttemptPreGenerationRejected()
-				sanitized := workBuddyPublicRejection(data)
-				msg := strings.TrimSpace(extractUpstreamErrorMessage(sanitized))
-				if isCompositeCompatibility400(ctx, a, msg, sanitized) {
-					return nil, &UpstreamFailoverError{
-						StatusCode:                http.StatusBadRequest,
-						ResponseBody:              sanitized,
-						ResponseHeaders:           resp.Header.Clone(),
-						Reason:                    RequestCompatibilityRejectedReason,
-						Scope:                     GatewayFailureScopeRequest,
-						NextAccountAction:         NextAccountRetry,
-						ExcludePlatformOnFailover: true,
-						ClientStatusCode:          http.StatusBadRequest,
-						ClientMessage:             firstNonEmpty(msg, "The upstream service rejected this request"),
-					}
-				}
-				return nil, errors.New("WorkBuddy stream returned an error")
-			}
-			break
-		}
-		if err != nil {
-			_ = original.Close()
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			// WorkBuddy accepted the request with HTTP 200; replaying it on another
-			// account could bill twice, so this is not a failover.
-			return nil, fmt.Errorf("WorkBuddy stream ended before a response: %w", err)
-		}
-	}
-	if prefix.Len() >= 4<<20 {
+	data, err := readWorkBuddyErrorEvent(reader, &prefix)
+	if err != nil {
 		_ = original.Close()
-		return nil, errors.New("WorkBuddy SSE preamble too large")
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, err
+	}
+	if data != nil && !(stream && workBuddyGenerationEvidence(gjson.ParseBytes(data))) {
+		_ = original.Close()
+		if workBuddyPreGenerationRejection(data) {
+			markWorkBuddyRejection(ctx, resp)
+		}
+		if failure := s.workBuddyFailover(ctx, a, resp, data); failure != nil {
+			return nil, failure
+		}
+		sanitized := workBuddyPublicRejection(data)
+		msg := strings.TrimSpace(extractUpstreamErrorMessage(sanitized))
+		if isCompositeCompatibility400(ctx, a, msg, sanitized) {
+			return nil, &UpstreamFailoverError{
+				StatusCode:                http.StatusBadRequest,
+				ResponseBody:              sanitized,
+				ResponseHeaders:           resp.Header.Clone(),
+				Reason:                    RequestCompatibilityRejectedReason,
+				Scope:                     GatewayFailureScopeRequest,
+				NextAccountAction:         NextAccountRetry,
+				ExcludePlatformOnFailover: true,
+				ClientStatusCode:          http.StatusBadRequest,
+				ClientMessage:             firstNonEmpty(msg, "The upstream service rejected this request"),
+			}
+		}
+		return nil, errors.New("WorkBuddy stream returned an error")
 	}
 	resp.Body = &workBuddyReadCloser{Reader: io.MultiReader(bytes.NewReader(prefix.Bytes()), reader), Closer: original}
 	if stream {
@@ -388,8 +460,8 @@ func (s *OpenAIGatewayService) normalizeWorkBuddyResponse(ctx context.Context, a
 			// account error may still fail over. Only an error before any
 			// generated frame proves the upstream did not produce billable work.
 			if failure := s.workBuddyFailover(ctx, a, resp, upstream.payload); failure != nil {
-				if !upstream.generated {
-					GatewayRequestPlanFromContext(ctx).MarkLastAttemptPreGenerationRejected()
+				if !upstream.generated && workBuddyPreGenerationRejection(upstream.payload) {
+					markWorkBuddyRejection(ctx, resp)
 				}
 				return nil, failure
 			}
