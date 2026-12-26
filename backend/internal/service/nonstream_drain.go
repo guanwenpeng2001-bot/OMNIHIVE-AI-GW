@@ -2,14 +2,9 @@ package service
 
 import (
 	"context"
-	"errors"
 	"sync"
 	"time"
 )
-
-// ErrNonStreamClientDisconnectDrainTimeout reports that a non-stream upstream
-// request outlived the bounded drain window after its client disconnected.
-var ErrNonStreamClientDisconnectDrainTimeout = errors.New("non-stream client disconnect drain timeout")
 
 // DefaultNonStreamClientDisconnectDrainTimeout bounds how long an in-flight
 // non-stream generation may continue after its client disconnects so the
@@ -25,7 +20,6 @@ type NonStreamDrain struct {
 	timeout   time.Duration
 	mu        sync.Mutex
 	timer     *time.Timer
-	started   bool
 	timedOut  bool
 	released  bool
 	done      chan struct{}
@@ -83,8 +77,7 @@ func (d *NonStreamDrain) Start(onTimeout func()) {
 	if onTimeout != nil {
 		d.onTimeout = append(d.onTimeout, onTimeout)
 	}
-	if !d.started {
-		d.started = true
+	if d.timer == nil {
 		d.timer = time.AfterFunc(d.timeout, func() {
 			d.mu.Lock()
 			if d.released {
@@ -127,6 +120,7 @@ func (d *NonStreamDrain) Release() {
 	d.mu.Lock()
 	if !d.released {
 		d.released = true
+		d.onTimeout = nil
 		if d.timer != nil {
 			d.timer.Stop()
 			d.timer = nil

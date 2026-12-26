@@ -748,77 +748,50 @@ func nonStreamDrainAttemptContext(ctx context.Context, drain *NonStreamDrain) (c
 		b.mu.Lock()
 		budgetDeadline := b.deadline
 		b.mu.Unlock()
-		if !budgetDeadline.IsZero() && (deadline.IsZero() || budgetDeadline.Before(deadline)) {
+		if !budgetDeadline.IsZero() && budgetDeadline.Before(deadline) {
 			deadline = budgetDeadline
 		}
 	}
-	child, cancelDeadline := context.WithDeadlineCause(context.WithoutCancel(ctx), deadline, context.DeadlineExceeded)
-
-	var mu sync.Mutex
-	var timer *time.Timer
-	released := false
-	stopped := make(chan struct{})
-	var stopOnce sync.Once
-	stopWatch := func() { stopOnce.Do(func() { close(stopped) }) }
-
-	armDrainTimer := func() {
-		drain.Start(nil)
-		mu.Lock()
-		if !released && timer == nil {
-			timer = time.AfterFunc(drain.Timeout(), cancelDeadline)
-		}
-		mu.Unlock()
+	child, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	if process.IsDraining(ctx) || drain.TimedOut() {
+		cancel()
+		return child, cancel
 	}
-	handleCancellation := func() {
-		if process.IsDraining(ctx) {
-			cancelDeadline()
-			return
+	parentDone := ctx.Done()
+	onParentDone := func() {
+		switch {
+		case process.IsDraining(ctx):
+			cancel()
+		case errors.Is(ctx.Err(), context.DeadlineExceeded), errors.Is(context.Cause(ctx), context.DeadlineExceeded):
+			// The child's deadline preserves DeadlineExceeded.
+		case process.ClientDisconnected(ctx):
+			drain.Start(nil)
+		default:
+			cancel()
 		}
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
-			// The child carries the same-or-earlier generation deadline, so let
-			// its deadline timer report DeadlineExceeded instead of converting
-			// it into an explicit cancellation.
-			return
-		}
-		if process.ClientDisconnected(ctx) {
-			armDrainTimer()
-			return
-		}
-		cancelDeadline()
-	}
-	release := func() {
-		stopWatch()
-		mu.Lock()
-		released = true
-		if timer != nil {
-			timer.Stop()
-			timer = nil
-		}
-		mu.Unlock()
-		cancelDeadline()
-	}
-
-	if process.IsDraining(ctx) {
-		cancelDeadline()
-		return child, release
 	}
 	if ctx.Err() != nil {
-		handleCancellation()
-		return child, release
+		onParentDone()
+		parentDone = nil
 	}
-	drainDone := process.ServerDrainDone(ctx)
+	serverDone := process.ServerDrainDone(ctx)
 	go func() {
-		select {
-		case <-stopped:
-			return
-		case <-drainDone:
-			cancelDeadline()
-			return
-		case <-ctx.Done():
-			handleCancellation()
+		defer cancel()
+		for {
+			select {
+			case <-child.Done():
+				return
+			case <-serverDone:
+				return
+			case <-drain.Done():
+				return
+			case <-parentDone:
+				onParentDone()
+				parentDone = nil
+			}
 		}
 	}()
-	return child, release
+	return child, cancel
 }
 
 func IsAttemptAdmissionError(err error) bool {

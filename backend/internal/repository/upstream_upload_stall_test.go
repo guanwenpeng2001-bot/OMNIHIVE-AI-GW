@@ -5,6 +5,7 @@ package repository
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"net"
@@ -38,7 +39,7 @@ func TestUploadStallGuardCancelsDropsConnAndRetriesOnce(t *testing.T) {
 			buf := make([]byte, 8)
 			_, err := req.Body.Read(buf)
 			require.NoError(t, err)
-			// Simulate HTTP/2 flow-control window staying closed after reading a chunk.
+			// Simulate a stalled write after reading the first chunk.
 			<-req.Context().Done()
 			return nil, context.Cause(req.Context())
 		}
@@ -69,6 +70,36 @@ func TestUploadStallGuardCancelsDropsConnAndRetriesOnce(t *testing.T) {
 	require.Equal(t, "ok", string(body))
 	require.Equal(t, int32(2), attempts.Load())
 	require.True(t, connClosed.Load(), "stalled connection must be dropped before retry")
+}
+
+type sharedUploadConn struct{ *closeTrackConn }
+
+func (c sharedUploadConn) ConnectionState() tls.ConnectionState {
+	return tls.ConnectionState{NegotiatedProtocol: "h2"}
+}
+
+func TestUploadStallGuardPreservesSharedHTTP2Connection(t *testing.T) {
+	client, peer := net.Pipe()
+	defer func() { _ = client.Close() }()
+	defer func() { _ = peer.Close() }()
+	var closed atomic.Bool
+	conn := sharedUploadConn{&closeTrackConn{Conn: client, closed: &closed}}
+	base := uploadStallRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		defer func() { _ = req.Body.Close() }()
+		trace := httptrace.ContextClientTrace(req.Context())
+		trace.GotConn(httptrace.GotConnInfo{Conn: conn, Reused: true})
+		_, err := req.Body.Read(make([]byte, 4))
+		require.NoError(t, err)
+		<-req.Context().Done()
+		return nil, context.Cause(req.Context())
+	})
+	tr := &uploadStallGuardTransport{base: base, stallAfter: 30 * time.Millisecond}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://example.test", io.NopCloser(strings.NewReader("upload")))
+	require.NoError(t, err)
+	_, err = tr.RoundTrip(req)
+	var stalled ErrUpstreamUploadStalled
+	require.ErrorAs(t, err, &stalled)
+	require.False(t, closed.Load(), "other streams still share this connection")
 }
 
 func TestUploadStallGuardReturnsTypedErrorWhenNotReplayable(t *testing.T) {

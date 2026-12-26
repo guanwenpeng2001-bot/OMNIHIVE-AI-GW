@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -74,9 +75,7 @@ func (t *uploadStallGuardTransport) RoundTrip(req *http.Request) (*http.Response
 	}
 	var stalled ErrUpstreamUploadStalled
 	if errors.As(err, &stalled) && req.GetBody != nil {
-		// The wedged connection was dropped before the full request body could be
-		// delivered, so retry once on a fresh connection. If the pool briefly hands
-		// out the just-closed connection, retry a few times against closed-conn errors.
+		// A retired HTTP/1 connection can briefly remain in the pool.
 		for attempt := 0; req.Context().Err() == nil; attempt++ {
 			body, gerr := req.GetBody()
 			if gerr != nil {
@@ -324,9 +323,14 @@ func (st *uploadStallTry) dropConn() {
 	st.mu.Lock()
 	conn := st.conn
 	st.mu.Unlock()
-	if conn != nil {
-		_ = conn.Close()
+	if conn == nil {
+		return
 	}
+	// Cancel only the stalled stream on a multiplexed connection.
+	if secure, ok := conn.(interface{ ConnectionState() tls.ConnectionState }); ok && secure.ConnectionState().NegotiatedProtocol == "h2" {
+		return
+	}
+	_ = conn.Close()
 }
 
 type uploadStallBody struct {
