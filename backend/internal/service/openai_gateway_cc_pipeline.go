@@ -119,14 +119,16 @@ func (s *OpenAIGatewayService) failoverOpenAIUpstreamHTTPError(
 					Message:            upstreamMsg,
 				})
 				return &UpstreamFailoverError{
-					StatusCode:             http.StatusForbidden,
-					ResponseBody:           respBody,
-					ResponseHeaders:        resp.Header.Clone(),
-					Reason:                 CommandCodePlanRestrictedReason,
-					RequestScopedTransient: true,
-					Scope:                  GatewayFailureScopeRequest,
-					ClientStatusCode:       http.StatusForbidden,
-					ClientMessage:          firstNonEmpty(upstreamMsg, "Model unavailable on the selected plan"),
+					StatusCode:                http.StatusForbidden,
+					ResponseBody:              respBody,
+					ResponseHeaders:           resp.Header.Clone(),
+					Reason:                    CommandCodePlanRestrictedReason,
+					NextAccountAction:         NextAccountRetry,
+					ExcludePlatformOnFailover: true,
+					RequestScopedTransient:    true,
+					Scope:                     GatewayFailureScopeRequest,
+					ClientStatusCode:          http.StatusForbidden,
+					ClientMessage:             firstNonEmpty(upstreamMsg, "Model unavailable on the selected plan"),
 				}
 			}
 			return nil
