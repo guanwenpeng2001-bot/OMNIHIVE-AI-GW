@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -34,7 +33,6 @@ type plazaSettings interface {
 }
 
 type Handler struct {
-	publicLists   sync.Map // workspace ID -> *publicListRead
 	settings      plazaSettings
 	reader        catalog.CatalogReader
 	access        identity.AccessEvaluator

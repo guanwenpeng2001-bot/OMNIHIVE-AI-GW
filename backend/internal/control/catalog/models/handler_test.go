@@ -46,13 +46,16 @@ type blockingPublicCatalog struct {
 	release chan struct{}
 }
 
-func (s *blockingPublicCatalog) Snapshot(ctx context.Context, p catalog.Perspective, at time.Time) (catalog.Snapshot, error) {
+func (s *blockingPublicCatalog) Load(ctx context.Context, _ catalog.Perspective, _ catalog.Window, _ time.Time) (catalog.Input, error) {
 	s.calls.Add(1)
 	select {
 	case <-ctx.Done():
-		return catalog.Snapshot{}, ctx.Err()
+		return catalog.Input{}, ctx.Err()
 	case <-s.release:
-		return (&fixtureCatalog{revision: "active"}).Snapshot(ctx, p, at)
+		return catalog.Input{Models: []catalog.Candidate{
+			{Provider: "openai", Model: "sample-a"},
+			{Provider: "gemini", Model: "sample-c"},
+		}}, nil
 	}
 }
 
@@ -62,7 +65,7 @@ func TestPublicModelListsShareOnlyInFlightInventory(t *testing.T) {
 		source := &blockingPublicCatalog{release: make(chan struct{})}
 		r := gin.New()
 		r.Use(fixtureDefault)
-		Register(r.Group("/api/v2"), New(source, nil, &config.Config{}), nil, nil)
+		Register(r.Group("/api/v2"), New(catalog.NewReader(source, nil), nil, &config.Config{}), nil, nil)
 		request := func(ctx context.Context, query string) *httptest.ResponseRecorder {
 			rec := httptest.NewRecorder()
 			req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v2/public/models?"+query, nil)
