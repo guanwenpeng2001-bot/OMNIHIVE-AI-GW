@@ -201,12 +201,13 @@ function inferVendorFromPrefix(name: string): string {
   if (!name) return ''
   if (name.startsWith('deepseek-')) return 'deepseek'
   if (
-    hasAnyPrefix(name, ['nemotron-', 'nvidia-nemotron-']) ||
+    hasAnyPrefix(name, ['nemotron-', 'nvidia-nemotron-', 'magpie-tts-']) ||
     name.includes('-nemotron-')
   ) {
     return 'nvidia'
   }
   if (hasAnyPrefix(name, ['anthropic.claude-', 'claude-'])) return 'anthropic'
+  if (name.startsWith('text-embedding-v')) return 'alibaba'
   if (
     hasAnyPrefix(name, [
       'gpt-',
@@ -217,6 +218,7 @@ function inferVendorFromPrefix(name: string): string {
       'omni-moderation-',
       'dall-e-',
       'gpt-image-',
+      'sora-',
       'tts-',
       'whisper-'
     ]) ||
@@ -266,7 +268,7 @@ function inferVendorFromPrefix(name: string): string {
     return 'mistral'
   }
   if (hasAnyPrefix(name, ['minimax-', 'abab5', 'abab6', 'abab7'])) return 'minimax'
-  if (hasAnyPrefix(name, ['nova-', 'titan-', 'ergo-'])) return 'amazon'
+  if (hasAnyPrefix(name, ['nova-', 'titan-', 'ergo-', 'amazon.nova-', 'amazon.titan-'])) return 'amazon'
   if (hasAnyPrefix(name, ['command-', 'c4ai-aya-', 'tiny-aya-', 'aya-', 'north-'])) return 'cohere'
   if (name === 'sonar' || name === 'r1-1776' || hasAnyPrefix(name, ['sonar-', 'r1-1776-'])) {
     return 'perplexity'

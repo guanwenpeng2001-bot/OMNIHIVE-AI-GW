@@ -13,6 +13,7 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 - Preserve active Redis waiters during startup. Cancel stalled HTTP/2 uploads per stream and honor shutdown during the disconnect grace period.
 - Use exact prices before base rates for registered Gemini tiers. Record the upstream response model on both native Anthropic conversion paths.
 - Preserve saved model and pricing filters, empty free-model selections, and user data inside tool arguments and schema literals.
+- Identify Amazon Nova and Titan models in the catalog and show the low-traffic notice only when request samples are insufficient.
 
 ### Changed
 

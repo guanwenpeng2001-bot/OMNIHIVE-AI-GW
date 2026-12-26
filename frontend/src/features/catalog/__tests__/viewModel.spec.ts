@@ -28,6 +28,17 @@ function baseSummary(overrides: Partial<CatalogModelSummary> = {}): CatalogModel
 }
 
 describe('toCatalogModelVM 3-axis projection', () => {
+  it.each([
+    ['amazon.nova-canvas-v1:0', 'bedrock', 'amazon'],
+    ['amazon.titan-embed-text-v2:0', 'bedrock', 'amazon'],
+    ['sora-2', 'openrouter', 'openai'],
+    ['text-embedding-v4', 'openrouter', 'alibaba'],
+    ['magpie-tts-v1', 'openrouter', 'nvidia']
+  ])('recognizes the vendor for %s when the response omits it', (model, provider, vendor) => {
+    const summary = baseSummary({ model, provider })
+    expect(toCatalogModelVM(summary, null, { isZh: false }).vendor).toBe(vendor)
+  })
+
   it('never guesses availability from price_state, route_state, or rates when availability fields are missing', () => {
     const vm = toCatalogModelVM(
       baseSummary({

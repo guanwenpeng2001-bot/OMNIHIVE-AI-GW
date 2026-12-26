@@ -251,7 +251,10 @@ describe('Public portal and model plaza', () => {
     }
   })
 
-  it.each(['en', 'zh'] as const)('keeps status source and reason internal in %s while showing useful metrics', async (locale) => {
+  it.each([
+    ['en', 'INSUFFICIENT_SAMPLES'], ['zh', 'INSUFFICIENT_SAMPLES'],
+    ['en', 'STALE_DATA'], ['zh', 'SOURCE_UNAVAILABLE']
+  ] as const)('keeps status source and reason internal in %s while showing useful metrics for %s', async (locale, reason) => {
     apiGetMock.mockImplementation(async (url: string) => {
       if (url === '/api/v2/public/status') {
         return {
@@ -259,8 +262,8 @@ describe('Public portal and model plaza', () => {
             overall: 'unknown',
             active_incident_count: '0',
             components: [
-              { id: 'inference', name: 'Core API', state: 'operational', source: 'gateway_observations',
-                reason: 'INSUFFICIENT_SAMPLES', success_rate: 0.975, ttft_p50_ms: 123, ttft_p95_ms: 456 },
+              { id: 'inference', name: 'Core API', state: 'unknown', source: 'gateway_observations',
+                reason, success_rate: 0.975, ttft_p50_ms: 123, ttft_p95_ms: 456 },
               { id: 'openai_compatible', name: 'OpenAI', state: 'unknown', source: 'unavailable',
                 reason: 'SOURCE_UNAVAILABLE' }
             ],
@@ -291,9 +294,10 @@ describe('Public portal and model plaza', () => {
     expect(wrapper.text()).toContain(locale === 'zh' ? 'API 核心服务' : 'Core API')
     expect(wrapper.text()).toContain(locale === 'zh' ? '暂无数据' : 'No recent data')
     expect(wrapper.text()).toContain('97.50%')
+    expect(wrapper.text().includes(locale === 'zh' ? '流量较少' : 'Low traffic')).toBe(reason === 'INSUFFICIENT_SAMPLES')
     expect(wrapper.text()).toContain('123ms')
     for (const internal of [
-      'gateway_observations', 'INSUFFICIENT_SAMPLES', 'SOURCE_UNAVAILABLE',
+      'gateway_observations', 'INSUFFICIENT_SAMPLES', 'SOURCE_UNAVAILABLE', 'STALE_DATA',
       'Gateway live traffic', '网关真实流量观测', 'Unobserved', '未观测',
       'Insufficient samples', '样本数未达阈值', 'Source unavailable', '遥测源不可用'
     ]) {

@@ -252,7 +252,7 @@ func publicVendorFromPrefix(name string) (string, bool) {
 		return "mistral", true
 	case name == "image-01" || hasVendorPrefix(name, "minimax-", "abab5", "abab6", "abab7", "hailuo-", "image-01-", "speech-02-", "speech-2."):
 		return "minimax", true
-	case hasVendorPrefix(name, "nova-", "titan-", "ergo-"):
+	case hasVendorPrefix(name, "nova-", "titan-", "ergo-", "amazon.nova-", "amazon.titan-"):
 		return "amazon", true
 	case hasVendorPrefix(name, "command-", "c4ai-aya-", "tiny-aya-", "aya-", "north-", "cohere-transcribe-", "embed-v4", "embed-v5", "embed-english-", "embed-multilingual-"):
 		return "cohere", true
