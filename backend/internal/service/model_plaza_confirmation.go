@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -73,10 +74,6 @@ func (service *ChannelService) ConfirmPlazaModels(ctx context.Context, channelID
 
 // Missing metadata means historical explicit configuration, without invented stamps.
 func ChannelPlazaConfirmation(channel *Channel) PlazaConfirmationConfig {
-	return channelPlazaConfirmation(channel, nil)
-}
-
-func channelPlazaConfirmation(channel *Channel, supported []SupportedModel) PlazaConfirmationConfig {
 	config := PlazaConfirmationConfig{Groups: map[string][]PlazaConfirmedModel{}}
 	if raw, exists := channel.FeaturesConfig[PlazaConfirmationConfigKey]; exists {
 		encoded, _ := json.Marshal(raw)
@@ -86,9 +83,7 @@ func channelPlazaConfirmation(channel *Channel, supported []SupportedModel) Plaz
 		}
 		return config
 	}
-	if supported == nil {
-		supported = channel.SupportedModels()
-	}
+	supported := channel.SupportedModels()
 	for _, groupID := range channel.GroupIDs {
 		models := make([]PlazaConfirmedModel, 0, len(supported))
 		for _, model := range supported {
@@ -102,20 +97,31 @@ func channelPlazaConfirmation(channel *Channel, supported []SupportedModel) Plaz
 // Build the price index and decode confirmations once for all groups of a channel.
 type plazaChannelView struct {
 	channel *Channel
+	legacy  []SupportedModel
 	groups  map[string][]PlazaConfirmedModel
 	prices  map[PlazaModelIdentity]*ChannelModelPricing
 }
 
 func newPlazaChannelView(channel *Channel) plazaChannelView {
 	supported := channel.SupportedModels()
+	if _, explicit := channel.FeaturesConfig[PlazaConfirmationConfigKey]; !explicit {
+		return plazaChannelView{channel: channel, legacy: supported}
+	}
 	prices := make(map[PlazaModelIdentity]*ChannelModelPricing, len(supported))
 	for _, model := range supported {
 		prices[PlazaModelIdentity{model.Platform, model.Name}] = model.Pricing
 	}
-	return plazaChannelView{channel: channel, groups: channelPlazaConfirmation(channel, supported).Groups, prices: prices}
+	return plazaChannelView{channel: channel, groups: ChannelPlazaConfirmation(channel).Groups, prices: prices}
 }
 
 func (v plazaChannelView) visibleModels(groupID int64) []SupportedModel {
+	if v.groups == nil {
+		if !slices.Contains(v.channel.GroupIDs, groupID) {
+			return []SupportedModel{}
+		}
+		// Display pricing replaces entries for each group independently.
+		return append([]SupportedModel{}, v.legacy...)
+	}
 	selected := v.groups[strconv.FormatInt(groupID, 10)]
 	models := make([]SupportedModel, 0, len(selected))
 	for _, model := range selected {

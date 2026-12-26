@@ -216,16 +216,18 @@ func (s *ModelPlazaService) listGroups(ctx context.Context, permitted func(Group
 		if ch.Status != StatusActive || (selection != nil && !selection.Channels[ch.ID]) {
 			continue
 		}
-		ch.normalizeBillingModelSource()
-		view := newPlazaChannelView(ch)
-		if fullCatalog {
-			views = append(views, view)
-		}
-
+		var view plazaChannelView
 		for _, gid := range ch.GroupIDs {
 			pg, ok := byGroup[gid]
 			if !ok {
 				continue
+			}
+			if view.channel == nil {
+				ch.normalizeBillingModelSource()
+				view = newPlazaChannelView(ch)
+				if fullCatalog {
+					views = append(views, view)
+				}
 			}
 			idx := modelIdx[gid]
 			if idx == nil {
