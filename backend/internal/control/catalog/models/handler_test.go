@@ -59,7 +59,7 @@ func (s *blockingPublicCatalog) Load(ctx context.Context, _ catalog.Perspective,
 	}
 }
 
-func TestPublicModelListsShareOnlyInFlightInventory(t *testing.T) {
+func TestConcurrentPublicModelListsBoundInventoryWork(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	synctest.Test(t, func(t *testing.T) {
 		source := &blockingPublicCatalog{release: make(chan struct{})}

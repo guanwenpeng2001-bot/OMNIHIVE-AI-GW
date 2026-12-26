@@ -16,7 +16,7 @@ const SnapshotTTL = 15 * time.Minute
 type Reader struct {
 	source       Acquisition
 	publications CatalogPublisher
-	publicReads  sync.Map // workspace ID -> *publicRead
+	publicReads  sync.Map // workspace ID -> chan struct{}
 
 	mu          sync.Mutex
 	lastVersion string
@@ -30,43 +30,29 @@ func NewReader(source Acquisition, publications CatalogPublisher) *Reader {
 	return &Reader{source: source, publications: publications}
 }
 
-type publicRead struct {
-	done     chan struct{}
-	snapshot Snapshot
-	err      error
-	finished bool
-}
-
+// Bound full public projections per workspace. The source reuses immutable
+// group inventory while each caller reads fresh policy, tariffs and time.
 func (r *Reader) Snapshot(ctx context.Context, p Perspective, asOf time.Time) (Snapshot, error) {
-	if !asOf.IsZero() || p.Workspace <= 0 || p != (Perspective{Workspace: p.Workspace}) ||
-		PublicViewerAuthenticated(ctx) || OmitSalePrices(ctx) {
-		return r.snapshot(ctx, p, asOf, nil)
-	}
-	for ctx.Err() == nil {
-		read := &publicRead{done: make(chan struct{})}
-		current, loaded := r.publicReads.LoadOrStore(p.Workspace, read)
-		if !loaded {
-			defer close(read.done)
-			defer r.publicReads.CompareAndDelete(p.Workspace, read)
-			read.snapshot, read.err = r.snapshot(ctx, p, asOf, read)
-			read.finished = read.err == nil || ctx.Err() == nil
-			return read.snapshot, read.err
-		}
-		other := current.(*publicRead)
-		select {
-		case <-ctx.Done():
-			return Snapshot{}, ctx.Err()
-		case <-other.done:
-			if other.finished {
-				return other.snapshot, other.err
+	if asOf.IsZero() && p.Workspace > 0 && p == (Perspective{Workspace: p.Workspace}) &&
+		!PublicViewerAuthenticated(ctx) && !OmitSalePrices(ctx) {
+		done := make(chan struct{})
+		for {
+			if err := ctx.Err(); err != nil {
+				return Snapshot{}, err
 			}
-			// A remaining caller takes over if the first one disconnected.
+			current, busy := r.publicReads.LoadOrStore(p.Workspace, done)
+			if !busy {
+				defer close(done)
+				defer r.publicReads.Delete(p.Workspace)
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return Snapshot{}, ctx.Err()
+			case <-current.(chan struct{}):
+			}
 		}
 	}
-	return Snapshot{}, ctx.Err()
-}
-
-func (r *Reader) snapshot(ctx context.Context, p Perspective, asOf time.Time, read *publicRead) (Snapshot, error) {
 	now := time.Now().UTC()
 	current := asOf.IsZero()
 	if current {
@@ -75,11 +61,6 @@ func (r *Reader) snapshot(ctx context.Context, p Perspective, asOf time.Time, re
 	end := asOf.Truncate(time.Hour)
 	window := Window{end.Add(-24 * time.Hour), end}
 	input, err := r.source.Load(ctx, p, window, now)
-	if read != nil {
-		// The source just checked the catalog and tariff revisions. Requests
-		// arriving during projection or publication need their own fresh checks.
-		r.publicReads.CompareAndDelete(p.Workspace, read)
-	}
 	if err != nil {
 		return Snapshot{}, err
 	}
