@@ -420,7 +420,8 @@ func buildServedRelayIndex(accounts []Account, equivalences map[string]string) s
 			names, _ = acc.ConfiguredPublicModelNames()
 		}
 		eligible := make(map[string]bool)
-		if snapshot := routingInventory(acc); snapshot != nil {
+		snapshot := routingInventory(acc)
+		if snapshot != nil {
 			for _, member := range snapshot.EligibleModels {
 				if internalMappedTarget(acc, member.ID) {
 					continue
@@ -431,6 +432,39 @@ func buildServedRelayIndex(accounts []Account, equivalences map[string]string) s
 					eligible[member.ID] = true
 				}
 			}
+		}
+		if acc.Platform == PlatformAntigravity {
+			// Antigravity only advertises the wire IDs proven by the account's
+			// current live catalog. Bare public aliases resolve to the served
+			// tiered ID instead of being forwarded verbatim.
+			live := antigravityLiveRelayCatalog(snapshot)
+			names = append(names, antigravityRelayMappingNames(acc)...)
+			for _, spelling := range names {
+				if shouldSkipAccountRelayModel(spelling) {
+					continue
+				}
+				upstream, ok := antigravityLiveRelayUpstream(acc, spelling, live)
+				if !ok {
+					continue
+				}
+				base := verifiedLaneBase(acc, spelling, eligible[spelling])
+				if eligible[spelling] {
+					base = observedRelayName(acc.Platform, base)
+				}
+				vendor := domain.PublicModelVendor(base, acc.Platform)
+				if equivalent := equivalences[strings.ToLower(base)]; equivalent != "" {
+					vendor = domain.PublicModelVendor(equivalent, acc.Platform)
+				}
+				key := vendor + "\x00" + canonicalCatalogDedupKey(base, vendor, equivalences)
+				if idx[key] == nil {
+					idx[key] = make(map[string][]string)
+				}
+				serviceNames := idx[key][acc.Platform]
+				if !slices.Contains(serviceNames, upstream) {
+					idx[key][acc.Platform] = append(serviceNames, upstream)
+				}
+			}
+			continue
 		}
 		for _, spelling := range names {
 			if shouldSkipAccountRelayModel(spelling) {
@@ -450,13 +484,114 @@ func buildServedRelayIndex(accounts []Account, equivalences map[string]string) s
 			if idx[key] == nil {
 				idx[key] = make(map[string][]string)
 			}
-			names := idx[key][acc.Platform]
-			if !slices.Contains(names, spelling) {
-				idx[key][acc.Platform] = append(names, spelling)
+			relayNames := idx[key][acc.Platform]
+			if !slices.Contains(relayNames, spelling) {
+				idx[key][acc.Platform] = append(relayNames, spelling)
 			}
 		}
 	}
 	return idx
+}
+
+// antigravityLiveRelayCatalog returns the wire IDs proven by the account's
+// current complete live catalog. Only these IDs may back an Antigravity target.
+func antigravityLiveRelayCatalog(snapshot *AccountModelCatalogSnapshot) map[string]bool {
+	live := make(map[string]bool)
+	if snapshot == nil || !snapshot.Complete || snapshot.SourceKind != "live" {
+		return live
+	}
+	discovered := make(map[string]struct{}, len(snapshot.DiscoveredModels))
+	for _, id := range snapshot.DiscoveredModels {
+		if id = strings.TrimSpace(id); id != "" {
+			discovered[id] = struct{}{}
+		}
+	}
+	for _, member := range snapshot.EligibleModels {
+		id := strings.TrimSpace(member.ID)
+		if _, ok := discovered[id]; !ok {
+			continue
+		}
+		live[id] = true
+	}
+	return live
+}
+
+// antigravityRelayMappingNames lists the public names the account mapping can
+// rewrite. The live catalog gate still decides which of them are served.
+func antigravityRelayMappingNames(acc *Account) []string {
+	mapping := acc.GetModelMapping()
+	if len(mapping) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(mapping))
+	for name := range mapping {
+		if shouldSkipAccountRelayModel(name) || internalMappedTarget(acc, name) {
+			continue
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// antigravityLiveRelayUpstream resolves the wire ID Antigravity will actually
+// send for a public relay spelling. It admits a target only when that wire ID
+// is present in the account's live catalog.
+func antigravityLiveRelayUpstream(acc *Account, spelling string, live map[string]bool) (string, bool) {
+	spelling = strings.TrimSpace(spelling)
+	if acc == nil || spelling == "" || len(live) == 0 {
+		return "", false
+	}
+	if live[spelling] {
+		return spelling, true
+	}
+	// Bare Gemini families resolve to the served tiered wire ID when their
+	// configured alias points at a retired tier (for example
+	// gemini-3.8-flash -> gemini-3.8-flash-tiered).
+	geminiVariant := func() (string, bool) {
+		if !strings.HasPrefix(spelling, "gemini-") || hasGeminiThinkingVariantSuffix(spelling) {
+			return "", false
+		}
+		for _, level := range []string{"high", "medium", "low", "tiered"} {
+			if candidate := spelling + "-" + level; live[candidate] {
+				return candidate, true
+			}
+		}
+		return "", false
+	}
+	if selection := acc.restrictedPublicModels(); selection != nil {
+		if target, ok := selection.resolve(spelling); ok && target != spelling {
+			if live[target] {
+				return target, true
+			}
+			if variant, ok := geminiVariant(); ok {
+				return variant, true
+			}
+			return "", false
+		}
+	}
+	rawMapping := configuredModelMapping(acc)
+	if mapped, matched := resolveRequestedModelInMapping(rawMapping, spelling); matched {
+		mapped = strings.TrimSpace(mapped)
+		if mapped != "" && live[mapped] {
+			return mapped, true
+		}
+		if variant, ok := geminiVariant(); ok {
+			return variant, true
+		}
+		return "", false
+	}
+	if mapped, matched := resolveRequestedModelInMapping(acc.GetModelMapping(), spelling); matched && mapped != spelling {
+		mapped = strings.TrimSpace(mapped)
+		if mapped != "" && live[mapped] {
+			return mapped, true
+		}
+		if variant, ok := geminiVariant(); ok {
+			return variant, true
+		}
+		return "", false
+	}
+	return geminiVariant()
 }
 
 func preferRelaySpelling(candidate, existing string) bool {
