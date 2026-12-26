@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/modules/catalog"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/modules/identity"
@@ -26,6 +27,9 @@ func (s *SubscriptionService) ReadRunSubscription(ctx context.Context, userID, g
 }
 
 func ModelAccessFromContext(ctx context.Context) (ModelAccessSnapshot, bool) {
+	if ctx == nil {
+		return ModelAccessSnapshot{}, false
+	}
 	snapshot, ok := ctx.Value(modelAccessSnapshotKey{}).(ModelAccessSnapshot)
 	return snapshot, ok
 }
@@ -35,6 +39,40 @@ func (s ModelAccessSnapshot) keyModels() identity.EffectiveKeyModels {
 		return *s.KeyRestriction
 	}
 	return identity.EffectiveKeyModels{Rule: s.Key, Exclude: s.KeyExclude}
+}
+
+func (s ModelAccessSnapshot) excludesKeyModel(match func(string) bool) bool {
+	return slices.ContainsFunc(s.KeyExclude, match) ||
+		(s.KeyRestriction != nil && slices.ContainsFunc(s.KeyRestriction.Exclude, match))
+}
+
+// Match native exclusions with the same case comparison as a matched route
+// alias. Stable IDs still compare exactly, including the declared alias's ID.
+func (s ModelAccessSnapshot) excludesCompositeAlias(model string, declaredAliases []string) bool {
+	if len(s.KeyExclude) == 0 && len(s.keyModels().Exclude) == 0 {
+		return false
+	}
+	var declaredID string
+	if s.ProjectKeyPlatform != "" {
+		for _, alias := range declaredAliases {
+			if alias != model && strings.EqualFold(alias, model) {
+				declaredID = catalog.StableID(s.ProjectKeyPlatform, alias)
+				break
+			}
+		}
+	}
+	match := identity.NativeModelMatch(s.ProjectKeyPlatform, model)
+	return s.excludesKeyModel(func(entry string) bool {
+		return match(entry) || (declaredID != "" && entry == declaredID) ||
+			(!identity.IsStableModelID(entry) && strings.EqualFold(entry, model))
+	})
+}
+
+func (s ModelAccessSnapshot) excludesRequestedCompositeAlias(ctx context.Context, model string) bool {
+	request, ok := aliasRequestFromContext(ctx)
+	return ok && request.requested != request.canonical &&
+		(model == request.requested || model == request.canonical) &&
+		s.excludesCompositeAlias(request.requested, nil)
 }
 
 func (s ModelAccessSnapshot) AllowsKeyModel(model string, matches, excludes func(string) bool) bool {
@@ -116,7 +154,7 @@ func AllowsAuthenticatedKeyModels(ctx context.Context, issued *identity.KeyPolic
 	}
 	for _, model := range models {
 		match := identity.NativeModelMatch(snapshot.ProjectKeyPlatform, model)
-		if !snapshot.AllowsKeyModel(model, match, match) {
+		if !snapshot.AllowsKeyModel(model, match, match) || snapshot.excludesRequestedCompositeAlias(ctx, model) {
 			return false
 		}
 	}

@@ -129,7 +129,7 @@ func (h *GatewayHandler) publicModelView(ctx *gin.Context) (service.VisibleModel
 	if forced, exists := middleware.GetForcePlatformFromContext(ctx); exists {
 		platform = forced
 	}
-	view, metadata, err := h.gatewayService.VisibleModelsWithMetadata(ctx.Request.Context(), groupID, platform)
+	view, metadata, err := h.gatewayService.VisibleModelsWithMetadataForDetail(ctx.Request.Context(), groupID, platform, ctx.Param("model"))
 	publicModelHeaders(ctx, view.Revision)
 	if err != nil {
 		reason := "catalog_read_failed"

@@ -7,6 +7,8 @@ import (
 	"strings"
 )
 
+const compositeRouteModelUnavailable = "model is not available for this key"
+
 type CompositeRouteResolver struct {
 	repo                   CompositeModelRouteRepository
 	modelOwnershipResolver CompositeModelOwnershipResolver
@@ -64,12 +66,6 @@ func (r *CompositeRouteResolver) Resolve(ctx context.Context, groupID int64, mod
 			route, matched = matchCompositeRoute(routes, model, endpoint)
 		}
 		if matched {
-			targets := route.EffectiveTargets()
-			if len(targets) == 0 {
-				decision.Reason = "composite route has no enabled target"
-				return decision, nil
-			}
-			primary := targets[0]
 			publicModel := model
 			var requestedAlias string
 			if route.MatchType == CompositeRouteMatchExact && len(route.Aliases) > 0 {
@@ -77,11 +73,20 @@ func (r *CompositeRouteResolver) Resolve(ctx context.Context, groupID int64, mod
 				if publicModel != model {
 					requestedAlias = model
 				}
-				if !visibleModelPolicyAllows(ctx, publicModel) || !visibleModelPolicyAllows(ctx, model) {
-					decision.Reason = "model is not available for this key"
+				snapshot, _ := ModelAccessFromContext(ctx)
+				if !visibleModelPolicyAllows(ctx, publicModel) || !visibleModelPolicyAllows(ctx, model) ||
+					(requestedAlias != "" && snapshot.excludesCompositeAlias(requestedAlias, route.Aliases)) {
+					decision.RequestedAlias = requestedAlias
+					decision.Reason = compositeRouteModelUnavailable
 					return decision, nil
 				}
 			}
+			targets := route.EffectiveTargets()
+			if len(targets) == 0 {
+				decision.Reason = "composite route has no enabled target"
+				return decision, nil
+			}
+			primary := targets[0]
 			upstreamModel := strings.TrimSpace(primary.UpstreamModel)
 			if upstreamModel == "" {
 				upstreamModel = publicModel
