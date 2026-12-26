@@ -1344,6 +1344,9 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     expect(eyebrow.text()).toContain('Anthropic')
     expect(eyebrow.text()).not.toContain('workbuddy')
     expect(eyebrow.find('svg').exists()).toBe(true)
+    const priceSection = detail.get('[data-testid="detail-section-pricing"]')
+    expect(priceSection.text()).toContain('workbuddy')
+    expect(priceSection.text()).toContain('API 密钥的分组')
 
     // 3. PublicCompareView: search matches vendor label/slug and compare row renders vendor
     await router.push(`/model-plaza/compare?ids=${MODEL_A_ID},${MODEL_B_ID}`)
@@ -1374,6 +1377,7 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     await flushPromises()
 
     expect(pricing.get('[data-testid="pricing-estimator-model-select"]').text()).toContain('GLM-5 (智谱 GLM)')
+    expect(pricing.get('[data-testid="pricing-estimator"]').text()).toContain('API 密钥的分组')
     expect(pricing.text()).not.toContain('workbuddy')
     expect(pricing.text()).not.toContain('openrouter')
     expect(pricing.findAll('[data-testid="pricing-vendor-label"] svg').length).toBe(2)
