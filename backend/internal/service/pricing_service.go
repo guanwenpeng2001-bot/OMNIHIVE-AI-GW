@@ -609,8 +609,8 @@ func (s *PricingService) downloadPricingData() error {
 		syncHash = remoteHash
 	}
 	hashFile := s.getHashFilePath()
-	if err := os.WriteFile(hashFile, []byte(syncHash+"\n"), 0644); err != nil {
-		return fmt.Errorf("save pricing hash: %w", err)
+	if err := writePricingFileAtomically(hashFile, []byte(syncHash+"\n")); err != nil {
+		logger.LegacyPrintf("service.pricing", "[WARN] [Pricing] Could not save pricing hash: %v", err)
 	}
 
 	// 更新内存数据
