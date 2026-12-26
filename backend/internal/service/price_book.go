@@ -173,14 +173,11 @@ func (b *PlatformPriceBook) ResolveForGroup(ctx context.Context, binding pricing
 	input := PricingInput{Provider: binding.Provider, Model: binding.Model, Mode: BillingMode(binding.Mode), At: binding.At, Group: group, GroupID: groupID}
 	resolved := r.Resolve(ctx, input)
 	if publicModelPricingPlatform(binding.Provider) && binding.AccountID != 0 && b.accountReader != nil {
-		account, err := b.accountReader.GetByID(ctx, binding.AccountID)
+		free, err := b.isFreeBinding(ctx, binding)
 		if err != nil {
 			return nil, err
 		}
-		if publicModelLane(account) && zenFreeModelAllowed(account, binding.WireModel) {
-			resolved = newOfficialFreeTariff(binding.Provider)
-			input.Model = binding.WireModel
-		} else if verifiedOpenRouterFreeTariff(account, binding.WireModel) {
+		if free {
 			resolved = newOfficialFreeTariff(binding.Provider)
 			input.Model = binding.WireModel
 		}
@@ -219,6 +216,29 @@ func (b *PlatformPriceBook) ResolveForGroup(ctx context.Context, binding pricing
 		t.description.Outcome = pricing.Conditional
 	}
 	return t, nil
+}
+
+func (b *PlatformPriceBook) isFreeBinding(ctx context.Context, binding pricing.Binding) (bool, error) {
+	accounts, _ := ctx.Value(catalogPriceAccountsKey{}).(*catalogPriceAccounts)
+	var account *Account
+	if accounts != nil {
+		// The account accessors also populate their decoded metadata on first use.
+		accounts.mu.Lock()
+		defer accounts.mu.Unlock()
+		account = accounts.byID[binding.AccountID]
+	}
+	if account == nil {
+		var err error
+		account, err = b.accountReader.GetByID(ctx, binding.AccountID)
+		if err != nil {
+			return false, err
+		}
+		if accounts != nil {
+			accounts.byID[binding.AccountID] = account
+		}
+	}
+	return publicModelLane(account) && zenFreeModelAllowed(account, binding.WireModel) ||
+		verifiedOpenRouterFreeTariff(account, binding.WireModel), nil
 }
 
 func (b *PlatformPriceBook) Describe(ctx context.Context, binding pricing.Binding) (pricing.Description, error) {

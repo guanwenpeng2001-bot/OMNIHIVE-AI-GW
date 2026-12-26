@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/domain"
@@ -46,6 +47,15 @@ func acquireCatalogPanels(ctx context.Context, resolver *VisibleModelResolver, c
 	return ctx, out, err
 }
 
+type catalogPriceAccountsKey struct{}
+
+// Free-lane checks need the account's own discovery evidence. Keep it within
+// one catalog read, including when an unchanged group inventory is reused.
+type catalogPriceAccounts struct {
+	mu   sync.Mutex
+	byID map[int64]*Account
+}
+
 func (s *ModelPlazaService) FreezeCatalogRead(ctx context.Context) (context.Context, error) {
 	ctx, err := s.catalogResolver().freeze(ctx)
 	if err != nil {
@@ -61,7 +71,8 @@ func (s *ModelPlazaService) FreezeCatalogRead(ctx context.Context) (context.Cont
 		}
 		ctx = WithModelRegistrySnapshot(ctx, registry)
 	}
-	return ctx, nil
+	accounts := &catalogPriceAccounts{byID: make(map[int64]*Account)}
+	return context.WithValue(ctx, catalogPriceAccountsKey{}, accounts), nil
 }
 
 func (s *ModelPlazaService) ValidateCatalogRead(ctx context.Context) error {
