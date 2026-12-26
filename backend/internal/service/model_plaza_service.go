@@ -210,12 +210,17 @@ func (s *ModelPlazaService) listGroups(ctx context.Context, permitted func(Group
 
 	// modelIdx[groupID][platform+modelName] = index into byGroup[groupID].Models
 	modelIdx := make(map[int64]map[catalog.ModelIdentity]int, len(groups))
+	views := make([]plazaChannelView, 0, len(channels))
 	for i := range channels {
 		ch := &channels[i]
 		if ch.Status != StatusActive || (selection != nil && !selection.Channels[ch.ID]) {
 			continue
 		}
 		ch.normalizeBillingModelSource()
+		view := newPlazaChannelView(ch)
+		if fullCatalog {
+			views = append(views, view)
+		}
 
 		for _, gid := range ch.GroupIDs {
 			pg, ok := byGroup[gid]
@@ -227,7 +232,7 @@ func (s *ModelPlazaService) listGroups(ctx context.Context, permitted func(Group
 				idx = make(map[catalog.ModelIdentity]int)
 				modelIdx[gid] = idx
 			}
-			supported := PlazaVisibleModels(ch, gid)
+			supported := view.visibleModels(gid)
 			var configured map[catalog.ModelIdentity]*ChannelModelPricing
 			if fullCatalog {
 				configured = make(map[catalog.ModelIdentity]*ChannelModelPricing, len(supported))
@@ -311,7 +316,7 @@ func (s *ModelPlazaService) listGroups(ctx context.Context, permitted func(Group
 	}
 
 	if fullCatalog {
-		if err := s.expandConfiguredCatalog(ctx, groups, channels, byGroup, selection, visibility, bindings); err != nil {
+		if err := s.expandConfiguredCatalog(ctx, groups, views, byGroup, selection, visibility, bindings); err != nil {
 			return nil, err
 		}
 	}

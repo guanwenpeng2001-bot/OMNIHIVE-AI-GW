@@ -73,6 +73,10 @@ func (service *ChannelService) ConfirmPlazaModels(ctx context.Context, channelID
 
 // Missing metadata means historical explicit configuration, without invented stamps.
 func ChannelPlazaConfirmation(channel *Channel) PlazaConfirmationConfig {
+	return channelPlazaConfirmation(channel, nil)
+}
+
+func channelPlazaConfirmation(channel *Channel, supported []SupportedModel) PlazaConfirmationConfig {
 	config := PlazaConfirmationConfig{Groups: map[string][]PlazaConfirmedModel{}}
 	if raw, exists := channel.FeaturesConfig[PlazaConfirmationConfigKey]; exists {
 		encoded, _ := json.Marshal(raw)
@@ -82,9 +86,12 @@ func ChannelPlazaConfirmation(channel *Channel) PlazaConfirmationConfig {
 		}
 		return config
 	}
+	if supported == nil {
+		supported = channel.SupportedModels()
+	}
 	for _, groupID := range channel.GroupIDs {
-		models := []PlazaConfirmedModel{}
-		for _, model := range channel.SupportedModels() {
+		models := make([]PlazaConfirmedModel, 0, len(supported))
+		for _, model := range supported {
 			models = append(models, PlazaConfirmedModel{PlazaModelIdentity: PlazaModelIdentity{Platform: model.Platform, Name: model.Name}})
 		}
 		config.Groups[strconv.FormatInt(groupID, 10)] = models
@@ -92,17 +99,33 @@ func ChannelPlazaConfirmation(channel *Channel) PlazaConfirmationConfig {
 	return config
 }
 
-func PlazaVisibleModels(channel *Channel, groupID int64) []SupportedModel {
-	selected := ChannelPlazaConfirmation(channel).Groups[strconv.FormatInt(groupID, 10)]
-	configured := map[PlazaModelIdentity]*ChannelModelPricing{}
-	for _, model := range channel.SupportedModels() {
-		configured[PlazaModelIdentity{model.Platform, model.Name}] = model.Pricing
+// Build the price index and decode confirmations once for all groups of a channel.
+type plazaChannelView struct {
+	channel *Channel
+	groups  map[string][]PlazaConfirmedModel
+	prices  map[PlazaModelIdentity]*ChannelModelPricing
+}
+
+func newPlazaChannelView(channel *Channel) plazaChannelView {
+	supported := channel.SupportedModels()
+	prices := make(map[PlazaModelIdentity]*ChannelModelPricing, len(supported))
+	for _, model := range supported {
+		prices[PlazaModelIdentity{model.Platform, model.Name}] = model.Pricing
 	}
+	return plazaChannelView{channel: channel, groups: channelPlazaConfirmation(channel, supported).Groups, prices: prices}
+}
+
+func (v plazaChannelView) visibleModels(groupID int64) []SupportedModel {
+	selected := v.groups[strconv.FormatInt(groupID, 10)]
 	models := make([]SupportedModel, 0, len(selected))
 	for _, model := range selected {
-		models = append(models, SupportedModel{Name: model.Name, Platform: model.Platform, Pricing: configured[model.PlazaModelIdentity]})
+		models = append(models, SupportedModel{Name: model.Name, Platform: model.Platform, Pricing: v.prices[model.PlazaModelIdentity]})
 	}
 	return models
+}
+
+func PlazaVisibleModels(channel *Channel, groupID int64) []SupportedModel {
+	return newPlazaChannelView(channel).visibleModels(groupID)
 }
 
 func BuildPlazaCandidates(channel *Channel, groupID int64, groupPlatform string, accounts []Account) (*PlazaCandidateView, error) {
