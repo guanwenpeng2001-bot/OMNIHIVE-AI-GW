@@ -124,12 +124,16 @@ components:
         enabled:
           type: boolean
           description: Compatibility field. Inherit corresponds to false. Restricted and deny_all correspond to true.
+        follow_free_catalog:
+          type: boolean
+          description: In restricted mode, use the account's verified free models and track future catalog changes. Requires an empty mapping.
         models:
           type: array
           items: {type: string}
           description: >-
             Concrete upstream IDs. The restricted scope is the union of these IDs and all non-identity mapping
-            targets. That union must be nonempty. Inherit and deny_all require an empty or omitted array.
+            targets. The union must be nonempty unless follow_free_catalog supplies the models.
+            Inherit and deny_all require an empty or omitted array.
         model_mapping:
           anyOf:
           - $ref: '#/components/schemas/AdminModelSelectionMapping'
@@ -151,6 +155,9 @@ components:
       required: [enabled, models, identity_revision, confirmed_at, confirmed_by, reason]
       properties:
         enabled: {type: boolean}
+        follow_free_catalog:
+          type: boolean
+          description: Tracks verified free models. An empty catalog keeps access denied until free models return.
         models: {type: array, items: {type: string}}
         identity_revision: {type: integer, format: int64}
         confirmed_at: {type: string}

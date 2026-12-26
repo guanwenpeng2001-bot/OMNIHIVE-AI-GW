@@ -865,3 +865,80 @@ it('reflects inline alias-target identities in the toggle and folds them on unch
   expect(host.findAll('[data-testid="available-request-name"]').map(node => node.text())).toEqual(['Alias'])
   host.unmount()
 })
+
+describe('free catalog following', () => {
+  it.each([
+    { label: 'no models remain', models: [], mode: 'deny_all' },
+    { label: 'models remain', models: ['vendor/free'], mode: 'restricted' }
+  ] as const)('stops following and preserves the saved scope when $label', async ({ models, mode }) => {
+    const savedModels = [...models]
+    const allowlist = { enabled: true, models: savedModels, follow_free_catalog: true, reason: 'previous selection' }
+    update.mockResolvedValueOnce({ mode, models: savedModels, rules_revision: '9007199254740994', not_discovered: [], auto_added: [] })
+    read.mockResolvedValueOnce({ ...saved({}, true, savedModels), extra: { upstream_model_allowlist: { enabled: true, models: savedModels, reason: 'previous selection' } } })
+    const wrapper = mountSelector({ platform: 'openrouter', modelValue: savedModels, modelMappings: [], modelAllowlist: allowlist })
+    await flushPromises()
+
+    const checkbox = wrapper.get('[data-testid="follow-free-catalog"]')
+    expect((checkbox.element as HTMLInputElement).checked).toBe(true)
+    expect(checkbox.attributes('disabled')).toBeUndefined()
+    await checkbox.setValue(false)
+    await flushPromises()
+
+    expect(update).toHaveBeenCalledOnce()
+    expect(update).toHaveBeenCalledWith(12, {
+      mode,
+      follow_free_catalog: false,
+      models: savedModels,
+      reason: 'admin.accounts.modelSync.saveSelection',
+      expected_rules_revision: '9007199254740993'
+    })
+    expect((checkbox.element as HTMLInputElement).checked).toBe(false)
+    expect(wrapper.emitted('update:mode')?.at(-1)).toEqual([mode])
+    expect(wrapper.find('[data-testid="deny-all"]').exists()).toBe(mode === 'deny_all')
+    wrapper.unmount()
+  })
+
+  it('keeps a legacy empty allowlist denied until following is explicitly enabled', async () => {
+    const allowlist = { enabled: true, models: [], reason: 'previously denied' }
+    update.mockResolvedValueOnce({ mode: 'restricted', models: ['vendor/free'], rules_revision: '9007199254740994', not_discovered: [], auto_added: [] })
+    read.mockResolvedValueOnce({ ...saved({}, true, ['vendor/free']), extra: { upstream_model_allowlist: { enabled: true, models: ['vendor/free'], follow_free_catalog: true } } })
+    const wrapper = mountSelector({ platform: 'openrouter', modelValue: [], modelMappings: [], modelAllowlist: allowlist })
+    await flushPromises()
+
+    const checkbox = wrapper.get('[data-testid="follow-free-catalog"]')
+    expect((checkbox.element as HTMLInputElement).checked).toBe(false)
+    expect(wrapper.find('[data-testid="deny-all"]').exists()).toBe(true)
+    expect(update).not.toHaveBeenCalled()
+    await checkbox.setValue(true)
+    await flushPromises()
+
+    expect(update).toHaveBeenCalledWith(12, {
+      mode: 'restricted',
+      follow_free_catalog: true,
+      models: [],
+      reason: 'admin.accounts.modelSync.followFreeCatalog',
+      expected_rules_revision: '9007199254740993'
+    })
+    expect((checkbox.element as HTMLInputElement).checked).toBe(true)
+    expect(wrapper.emitted('update:mode')?.at(-1)).toEqual(['restricted'])
+    wrapper.unmount()
+  })
+
+  it('keeps following and denies all after a conflicting disable request', async () => {
+    update.mockRejectedValueOnce({ status: 409 })
+    const allowlist = { enabled: true, models: [], follow_free_catalog: true, reason: 'no free models' }
+    const wrapper = mountSelector({ platform: 'openrouter', modelValue: [], modelMappings: [], modelAllowlist: allowlist })
+    await flushPromises()
+
+    const checkbox = wrapper.get('[data-testid="follow-free-catalog"]')
+    await checkbox.setValue(false)
+    await flushPromises()
+
+    expect(update).toHaveBeenCalledOnce()
+    expect((checkbox.element as HTMLInputElement).checked).toBe(true)
+    expect(wrapper.find('[data-testid="deny-all"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="model-save-status"]').text()).toContain('selectionSaveFailed')
+    expect(wrapper.emitted('update:mode')).toBeUndefined()
+    wrapper.unmount()
+  })
+})
