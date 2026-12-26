@@ -342,6 +342,10 @@ func (s *VendorCatalogSyncService) sync(ctx context.Context, opts VendorCatalogS
 		}
 		existingRoutes[group.ID] = routes
 	}
+	groupsWithKeyRules, err := s.groupsWithModelKeyRules(ctx, existingRoutes)
+	if err != nil {
+		return nil, fmt.Errorf("check model restrictions before merging legacy routes: %w", err)
+	}
 	accounts = slices.DeleteFunc(accounts, func(account Account) bool {
 		return len(account.GroupIDs) > 0 && !slices.ContainsFunc(account.GroupIDs, func(id int64) bool { return eligibleGroups[id] })
 	})
@@ -351,6 +355,7 @@ func (s *VendorCatalogSyncService) sync(ctx context.Context, opts VendorCatalogS
 	plan := BuildVendorCatalogSyncPlan(vendorCatalogPlanInput{
 		Spec: spec, Registry: registry, Labs: labs, V2Registry: v2Registry, AggregateGroupName: aggName, Accounts: accounts, RelayFirst: true,
 		ExistingGroups: existingGroups, ExistingRoutes: existingRoutes, AggregateChannel: aggChannel,
+		GroupsWithKeyRules: groupsWithKeyRules,
 	})
 	res.Groups = plan.GroupDiffs
 	res.Warnings = append(res.Warnings, plan.Warnings...)
@@ -379,7 +384,7 @@ func (s *VendorCatalogSyncService) sync(ctx context.Context, opts VendorCatalogS
 			id = previewGroupIDBase + int64(i)
 		}
 		if !opts.DryRun {
-			id, err = s.applyVendorGroup(ctx, group, *diff, existingRoutes[id])
+			id, err = s.applyVendorGroup(ctx, group, *diff, plan.routeOps[i])
 			if err != nil {
 				return nil, fmt.Errorf("apply vendor group %q: %w", group.Slug, err)
 			}
@@ -469,6 +474,45 @@ func (s *VendorCatalogSyncService) sync(ctx context.Context, opts VendorCatalogS
 	return res, nil
 }
 
+// A legacy exact name can be the only spelling granted to a key. Alias
+// resolution also requires the canonical grant, so keep those routes separate.
+func (s *VendorCatalogSyncService) groupsWithModelKeyRules(ctx context.Context, routes map[int64][]CompositeModelRoute) (map[int64]bool, error) {
+	var groupIDs []int64
+	for id, groupRoutes := range routes {
+		if slices.ContainsFunc(groupRoutes, func(route CompositeModelRoute) bool {
+			return route.MatchType == CompositeRouteMatchExact && route.Endpoint == CompositeRouteEndpointAny && route.Notes == ""
+		}) {
+			groupIDs = append(groupIDs, id)
+		}
+	}
+	if len(groupIDs) == 0 {
+		return nil, nil
+	}
+	client := s.entClient
+	if tx := dbent.TxFromContext(ctx); tx != nil {
+		client = tx.Client()
+	}
+	rows, err := client.QueryContext(ctx, `SELECT DISTINCT k.group_id
+		FROM api_keys k
+		WHERE k.workspace_id = $1 AND k.deleted_at IS NULL AND k.group_id = ANY($2)
+		  AND (EXISTS (SELECT 1 FROM model_access_rules r WHERE r.api_key_id = k.id AND r.workspace_id = k.workspace_id)
+		    OR EXISTS (SELECT 1 FROM project_key_policies p WHERE p.api_key_id = k.id AND p.workspace_id = k.workspace_id AND p.model_mode = 'allow_list'))`,
+		domain.ResourceWorkspaceID(ctx), pq.Array(groupIDs))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	restricted := make(map[int64]bool)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		restricted[id] = true
+	}
+	return restricted, rows.Err()
+}
+
 func lockVendorSync(ctx context.Context, tx *dbent.Tx) error {
 	rows, err := tx.QueryContext(ctx, "SELECT pg_try_advisory_xact_lock(hashtextextended('vendor_catalog_sync', 0))")
 	if err != nil {
@@ -532,7 +576,7 @@ func (s *VendorCatalogSyncService) vendorSyncChannel(ctx context.Context, aggreg
 	return store.ReadVendorCatalogChannel(ctx, aggregateID)
 }
 
-func (s *VendorCatalogSyncService) applyVendorGroup(ctx context.Context, group VendorGroupPlan, diff VendorGroupDiff, existing []CompositeModelRoute) (int64, error) {
+func (s *VendorCatalogSyncService) applyVendorGroup(ctx context.Context, group VendorGroupPlan, diff VendorGroupDiff, ops vendorSyncRouteOp) (int64, error) {
 	id := diff.GroupID
 	switch {
 	case diff.CreateGroup:
@@ -554,7 +598,6 @@ func (s *VendorCatalogSyncService) applyVendorGroup(ctx context.Context, group V
 			return 0, err
 		}
 	}
-	ops := diffVendorRoutes(group.Routes, existing)
 	for _, obsolete := range ops.remove {
 		if err := s.compositeRouteRepo.Delete(ctx, obsolete.ID); err != nil {
 			return 0, err
