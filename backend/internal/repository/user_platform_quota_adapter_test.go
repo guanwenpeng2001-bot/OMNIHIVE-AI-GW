@@ -7,9 +7,13 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/service"
+	"github.com/stretchr/testify/require"
 )
 
 type fakeRepoForAdapter struct {
+	initialRecords     []UserPlatformQuotaRecord
 	upsertCalledWith   []UserPlatformQuotaRecord
 	upsertCalledUserID int64
 	upsertErr          error
@@ -17,7 +21,8 @@ type fakeRepoForAdapter struct {
 	resetErr           error
 }
 
-func (f *fakeRepoForAdapter) BulkInsertInitial(_ context.Context, _ []UserPlatformQuotaRecord) error {
+func (f *fakeRepoForAdapter) BulkInsertInitial(_ context.Context, records []UserPlatformQuotaRecord) error {
+	f.initialRecords = records
 	return nil
 }
 func (f *fakeRepoForAdapter) GetByUserPlatform(_ context.Context, _ int64, _ string) (*UserPlatformQuotaRecord, error) {
@@ -91,4 +96,31 @@ func TestGenericAdapter_ResetExpiredWindow_PropagatesError(t *testing.T) {
 	if !errors.Is(err, wantErr) {
 		t.Errorf("expected %v, got %v", wantErr, err)
 	}
+}
+
+func TestGenericAdapter_OptionalEventConsumer(t *testing.T) {
+	type consumer interface {
+		ConsumeQuotaEvents(context.Context, int, func(context.Context, int64, string) error) (int, error)
+	}
+	_, available := NewUserPlatformQuotaServiceAdapter(&userPlatformQuotaRepository{}).(consumer)
+	require.True(t, available)
+	_, available = NewUserPlatformQuotaServiceAdapter(&fakeRepoForAdapter{}).(consumer)
+	require.False(t, available)
+}
+
+func TestGenericAdapter_InitialLimitsAndWindowReset(t *testing.T) {
+	fake := &fakeRepoForAdapter{resetErr: ErrUserPlatformQuotaNotFound}
+	adapter := NewUserPlatformQuotaServiceAdapter(fake)
+	limit := 12.0
+	start := time.Now()
+	record := service.UserPlatformQuotaRecord{
+		UserID: 42, Platform: "openai", DailyLimitUSD: &limit, DailyUsageUSD: 1, DailyWindowStart: &start,
+	}
+	require.NoError(t, adapter.BulkInsertInitial(t.Context(), []service.UserPlatformQuotaRecord{record}))
+	require.Equal(t, []UserPlatformQuotaRecord{{UserID: 42, Platform: "openai", DailyLimitUSD: &limit}}, fake.initialRecords)
+	require.NoError(t, adapter.UpsertForUser(t.Context(), 42, []service.UserPlatformQuotaRecord{record}))
+	require.Equal(t, []UserPlatformQuotaRecord{UserPlatformQuotaRecord(record)}, fake.upsertCalledWith)
+	err := adapter.ResetExpiredWindow(t.Context(), 42, "openai", "daily", start)
+	require.ErrorIs(t, err, service.ErrUserPlatformQuotaNotFound)
+	require.ErrorIs(t, err, ErrUserPlatformQuotaNotFound)
 }
