@@ -989,9 +989,18 @@ onBeforeUnmount(() => {
 
       <!-- 2. Pricing Section -->
       <section data-testid="detail-section-pricing" class="space-y-4 py-6">
-        <h2 class="text-sm font-semibold text-oh-primary">
-          {{ isZh ? '调用价格' : 'Pricing' }}
-        </h2>
+        <div class="space-y-1">
+          <h2 class="text-sm font-semibold text-oh-primary">
+            {{ isZh ? '调用价格' : 'Pricing' }}
+            <span v-if="modelVm.provider && modelVm.billing.isEstimatable" class="ml-2 font-normal text-oh-secondary">
+              {{ isZh ? '计价线路' : 'Route' }}
+              <code class="break-all">{{ modelVm.provider }}</code>
+            </span>
+          </h2>
+          <p v-if="modelVm.billing.isEstimatable" class="text-xs text-oh-secondary">
+            {{ copy.billing.routeNote }}
+          </p>
+        </div>
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div class="flex min-w-0 flex-wrap items-start justify-between gap-4 rounded-oh-md border border-oh-default bg-oh-surface p-4">
             <div class="min-w-0">
