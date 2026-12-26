@@ -103,22 +103,6 @@ func (s *OpenAIGatewayService) sendMistralActionRequest(
 	return resp, nil
 }
 
-// handleMistralActionHTTPError applies the same failover classification and
-// OpenAI-shaped client error contract as the Mistral chat path.
-func (s *OpenAIGatewayService) handleMistralActionHTTPError(
-	ctx context.Context,
-	c *gin.Context,
-	account *Account,
-	resp *http.Response,
-	billingModel string,
-) (*OpenAIForwardResult, error) {
-	respBody, upstreamMsg := s.readOpenAIUpstreamError(resp)
-	if failoverErr := s.failoverOpenAIUpstreamHTTPError(ctx, c, account, resp, respBody, upstreamMsg, billingModel); failoverErr != nil {
-		return nil, failoverErr
-	}
-	return s.handleCompatErrorResponse(resp, c, account, writeOpenAIEmbeddingsError, billingModel)
-}
-
 func (s *OpenAIGatewayService) mistralActionBaseURL(account *Account) (string, error) {
 	baseURL := account.GetOpenAIFormatBaseURL()
 	if baseURL == "" {
@@ -337,7 +321,7 @@ func (s *OpenAIGatewayService) ForwardMistralEmbeddings(
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 400 {
-		return s.handleMistralActionHTTPError(ctx, c, account, resp, billingModel)
+		return s.handleMediaActionHTTPError(ctx, c, account, resp, billingModel)
 	}
 	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
 	if err != nil {
@@ -523,7 +507,7 @@ func (s *OpenAIGatewayService) ForwardMistralAudioTranscription(
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 400 {
-		return s.handleMistralActionHTTPError(ctx, c, account, resp, billingModel)
+		return s.handleMediaActionHTTPError(ctx, c, account, resp, billingModel)
 	}
 
 	if clientStream {
@@ -654,7 +638,7 @@ func (s *OpenAIGatewayService) ForwardMistralAudioSpeech(
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 400 {
-		return s.handleMistralActionHTTPError(ctx, c, account, resp, billingModel)
+		return s.handleMediaActionHTTPError(ctx, c, account, resp, billingModel)
 	}
 
 	audioUsage := &AudioUsage{Mode: "tts", DurationOrUnits: float64(mistralSpeechBillableCharacters(body)) / 1_000_000.0}
@@ -755,7 +739,7 @@ func (s *OpenAIGatewayService) ForwardMistralVoices(
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 400 {
-		return s.handleMistralActionHTTPError(ctx, c, account, resp, "voices")
+		return s.handleMediaActionHTTPError(ctx, c, account, resp, "voices")
 	}
 	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
 	if err != nil {
@@ -771,4 +755,8 @@ func (s *OpenAIGatewayService) ForwardMistralVoices(
 		Stream:          false,
 		Duration:        time.Since(startTime),
 	}, nil
+}
+
+func (s *OpenAIGatewayService) handleMistralActionHTTPError(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, billingModel string) (*OpenAIForwardResult, error) {
+	return s.handleMediaActionHTTPError(ctx, c, account, resp, billingModel)
 }

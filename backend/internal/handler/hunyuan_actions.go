@@ -2,7 +2,6 @@ package handler
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -179,7 +178,7 @@ func (h *OpenAIGatewayHandler) handleHunyuanAction(c *gin.Context, endpoint serv
 	if endpoint.IsTaskLookupRequest() {
 		// The HY-3D query carries its task id in the body; path-based lookups
 		// (video, speech recognition) keep the route parameter.
-		taskID = hunyuanFirstNonEmpty(taskID, requestInfo.TaskID)
+		taskID = firstNonEmptyString(taskID, requestInfo.TaskID)
 	}
 	if hunyuanActionRequiresModel(endpoint) && strings.TrimSpace(requestModel) == "" {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "model is required")
@@ -230,7 +229,7 @@ func (h *OpenAIGatewayHandler) handleHunyuanAction(c *gin.Context, endpoint serv
 		if auditModel == "" {
 			auditModel = "minimax-speech-2.8-hd"
 		}
-		decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIChat, auditModel, hunyuanTTSAuditBody(requestInfo.InputText))
+		decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIChat, auditModel, mediaSpeechAuditBody(requestInfo.InputText))
 		if decision != nil && !decision.AllowNextStage {
 			h.openAISecurityAuditError(c, decision)
 			return
@@ -444,7 +443,7 @@ func (h *OpenAIGatewayHandler) handleHunyuanAction(c *gin.Context, endpoint serv
 					return
 				}
 				if failoverErr.ShouldReportAccountScheduleFailure() {
-					h.gatewayService.ReportOpenAIAccountScheduleResult(account, hunyuanActionScheduleModel(account, requestModel, result), false, nil)
+					h.gatewayService.ReportOpenAIAccountScheduleResult(account, mediaActionScheduleModel(account, requestModel, result), false, nil)
 				}
 				if c.Writer.Size() != writerSizeBeforeForward {
 					h.handleFailoverExhausted(c, failoverErr, true)
@@ -473,7 +472,7 @@ func (h *OpenAIGatewayHandler) handleHunyuanAction(c *gin.Context, endpoint serv
 				)
 				continue
 			}
-			h.gatewayService.ReportOpenAIAccountScheduleResult(account, hunyuanActionScheduleModel(account, requestModel, result), false, nil)
+			h.gatewayService.ReportOpenAIAccountScheduleResult(account, mediaActionScheduleModel(account, requestModel, result), false, nil)
 			if !service.IsResponseCommitted(c) && c.Writer.Size() == writerSizeBeforeForward {
 				h.errorResponse(c, http.StatusBadGateway, "upstream_error", "Upstream request failed")
 			}
@@ -484,7 +483,7 @@ func (h *OpenAIGatewayHandler) handleHunyuanAction(c *gin.Context, endpoint serv
 			return
 		}
 
-		h.gatewayService.ReportOpenAIAccountScheduleResult(account, hunyuanActionScheduleModel(account, requestModel, result), true, nil)
+		h.gatewayService.ReportOpenAIAccountScheduleResult(account, mediaActionScheduleModel(account, requestModel, result), true, nil)
 		if endpoint.IsTaskCreateRequest() && result != nil && strings.TrimSpace(result.ResponseID) != "" {
 			if err := h.gatewayService.BindHunyuanTaskAccount(
 				requestCtx, apiKey.GroupID, result.ResponseID, subject.UserID, apiKey.ID, account.ID,
@@ -500,7 +499,7 @@ func (h *OpenAIGatewayHandler) handleHunyuanAction(c *gin.Context, endpoint serv
 			// so the accepted submit request is the only billing evidence.
 			pending := service.BuildHunyuanTaskPendingBilling(
 				requestInfo,
-				hunyuanFirstNonEmpty(result.BillingModel, requestModel),
+				firstNonEmptyString(result.BillingModel, requestModel),
 				result.UpstreamModel,
 				clientRequestedModel(c, requestModel),
 				taskCreateStartedAt,
@@ -594,7 +593,7 @@ func (h *OpenAIGatewayHandler) prepareHunyuanVideoCompletionBilling(
 	if statusResult.VideoCount <= 0 {
 		return nil
 	}
-	taskID = strings.TrimSpace(hunyuanFirstNonEmpty(taskID, statusResult.ResponseID))
+	taskID = strings.TrimSpace(firstNonEmptyString(taskID, statusResult.ResponseID))
 	if taskID == "" {
 		return nil
 	}
@@ -621,7 +620,7 @@ func (h *OpenAIGatewayHandler) prepareHunyuanVideoCompletionBilling(
 	merged := service.MergeHunyuanTaskPendingBilling(statusResult, pending, taskID)
 	merged.VideoCount = 1
 	merged.ImageCount = 0
-	merged.ResponseID = hunyuanFirstNonEmpty(merged.ResponseID, taskID)
+	merged.ResponseID = firstNonEmptyString(merged.ResponseID, taskID)
 	return merged
 }
 
@@ -642,7 +641,7 @@ func (h *OpenAIGatewayHandler) prepareHunyuanTranscribeCompletionBilling(
 	if statusResult.AudioUsage == nil && !statusResult.AudioUsageUnresolved {
 		return nil
 	}
-	taskID = strings.TrimSpace(hunyuanFirstNonEmpty(taskID, statusResult.ResponseID))
+	taskID = strings.TrimSpace(firstNonEmptyString(taskID, statusResult.ResponseID))
 	if taskID == "" {
 		return nil
 	}
@@ -710,8 +709,8 @@ func (h *OpenAIGatewayHandler) recordHunyuanActionUsage(
 	}
 	billableTaskID := ""
 	if result != nil && result.VideoCount > 0 {
-		billableTaskID = strings.TrimSpace(hunyuanFirstNonEmpty(taskID, result.ResponseID))
-		if stable := service.StableHunyuanVideoBillingRequestID(hunyuanFirstNonEmpty(result.ResponseID, taskID)); stable != "" {
+		billableTaskID = strings.TrimSpace(firstNonEmptyString(taskID, result.ResponseID))
+		if stable := service.StableHunyuanVideoBillingRequestID(firstNonEmptyString(result.ResponseID, taskID)); stable != "" {
 			result.RequestID = stable
 		}
 		if len(body) == 0 && billableTaskID != "" {
@@ -721,7 +720,7 @@ func (h *OpenAIGatewayHandler) recordHunyuanActionUsage(
 	if result != nil && result.AudioUsage != nil {
 		if strings.HasPrefix(strings.TrimSpace(result.RequestID), "hunyuan-transcribe:") {
 			// Speech recognition task polling already pinned its durable id.
-			billableTaskID = strings.TrimSpace(hunyuanFirstNonEmpty(taskID, result.ResponseID))
+			billableTaskID = strings.TrimSpace(firstNonEmptyString(taskID, result.ResponseID))
 		} else {
 			result.RequestID = service.StableHunyuanAudioBillingRequestID(result.RequestID)
 		}
@@ -761,34 +760,4 @@ func (h *OpenAIGatewayHandler) recordHunyuanActionUsage(
 			).Error("hunyuan_action.record_usage_failed", zap.Error(err))
 		}
 	})
-}
-
-func hunyuanActionScheduleModel(account *service.Account, requestModel string, result *service.OpenAIForwardResult) string {
-	if result != nil && strings.TrimSpace(result.UpstreamModel) != "" {
-		return result.UpstreamModel
-	}
-	if account == nil {
-		return strings.TrimSpace(requestModel)
-	}
-	return account.GetMappedModel(requestModel)
-}
-
-func hunyuanFirstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if trimmed := strings.TrimSpace(value); trimmed != "" {
-			return trimmed
-		}
-	}
-	return ""
-}
-
-func hunyuanTTSAuditBody(input string) []byte {
-	payload := map[string]any{
-		"messages": []map[string]any{{"role": "user", "content": input}},
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return nil
-	}
-	return body
 }

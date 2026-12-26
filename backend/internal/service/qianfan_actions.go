@@ -228,15 +228,7 @@ type QianfanActionRequestInfo struct {
 // ModerationBody normalizes generation prompts for the content moderation
 // extractor, mirroring the OpenAI images moderation shape.
 func (r QianfanActionRequestInfo) ModerationBody() []byte {
-	prompt := strings.TrimSpace(r.InputText)
-	if prompt == "" {
-		return nil
-	}
-	body, err := json.Marshal(map[string]any{"prompt": prompt})
-	if err != nil {
-		return nil
-	}
-	return body
+	return mediaModerationBody(r.InputText, nil, nil)
 }
 
 // ParseQianfanActionRequest extracts request facts. Multipart bodies (image
@@ -675,13 +667,7 @@ func qianfanVideoTaskID(body []byte) string {
 // IsQianfanVideoTaskSuccess matches the documented terminal success shape:
 // status == "succeeded" plus a downloadable content.video_url.
 func IsQianfanVideoTaskSuccess(statusBody []byte) bool {
-	if len(statusBody) == 0 || !gjson.ValidBytes(statusBody) {
-		return false
-	}
-	if !strings.EqualFold(strings.TrimSpace(gjson.GetBytes(statusBody, "status").String()), "succeeded") {
-		return false
-	}
-	return strings.TrimSpace(gjson.GetBytes(statusBody, "content.video_url").String()) != ""
+	return mediaVideoSucceededWithURL(statusBody)
 }
 
 // qianfanVideoResolution derives the shared billing resolution tier from the
@@ -730,14 +716,6 @@ func QianfanVideoTaskSessionHash(taskID string, userID, apiKeyID int64) string {
 		return ""
 	}
 	return "qianfan-video:" + DeriveSessionHashFromSeed(fmt.Sprintf("%d:%d:%s", userID, apiKeyID, taskID))
-}
-
-func qianfanVideoPendingBillingKey(taskID string, userID, apiKeyID int64) string {
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" || userID <= 0 || apiKeyID <= 0 {
-		return ""
-	}
-	return fmt.Sprintf("%d:%d:%s", userID, apiKeyID, taskID)
 }
 
 func qianfanVideoPendingBillingTTL(cfg *config.Config) time.Duration {
@@ -815,7 +793,7 @@ func (s *OpenAIGatewayService) StoreQianfanVideoPendingBilling(ctx context.Conte
 	if s == nil || s.cache == nil {
 		return fmt.Errorf("qianfan video pending billing cache is unavailable")
 	}
-	key := qianfanVideoPendingBillingKey(taskID, userID, apiKeyID)
+	key := mediaTaskPendingBillingKey("", taskID, userID, apiKeyID)
 	if key == "" {
 		return fmt.Errorf("qianfan video pending billing key is invalid")
 	}
@@ -843,7 +821,7 @@ func (s *OpenAIGatewayService) LoadQianfanVideoPendingBilling(ctx context.Contex
 	if s == nil || s.cache == nil {
 		return nil, fmt.Errorf("qianfan video pending billing cache is unavailable")
 	}
-	key := qianfanVideoPendingBillingKey(taskID, userID, apiKeyID)
+	key := mediaTaskPendingBillingKey("", taskID, userID, apiKeyID)
 	if key == "" {
 		return nil, fmt.Errorf("qianfan video pending billing key is invalid")
 	}
@@ -864,7 +842,7 @@ func (s *OpenAIGatewayService) ClaimQianfanVideoBilling(ctx context.Context, tas
 	if s == nil || s.cache == nil {
 		return false, fmt.Errorf("qianfan video billing claim cache is unavailable")
 	}
-	key := qianfanVideoPendingBillingKey(taskID, userID, apiKeyID)
+	key := mediaTaskPendingBillingKey("", taskID, userID, apiKeyID)
 	if key == "" {
 		return false, fmt.Errorf("qianfan video billing claim key is invalid")
 	}
@@ -877,7 +855,7 @@ func (s *OpenAIGatewayService) ReleaseQianfanVideoBilling(ctx context.Context, t
 	if s == nil || s.cache == nil {
 		return fmt.Errorf("qianfan video billing claim cache is unavailable")
 	}
-	key := qianfanVideoPendingBillingKey(taskID, userID, apiKeyID)
+	key := mediaTaskPendingBillingKey("", taskID, userID, apiKeyID)
 	if key == "" {
 		return fmt.Errorf("qianfan video billing claim key is invalid")
 	}
@@ -940,31 +918,11 @@ func MergeQianfanVideoPendingBilling(result *OpenAIForwardResult, pending *Qianf
 	}
 	merged.VideoResolution = NormalizeVideoBillingResolutionOrDefault(merged.VideoResolution)
 	merged.VideoDurationSeconds = NormalizeVideoBillingDurationSecondsOrDefault(qianfanVideoDurationOrDefault(merged.VideoDurationSeconds))
-	if e2e := qianfanVideoE2EDuration(pending.CreatedAt, time.Now()); e2e > 0 {
+	if e2e := mediaTaskE2EDuration(pending.CreatedAt, time.Now()); e2e > 0 {
 		merged.Duration = e2e
 	}
 	merged.RequestID = StableQianfanVideoBillingRequestID(firstNonEmptyString(merged.ResponseID, taskID))
 	return &merged
-}
-
-func qianfanVideoE2EDuration(createdAt string, discoveredAt time.Time) time.Duration {
-	createdAt = strings.TrimSpace(createdAt)
-	if createdAt == "" {
-		return 0
-	}
-	created, err := time.Parse(time.RFC3339Nano, createdAt)
-	if err != nil {
-		if created, err = time.Parse(time.RFC3339, createdAt); err != nil {
-			return 0
-		}
-	}
-	if discoveredAt.IsZero() {
-		discoveredAt = time.Now()
-	}
-	if d := discoveredAt.Sub(created); d > 0 {
-		return d
-	}
-	return 0
 }
 
 // forwardQianfanVideoContent proxies the CDN download of a completed task. The

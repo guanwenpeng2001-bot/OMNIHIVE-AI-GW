@@ -159,32 +159,7 @@ func (r VolcengineMediaRequestInfo) HasInputImage() bool {
 
 // ModerationBody renders the prompt/reference media for the shared security audit.
 func (r VolcengineMediaRequestInfo) ModerationBody() []byte {
-	payload := map[string]any{}
-	if prompt := strings.TrimSpace(r.Prompt); prompt != "" {
-		payload["prompt"] = prompt
-	}
-	images := make([]map[string]string, 0, len(r.InputImageURLs)+len(r.Uploads))
-	for _, imageURL := range r.InputImageURLs {
-		if imageURL = strings.TrimSpace(imageURL); imageURL != "" {
-			images = append(images, map[string]string{"image_url": imageURL})
-		}
-	}
-	for _, upload := range r.Uploads {
-		if dataURL := upload.ModerationDataURL(); dataURL != "" {
-			images = append(images, map[string]string{"image_url": dataURL})
-		}
-	}
-	if len(images) > 0 {
-		payload["images"] = images
-	}
-	if len(payload) == 0 {
-		return nil
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return nil
-	}
-	return body
+	return mediaModerationBody(r.Prompt, r.InputImageURLs, r.Uploads)
 }
 
 func ParseVolcengineMediaRequest(contentType string, body []byte) VolcengineMediaRequestInfo {
@@ -405,41 +380,6 @@ func extractVolcengineBusinessError(respBody []byte) *VolcengineBusinessError {
 	return nil
 }
 
-// volcengineHTTPStatusFailoverable reports whether another account may
-// legitimately succeed: account-scoped auth/quota failures and transient limits
-// move to the next account; request-scoped validation failures do not.
-func volcengineHTTPStatusFailoverable(statusCode int) bool {
-	switch {
-	case statusCode == http.StatusUnauthorized,
-		statusCode == http.StatusPaymentRequired,
-		statusCode == http.StatusTooManyRequests,
-		statusCode == http.StatusRequestTimeout,
-		statusCode >= 500:
-		return true
-	default:
-		return false
-	}
-}
-
-func volcengineActionErrorType(statusCode int) string {
-	switch statusCode {
-	case http.StatusBadRequest:
-		return "invalid_request_error"
-	case http.StatusNotFound:
-		return "not_found_error"
-	case http.StatusTooManyRequests:
-		return "rate_limit_error"
-	case http.StatusUnauthorized:
-		return "authentication_error"
-	case http.StatusForbidden:
-		return "permission_error"
-	case http.StatusPaymentRequired:
-		return "billing_error"
-	default:
-		return "upstream_error"
-	}
-}
-
 // handleVolcengineActionErrorResponse processes HTTP-level Ark failures: ops
 // event, configurable passthrough, failover classification.
 func (s *OpenAIGatewayService) handleVolcengineActionErrorResponse(
@@ -472,21 +412,21 @@ func (s *OpenAIGatewayService) handleVolcengineActionErrorResponse(
 		http.StatusBadGateway, "upstream_error", "Upstream request failed",
 	); matched {
 		MarkResponseCommitted(c)
-		writeVolcengineActionErrorResponse(c, status, errType, errMsg)
+		writeMediaActionErrorResponse(c, status, errType, errMsg)
 		return nil, fmt.Errorf("volcengine upstream error: %d (passthrough rule matched) message=%s", resp.StatusCode, upstreamMsg)
 	}
 	if !account.ShouldHandleErrorCode(resp.StatusCode) {
-		appendVolcengineUpstreamErrorEvent(c, account, resp.StatusCode, requestIDHeader, "http_error", upstreamMsg, upstreamDetail)
+		appendMediaActionUpstreamErrorEvent(c, account, resp.StatusCode, requestIDHeader, "http_error", upstreamMsg, upstreamDetail)
 		MarkResponseCommitted(c)
-		writeVolcengineActionErrorResponse(c, http.StatusInternalServerError, "upstream_error", "Upstream gateway error")
+		writeMediaActionErrorResponse(c, http.StatusInternalServerError, "upstream_error", "Upstream gateway error")
 		return nil, fmt.Errorf("volcengine upstream error: %d (not in custom error codes) message=%s", resp.StatusCode, upstreamMsg)
 	}
 
 	kind := "http_error"
-	if volcengineHTTPStatusFailoverable(resp.StatusCode) {
+	if mediaActionHTTPStatusFailoverable(resp.StatusCode) {
 		kind = "failover"
 	}
-	appendVolcengineUpstreamErrorEvent(c, account, resp.StatusCode, requestIDHeader, kind, upstreamMsg, upstreamDetail)
+	appendMediaActionUpstreamErrorEvent(c, account, resp.StatusCode, requestIDHeader, kind, upstreamMsg, upstreamDetail)
 	if kind == "failover" {
 		return nil, &UpstreamFailoverError{
 			StatusCode:             resp.StatusCode,
@@ -496,35 +436,8 @@ func (s *OpenAIGatewayService) handleVolcengineActionErrorResponse(
 		}
 	}
 	MarkResponseCommitted(c)
-	writeVolcengineActionErrorResponse(c, resp.StatusCode, volcengineActionErrorType(resp.StatusCode), upstreamMsg)
+	writeMediaActionErrorResponse(c, resp.StatusCode, mediaActionErrorType(resp.StatusCode), upstreamMsg)
 	return nil, fmt.Errorf("volcengine upstream error: %d %s", resp.StatusCode, upstreamMsg)
-}
-
-func appendVolcengineUpstreamErrorEvent(c *gin.Context, account *Account, statusCode int, requestIDHeader, kind, message, detail string) {
-	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
-		ProxyID:            opsUpstreamProxyID(account),
-		ProxyName:          opsUpstreamProxyName(account),
-		Platform:           account.Platform,
-		AccountID:          account.ID,
-		AccountName:        account.Name,
-		UpstreamStatusCode: statusCode,
-		UpstreamRequestID:  requestIDHeader,
-		Kind:               kind,
-		Message:            message,
-		Detail:             detail,
-	})
-}
-
-func writeVolcengineActionErrorResponse(c *gin.Context, statusCode int, errType, message string) {
-	if c == nil || c.Writer == nil || c.Writer.Written() {
-		return
-	}
-	c.JSON(statusCode, gin.H{
-		"error": gin.H{
-			"type":    strings.TrimSpace(errType),
-			"message": strings.TrimSpace(message),
-		},
-	})
 }
 
 func writeVolcengineActionJSONResponse(c *gin.Context, status int, body []byte) {
@@ -786,14 +699,6 @@ func VolcengineVideoPendingCreatedAtNow() string {
 	return time.Now().UTC().Format(time.RFC3339Nano)
 }
 
-func volcengineVideoPendingBillingKey(taskID string, userID, apiKeyID int64) string {
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" || userID <= 0 || apiKeyID <= 0 {
-		return ""
-	}
-	return fmt.Sprintf("volcengine:%d:%d:%s", userID, apiKeyID, taskID)
-}
-
 func volcengineVideoPendingBillingTTL() time.Duration { return 24 * time.Hour }
 func volcengineVideoBilledClaimTTL() time.Duration    { return 48 * time.Hour }
 
@@ -883,7 +788,7 @@ func (s *OpenAIGatewayService) StoreVolcengineVideoPendingBilling(
 	if s == nil || s.cache == nil {
 		return fmt.Errorf("volcengine video pending billing cache is unavailable")
 	}
-	key := volcengineVideoPendingBillingKey(taskID, userID, apiKeyID)
+	key := mediaTaskPendingBillingKey("volcengine:", taskID, userID, apiKeyID)
 	if key == "" {
 		return fmt.Errorf("volcengine video pending billing key is invalid")
 	}
@@ -917,7 +822,7 @@ func (s *OpenAIGatewayService) LoadVolcengineVideoPendingBilling(
 	if s == nil || s.cache == nil {
 		return nil, fmt.Errorf("volcengine video pending billing cache is unavailable")
 	}
-	key := volcengineVideoPendingBillingKey(taskID, userID, apiKeyID)
+	key := mediaTaskPendingBillingKey("volcengine:", taskID, userID, apiKeyID)
 	if key == "" {
 		return nil, fmt.Errorf("volcengine video pending billing key is invalid")
 	}
@@ -942,7 +847,7 @@ func (s *OpenAIGatewayService) ClaimVolcengineVideoBilling(
 	if s == nil || s.cache == nil {
 		return false, fmt.Errorf("volcengine video billing claim cache is unavailable")
 	}
-	key := volcengineVideoPendingBillingKey(taskID, userID, apiKeyID)
+	key := mediaTaskPendingBillingKey("volcengine:", taskID, userID, apiKeyID)
 	if key == "" {
 		return false, fmt.Errorf("volcengine video billing claim key is invalid")
 	}
@@ -958,7 +863,7 @@ func (s *OpenAIGatewayService) ReleaseVolcengineVideoBilling(
 	if s == nil || s.cache == nil {
 		return fmt.Errorf("volcengine video billing claim cache is unavailable")
 	}
-	key := volcengineVideoPendingBillingKey(taskID, userID, apiKeyID)
+	key := mediaTaskPendingBillingKey("volcengine:", taskID, userID, apiKeyID)
 	if key == "" {
 		return fmt.Errorf("volcengine video billing claim key is invalid")
 	}
@@ -982,13 +887,7 @@ func StableVolcengineVideoBillingRequestID(taskID string) string {
 // IsVolcengineVideoStatusBillable matches the Ark success shape:
 // status == "succeeded" AND non-empty content.video_url.
 func IsVolcengineVideoStatusBillable(statusBody []byte) bool {
-	if len(statusBody) == 0 || !gjson.ValidBytes(statusBody) {
-		return false
-	}
-	if !strings.EqualFold(strings.TrimSpace(gjson.GetBytes(statusBody, "status").String()), "succeeded") {
-		return false
-	}
-	return strings.TrimSpace(gjson.GetBytes(statusBody, "content.video_url").String()) != ""
+	return mediaVideoSucceededWithURL(statusBody)
 }
 
 // ExtractVolcengineVideoBillingFromStatusBody builds usage units from an Ark
@@ -1075,12 +974,9 @@ func rewriteVolcengineVideoContentURL(body []byte, proxyURL string) []byte {
 }
 
 func volcengineVideoContentProxyURL(c *gin.Context, taskID string) string {
-	if c == nil || c.Request == nil || c.Request.URL == nil || strings.TrimSpace(taskID) == "" {
-		return ""
-	}
-	pathPrefix := ""
-	if strings.HasPrefix(c.Request.URL.Path, "/v1/") {
-		pathPrefix = "/v1"
-	}
-	return pathPrefix + "/videos/" + url.PathEscape(strings.Trim(taskID, "/")) + "/content"
+	return mediaVideoContentProxyURL(c, taskID)
+}
+
+func writeVolcengineActionErrorResponse(c *gin.Context, statusCode int, errType, message string) {
+	writeMediaActionErrorResponse(c, statusCode, errType, message)
 }

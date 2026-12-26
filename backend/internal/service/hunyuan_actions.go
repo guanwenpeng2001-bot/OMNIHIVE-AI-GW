@@ -228,15 +228,7 @@ type HunyuanActionRequestInfo struct {
 // ModerationBody normalizes an image generation prompt into the OpenAI images
 // moderation shape so the shared extractor can read it.
 func (r HunyuanActionRequestInfo) ModerationBody() []byte {
-	prompt := strings.TrimSpace(r.InputText)
-	if prompt == "" {
-		return nil
-	}
-	body, err := json.Marshal(map[string]any{"prompt": prompt})
-	if err != nil {
-		return nil
-	}
-	return body
+	return mediaModerationBody(r.InputText, nil, nil)
 }
 
 // ParseHunyuanActionRequest reads the inbound request facts. The body is always
@@ -394,14 +386,6 @@ func HunyuanTaskSessionHash(taskID string, userID, apiKeyID int64) string {
 	return "hunyuan-task:" + DeriveSessionHashFromSeed(fmt.Sprintf("%d:%d:%s", userID, apiKeyID, taskID))
 }
 
-func hunyuanTaskPendingBillingKey(taskID string, userID, apiKeyID int64) string {
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" || userID <= 0 || apiKeyID <= 0 {
-		return ""
-	}
-	return fmt.Sprintf("%d:%d:%s", userID, apiKeyID, taskID)
-}
-
 func hunyuanTaskPendingBillingTTL() time.Duration { return 24 * time.Hour }
 
 func hunyuanTaskBilledClaimTTL() time.Duration { return 48 * time.Hour }
@@ -472,7 +456,7 @@ func (s *OpenAIGatewayService) StoreHunyuanTaskPendingBilling(ctx context.Contex
 	if s == nil || s.cache == nil {
 		return errors.New("hunyuan pending billing cache is unavailable")
 	}
-	key := hunyuanTaskPendingBillingKey(taskID, userID, apiKeyID)
+	key := mediaTaskPendingBillingKey("", taskID, userID, apiKeyID)
 	if key == "" {
 		return errors.New("hunyuan pending billing key is invalid")
 	}
@@ -501,7 +485,7 @@ func (s *OpenAIGatewayService) LoadHunyuanTaskPendingBilling(ctx context.Context
 	if s == nil || s.cache == nil {
 		return nil, errors.New("hunyuan pending billing cache is unavailable")
 	}
-	key := hunyuanTaskPendingBillingKey(taskID, userID, apiKeyID)
+	key := mediaTaskPendingBillingKey("", taskID, userID, apiKeyID)
 	if key == "" {
 		return nil, errors.New("hunyuan pending billing key is invalid")
 	}
@@ -522,7 +506,7 @@ func (s *OpenAIGatewayService) ClaimHunyuanTaskBilling(ctx context.Context, task
 	if s == nil || s.cache == nil {
 		return false, errors.New("hunyuan billing claim cache is unavailable")
 	}
-	key := hunyuanTaskPendingBillingKey(taskID, userID, apiKeyID)
+	key := mediaTaskPendingBillingKey("", taskID, userID, apiKeyID)
 	if key == "" {
 		return false, errors.New("hunyuan billing claim key is invalid")
 	}
@@ -535,7 +519,7 @@ func (s *OpenAIGatewayService) ReleaseHunyuanTaskBilling(ctx context.Context, ta
 	if s == nil || s.cache == nil {
 		return errors.New("hunyuan billing claim cache is unavailable")
 	}
-	key := hunyuanTaskPendingBillingKey(taskID, userID, apiKeyID)
+	key := mediaTaskPendingBillingKey("", taskID, userID, apiKeyID)
 	if key == "" {
 		return errors.New("hunyuan billing claim key is invalid")
 	}
@@ -569,32 +553,6 @@ func StableHunyuanAudioBillingRequestID(upstreamRequestID string) string {
 	return "hunyuan_audio:" + upstreamRequestID
 }
 
-// hunyuanVideoResolutionFromSize maps a documented Hy-Image/video size onto the
-// shared billing resolution tiers; 4K-class sizes cap at the top tier instead of
-// defaulting to the bottom one.
-func hunyuanVideoResolutionFromSize(size string) string {
-	size = strings.ToLower(strings.TrimSpace(size))
-	if size == "" {
-		return ""
-	}
-	var width, height int
-	if _, err := fmt.Sscanf(size, "%dx%d", &width, &height); err != nil || width <= 0 || height <= 0 {
-		return ""
-	}
-	shortSide := width
-	if height < shortSide {
-		shortSide = height
-	}
-	switch {
-	case shortSide <= 480:
-		return VideoBillingResolution480P
-	case shortSide <= 720:
-		return VideoBillingResolution720P
-	default:
-		return VideoBillingResolution1080P
-	}
-}
-
 // BuildHunyuanTaskPendingBilling snapshots submit-time billing evidence. Video
 // tasks need resolution and duration because the documented status body carries
 // neither; the request may carry explicit values, so request evidence wins and
@@ -611,7 +569,7 @@ func BuildHunyuanTaskPendingBilling(requestInfo HunyuanActionRequestInfo, billin
 	if requestInfo.Endpoint == HunyuanEndpointVideoGeneration || requestInfo.Endpoint == HunyuanEndpointVideoScene {
 		resolution := strings.TrimSpace(requestInfo.Resolution)
 		if resolution == "" {
-			resolution = hunyuanVideoResolutionFromSize(requestInfo.Size)
+			resolution = mediaVideoResolutionFromSize(requestInfo.Size)
 		}
 		if resolution == "" {
 			// The documented hy-video-v1.5 output is fixed 720p, so an omitted
@@ -654,7 +612,7 @@ func MergeHunyuanTaskPendingBilling(result *OpenAIForwardResult, pending *Hunyua
 		if pending.VideoDurationSeconds > 0 {
 			merged.VideoDurationSeconds = NormalizeVideoBillingDurationSecondsOrDefault(pending.VideoDurationSeconds)
 		}
-		if e2e := hunyuanTaskE2EDuration(pending.CreatedAt, time.Now()); e2e > 0 {
+		if e2e := mediaTaskE2EDuration(pending.CreatedAt, time.Now()); e2e > 0 {
 			merged.Duration = e2e
 		}
 	}
@@ -662,26 +620,6 @@ func MergeHunyuanTaskPendingBilling(result *OpenAIForwardResult, pending *Hunyua
 		merged.RequestID = StableHunyuanVideoBillingRequestID(firstNonEmpty(merged.ResponseID, taskID))
 	}
 	return &merged
-}
-
-func hunyuanTaskE2EDuration(createdAt string, discoveredAt time.Time) time.Duration {
-	createdAt = strings.TrimSpace(createdAt)
-	if createdAt == "" {
-		return 0
-	}
-	created, err := time.Parse(time.RFC3339Nano, createdAt)
-	if err != nil {
-		if created, err = time.Parse(time.RFC3339, createdAt); err != nil {
-			return 0
-		}
-	}
-	if discoveredAt.IsZero() {
-		discoveredAt = time.Now()
-	}
-	if d := discoveredAt.Sub(created); d > 0 {
-		return d
-	}
-	return 0
 }
 
 // hunyuanResponseTokenTotal reads the documented usage counters. TokenHub mixes
@@ -948,7 +886,7 @@ func (s *OpenAIGatewayService) ForwardHunyuanAction(
 		}
 	}
 	if endpoint == HunyuanEndpointVideoTask {
-		respBody = rewriteHunyuanVideoContentURLs(respBody, taskID, hunyuanVideoContentProxyURL(c, taskID))
+		respBody = rewriteHunyuanVideoContentURLs(respBody, taskID, mediaVideoContentProxyURL(c, taskID))
 	}
 
 	writeGrokMediaResponse(c, resp, respBody, s.responseHeaderFilter)
@@ -1122,18 +1060,6 @@ func rewriteHunyuanVideoContentURLs(body []byte, taskID, proxyURL string) []byte
 		}
 	}
 	return out
-}
-
-// hunyuanVideoContentProxyURL builds the client-facing gateway content URL.
-func hunyuanVideoContentProxyURL(c *gin.Context, taskID string) string {
-	if c == nil || c.Request == nil || c.Request.URL == nil || strings.TrimSpace(taskID) == "" {
-		return ""
-	}
-	pathPrefix := ""
-	if strings.HasPrefix(c.Request.URL.Path, "/v1/") {
-		pathPrefix = "/v1"
-	}
-	return pathPrefix + "/videos/" + url.PathEscape(strings.Trim(taskID, "/")) + "/content"
 }
 
 // --- TokenHub error classification ---

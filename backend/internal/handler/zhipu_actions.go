@@ -2,7 +2,6 @@ package handler
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -181,7 +180,7 @@ func (h *OpenAIGatewayHandler) handleZhipuAction(c *gin.Context, endpoint servic
 	}
 	if endpoint == service.ZhipuEndpointAudioSpeech && strings.TrimSpace(requestInfo.InputText) != "" {
 		// Moderation extractors see chat messages; synthesize one from the spoken text.
-		auditBody := zhipuTTSAuditBody(requestInfo.InputText)
+		auditBody := mediaSpeechAuditBody(requestInfo.InputText)
 		auditModel := requestModel
 		if auditModel == "" {
 			auditModel = "glm-tts"
@@ -395,7 +394,7 @@ func (h *OpenAIGatewayHandler) handleZhipuAction(c *gin.Context, endpoint servic
 					return
 				}
 				if failoverErr.ShouldReportAccountScheduleFailure() {
-					h.gatewayService.ReportOpenAIAccountScheduleResult(account, zhipuActionScheduleModel(account, requestModel, result), false, nil)
+					h.gatewayService.ReportOpenAIAccountScheduleResult(account, mediaActionScheduleModel(account, requestModel, result), false, nil)
 				}
 				if c.Writer.Size() != writerSizeBeforeForward {
 					h.handleFailoverExhausted(c, failoverErr, true)
@@ -424,7 +423,7 @@ func (h *OpenAIGatewayHandler) handleZhipuAction(c *gin.Context, endpoint servic
 				)
 				continue
 			}
-			h.gatewayService.ReportOpenAIAccountScheduleResult(account, zhipuActionScheduleModel(account, requestModel, result), false, nil)
+			h.gatewayService.ReportOpenAIAccountScheduleResult(account, mediaActionScheduleModel(account, requestModel, result), false, nil)
 			if !service.IsResponseCommitted(c) && c.Writer.Size() == writerSizeBeforeForward {
 				h.errorResponse(c, http.StatusBadGateway, "upstream_error", "Upstream request failed")
 			}
@@ -435,7 +434,7 @@ func (h *OpenAIGatewayHandler) handleZhipuAction(c *gin.Context, endpoint servic
 			return
 		}
 
-		h.gatewayService.ReportOpenAIAccountScheduleResult(account, zhipuActionScheduleModel(account, requestModel, result), true, nil)
+		h.gatewayService.ReportOpenAIAccountScheduleResult(account, mediaActionScheduleModel(account, requestModel, result), true, nil)
 		if endpoint.IsVideoCreateRequest() && result != nil && strings.TrimSpace(result.ResponseID) != "" {
 			if err := h.gatewayService.BindZhipuVideoTaskAccount(
 				requestCtx, apiKey.GroupID, result.ResponseID, subject.UserID, apiKey.ID, account.ID,
@@ -452,7 +451,7 @@ func (h *OpenAIGatewayHandler) handleZhipuAction(c *gin.Context, endpoint servic
 			// silently underprices the deferred completion).
 			pending := service.BuildZhipuVideoPendingBilling(
 				requestInfo,
-				zhipuFirstNonEmpty(result.BillingModel, requestModel),
+				firstNonEmptyString(result.BillingModel, requestModel),
 				result.UpstreamModel,
 				clientRequestedModel(c, requestModel),
 				videoCreateStartedAt,
@@ -525,7 +524,7 @@ func (h *OpenAIGatewayHandler) prepareZhipuVideoCompletionBilling(
 	if statusResult.VideoCount <= 0 {
 		return nil
 	}
-	taskID = strings.TrimSpace(zhipuFirstNonEmpty(taskID, statusResult.ResponseID))
+	taskID = strings.TrimSpace(firstNonEmptyString(taskID, statusResult.ResponseID))
 	if taskID == "" {
 		return nil
 	}
@@ -553,7 +552,7 @@ func (h *OpenAIGatewayHandler) prepareZhipuVideoCompletionBilling(
 	merged.VideoCount = 1
 	merged.ImageCount = 0
 	merged.RequestID = service.StableZhipuVideoBillingRequestID(taskID)
-	merged.ResponseID = zhipuFirstNonEmpty(merged.ResponseID, taskID)
+	merged.ResponseID = firstNonEmptyString(merged.ResponseID, taskID)
 	return merged
 }
 
@@ -587,8 +586,8 @@ func (h *OpenAIGatewayHandler) recordZhipuActionUsage(
 	}
 	videoTaskID := ""
 	if result != nil && result.VideoCount > 0 {
-		videoTaskID = strings.TrimSpace(zhipuFirstNonEmpty(taskID, result.ResponseID))
-		if stable := service.StableZhipuVideoBillingRequestID(zhipuFirstNonEmpty(result.ResponseID, taskID)); stable != "" {
+		videoTaskID = strings.TrimSpace(firstNonEmptyString(taskID, result.ResponseID))
+		if stable := service.StableZhipuVideoBillingRequestID(firstNonEmptyString(result.ResponseID, taskID)); stable != "" {
 			result.RequestID = stable
 		}
 		if len(body) == 0 && videoTaskID != "" {
@@ -637,36 +636,6 @@ func (h *OpenAIGatewayHandler) recordZhipuActionUsage(
 			).Error("zhipu_action.record_usage_failed", zap.Error(err))
 		}
 	})
-}
-
-func zhipuActionScheduleModel(account *service.Account, requestModel string, result *service.OpenAIForwardResult) string {
-	if result != nil && strings.TrimSpace(result.UpstreamModel) != "" {
-		return result.UpstreamModel
-	}
-	if account == nil {
-		return strings.TrimSpace(requestModel)
-	}
-	return account.GetMappedModel(requestModel)
-}
-
-func zhipuFirstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if s := strings.TrimSpace(v); s != "" {
-			return s
-		}
-	}
-	return ""
-}
-
-func zhipuTTSAuditBody(input string) []byte {
-	payload := map[string]any{
-		"messages": []map[string]any{{"role": "user", "content": input}},
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return nil
-	}
-	return body
 }
 
 // ZhipuRealtime exposes GLM-Realtime over WebSocket (wss /paas/v4/realtime).

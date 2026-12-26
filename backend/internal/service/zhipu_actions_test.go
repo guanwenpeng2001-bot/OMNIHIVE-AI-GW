@@ -803,8 +803,8 @@ func TestZhipuRealtimeEventHasAudio(t *testing.T) {
 
 func TestZhipuVideoContentProxyURL(t *testing.T) {
 	c, _ := zhipuActionTestContext(t, http.MethodGet, "/v1/videos/task-1", nil)
-	require.Equal(t, "/v1/videos/task-1/content", zhipuVideoContentProxyURL(c, "task-1"))
+	require.Equal(t, "/v1/videos/task-1/content", mediaVideoContentProxyURL(c, "task-1"))
 
 	c2, _ := zhipuActionTestContext(t, http.MethodGet, "/videos/task-1", nil)
-	require.Equal(t, "/videos/task-1/content", zhipuVideoContentProxyURL(c2, "task-1"))
+	require.Equal(t, "/videos/task-1/content", mediaVideoContentProxyURL(c2, "task-1"))
 }

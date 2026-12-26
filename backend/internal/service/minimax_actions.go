@@ -128,32 +128,7 @@ func (r MiniMaxMediaRequestInfo) HasInputImage() bool {
 
 // ModerationBody renders the prompt/reference image for the shared security audit.
 func (r MiniMaxMediaRequestInfo) ModerationBody() []byte {
-	payload := map[string]any{}
-	if prompt := strings.TrimSpace(r.Prompt); prompt != "" {
-		payload["prompt"] = prompt
-	}
-	images := make([]map[string]string, 0, len(r.InputImageURLs)+len(r.Uploads))
-	for _, imageURL := range r.InputImageURLs {
-		if imageURL = strings.TrimSpace(imageURL); imageURL != "" {
-			images = append(images, map[string]string{"image_url": imageURL})
-		}
-	}
-	for _, upload := range r.Uploads {
-		if dataURL := upload.ModerationDataURL(); dataURL != "" {
-			images = append(images, map[string]string{"image_url": dataURL})
-		}
-	}
-	if len(images) > 0 {
-		payload["images"] = images
-	}
-	if len(payload) == 0 {
-		return nil
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return nil
-	}
-	return body
+	return mediaModerationBody(r.Prompt, r.InputImageURLs, r.Uploads)
 }
 
 func ParseMiniMaxMediaRequest(contentType string, body []byte) MiniMaxMediaRequestInfo {
@@ -382,40 +357,6 @@ func (e *MiniMaxBusinessError) failoverable() bool {
 	}
 }
 
-// minimaxHTTPStatusFailoverable mirrors the failover policy for the
-// OpenAI-style error envelopes used by video V2 and STT.
-func minimaxHTTPStatusFailoverable(statusCode int) bool {
-	switch {
-	case statusCode == http.StatusUnauthorized,
-		statusCode == http.StatusPaymentRequired,
-		statusCode == http.StatusTooManyRequests,
-		statusCode == http.StatusRequestTimeout,
-		statusCode >= 500:
-		return true
-	default:
-		return false
-	}
-}
-
-func minimaxActionErrorType(statusCode int) string {
-	switch statusCode {
-	case http.StatusBadRequest:
-		return "invalid_request_error"
-	case http.StatusNotFound:
-		return "not_found_error"
-	case http.StatusTooManyRequests:
-		return "rate_limit_error"
-	case http.StatusUnauthorized:
-		return "authentication_error"
-	case http.StatusForbidden:
-		return "permission_error"
-	case http.StatusPaymentRequired:
-		return "billing_error"
-	default:
-		return "upstream_error"
-	}
-}
-
 // handleMiniMaxActionErrorResponse processes HTTP-level failures from MiniMax
 // media/voice endpoints: ops event, configurable passthrough, failover classification.
 func (s *OpenAIGatewayService) handleMiniMaxActionErrorResponse(
@@ -445,21 +386,21 @@ func (s *OpenAIGatewayService) handleMiniMaxActionErrorResponse(
 		http.StatusBadGateway, "upstream_error", "Upstream request failed",
 	); matched {
 		MarkResponseCommitted(c)
-		writeMiniMaxActionErrorResponse(c, status, errType, errMsg)
+		writeMediaActionErrorResponse(c, status, errType, errMsg)
 		return nil, fmt.Errorf("minimax upstream error: %d (passthrough rule matched) message=%s", resp.StatusCode, upstreamMsg)
 	}
 	if !account.ShouldHandleErrorCode(resp.StatusCode) {
-		appendMiniMaxUpstreamErrorEvent(c, account, resp.StatusCode, requestIDHeader, "http_error", upstreamMsg, upstreamDetail)
+		appendMediaActionUpstreamErrorEvent(c, account, resp.StatusCode, requestIDHeader, "http_error", upstreamMsg, upstreamDetail)
 		MarkResponseCommitted(c)
-		writeMiniMaxActionErrorResponse(c, http.StatusInternalServerError, "upstream_error", "Upstream gateway error")
+		writeMediaActionErrorResponse(c, http.StatusInternalServerError, "upstream_error", "Upstream gateway error")
 		return nil, fmt.Errorf("minimax upstream error: %d (not in custom error codes) message=%s", resp.StatusCode, upstreamMsg)
 	}
 
 	kind := "http_error"
-	if minimaxHTTPStatusFailoverable(resp.StatusCode) {
+	if mediaActionHTTPStatusFailoverable(resp.StatusCode) {
 		kind = "failover"
 	}
-	appendMiniMaxUpstreamErrorEvent(c, account, resp.StatusCode, requestIDHeader, kind, upstreamMsg, upstreamDetail)
+	appendMediaActionUpstreamErrorEvent(c, account, resp.StatusCode, requestIDHeader, kind, upstreamMsg, upstreamDetail)
 	if kind == "failover" {
 		return nil, &UpstreamFailoverError{
 			StatusCode:             resp.StatusCode,
@@ -469,23 +410,8 @@ func (s *OpenAIGatewayService) handleMiniMaxActionErrorResponse(
 		}
 	}
 	MarkResponseCommitted(c)
-	writeMiniMaxActionErrorResponse(c, resp.StatusCode, minimaxActionErrorType(resp.StatusCode), upstreamMsg)
+	writeMediaActionErrorResponse(c, resp.StatusCode, mediaActionErrorType(resp.StatusCode), upstreamMsg)
 	return nil, fmt.Errorf("minimax upstream error: %d %s", resp.StatusCode, upstreamMsg)
-}
-
-func appendMiniMaxUpstreamErrorEvent(c *gin.Context, account *Account, statusCode int, requestIDHeader, kind, message, detail string) {
-	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
-		ProxyID:            opsUpstreamProxyID(account),
-		ProxyName:          opsUpstreamProxyName(account),
-		Platform:           account.Platform,
-		AccountID:          account.ID,
-		AccountName:        account.Name,
-		UpstreamStatusCode: statusCode,
-		UpstreamRequestID:  requestIDHeader,
-		Kind:               kind,
-		Message:            message,
-		Detail:             detail,
-	})
 }
 
 // writeMiniMaxActionBusinessError renders a base_resp business failure to the client.
@@ -494,19 +420,7 @@ func writeMiniMaxActionBusinessError(c *gin.Context, businessErr *MiniMaxBusines
 		return
 	}
 	MarkResponseCommitted(c)
-	writeMiniMaxActionErrorResponse(c, businessErr.httpStatus(), minimaxActionErrorType(businessErr.httpStatus()), businessErr.Message)
-}
-
-func writeMiniMaxActionErrorResponse(c *gin.Context, statusCode int, errType, message string) {
-	if c == nil || c.Writer == nil || c.Writer.Written() {
-		return
-	}
-	c.JSON(statusCode, gin.H{
-		"error": gin.H{
-			"type":    strings.TrimSpace(errType),
-			"message": strings.TrimSpace(message),
-		},
-	})
+	writeMediaActionErrorResponse(c, businessErr.httpStatus(), mediaActionErrorType(businessErr.httpStatus()), businessErr.Message)
 }
 
 // ---------------------------------------------------------------------------
@@ -749,14 +663,6 @@ func MiniMaxVideoPendingCreatedAtNow() string {
 	return time.Now().UTC().Format(time.RFC3339Nano)
 }
 
-func minimaxVideoPendingBillingKey(taskID string, userID, apiKeyID int64) string {
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" || userID <= 0 || apiKeyID <= 0 {
-		return ""
-	}
-	return fmt.Sprintf("minimax:%d:%d:%s", userID, apiKeyID, taskID)
-}
-
 func minimaxVideoPendingBillingTTL() time.Duration { return 24 * time.Hour }
 func minimaxVideoBilledClaimTTL() time.Duration    { return 48 * time.Hour }
 
@@ -846,7 +752,7 @@ func (s *OpenAIGatewayService) StoreMiniMaxVideoPendingBilling(
 	if s == nil || s.cache == nil {
 		return fmt.Errorf("minimax video pending billing cache is unavailable")
 	}
-	key := minimaxVideoPendingBillingKey(taskID, userID, apiKeyID)
+	key := mediaTaskPendingBillingKey("minimax:", taskID, userID, apiKeyID)
 	if key == "" {
 		return fmt.Errorf("minimax video pending billing key is invalid")
 	}
@@ -880,7 +786,7 @@ func (s *OpenAIGatewayService) LoadMiniMaxVideoPendingBilling(
 	if s == nil || s.cache == nil {
 		return nil, fmt.Errorf("minimax video pending billing cache is unavailable")
 	}
-	key := minimaxVideoPendingBillingKey(taskID, userID, apiKeyID)
+	key := mediaTaskPendingBillingKey("minimax:", taskID, userID, apiKeyID)
 	if key == "" {
 		return nil, fmt.Errorf("minimax video pending billing key is invalid")
 	}
@@ -905,7 +811,7 @@ func (s *OpenAIGatewayService) ClaimMiniMaxVideoBilling(
 	if s == nil || s.cache == nil {
 		return false, fmt.Errorf("minimax video billing claim cache is unavailable")
 	}
-	key := minimaxVideoPendingBillingKey(taskID, userID, apiKeyID)
+	key := mediaTaskPendingBillingKey("minimax:", taskID, userID, apiKeyID)
 	if key == "" {
 		return false, fmt.Errorf("minimax video billing claim key is invalid")
 	}
@@ -921,7 +827,7 @@ func (s *OpenAIGatewayService) ReleaseMiniMaxVideoBilling(
 	if s == nil || s.cache == nil {
 		return fmt.Errorf("minimax video billing claim cache is unavailable")
 	}
-	key := minimaxVideoPendingBillingKey(taskID, userID, apiKeyID)
+	key := mediaTaskPendingBillingKey("minimax:", taskID, userID, apiKeyID)
 	if key == "" {
 		return fmt.Errorf("minimax video billing claim key is invalid")
 	}
@@ -1082,7 +988,7 @@ func (s *OpenAIGatewayService) ForwardMiniMaxMedia(
 		return nil, fmt.Errorf("unsupported minimax media endpoint: %s", endpoint)
 	}
 	if err != nil {
-		writeMiniMaxActionErrorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		writeMediaActionErrorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
 	}
 
@@ -1174,7 +1080,7 @@ func (s *OpenAIGatewayService) ForwardMiniMaxMedia(
 			VideoDurationSeconds: requestInfo.DurationSeconds,
 		}, nil
 	case MiniMaxMediaEndpointVideoStatus:
-		respBody = rewriteMiniMaxVideoContentURL(respBody, minimaxVideoContentProxyURL(c, taskID))
+		respBody = rewriteMiniMaxVideoContentURL(respBody, mediaVideoContentProxyURL(c, taskID))
 		writeMiniMaxActionJSONResponse(c, http.StatusOK, respBody)
 		result := &OpenAIForwardResult{
 			RequestID: requestIDHeader,
@@ -1255,7 +1161,7 @@ func (s *OpenAIGatewayService) forwardMiniMaxVideoContent(
 	if contentURL == "" {
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 		MarkResponseCommitted(c)
-		writeMiniMaxActionErrorResponse(c, http.StatusConflict, "invalid_request_error", "Video content is not available yet")
+		writeMediaActionErrorResponse(c, http.StatusConflict, "invalid_request_error", "Video content is not available yet")
 		return nil, fmt.Errorf("minimax video task %s has no content url", strings.TrimSpace(taskID))
 	}
 
@@ -1330,17 +1236,6 @@ func rewriteMiniMaxVideoContentURL(body []byte, proxyURL string) []byte {
 		return body
 	}
 	return rewritten
-}
-
-func minimaxVideoContentProxyURL(c *gin.Context, taskID string) string {
-	if c == nil || c.Request == nil || c.Request.URL == nil || strings.TrimSpace(taskID) == "" {
-		return ""
-	}
-	pathPrefix := ""
-	if strings.HasPrefix(c.Request.URL.Path, "/v1/") {
-		pathPrefix = "/v1"
-	}
-	return pathPrefix + "/videos/" + url.PathEscape(strings.Trim(taskID, "/")) + "/content"
 }
 
 func writeMiniMaxActionJSONResponse(c *gin.Context, status int, body []byte) {
@@ -1578,7 +1473,7 @@ func (s *OpenAIGatewayService) forwardMiniMaxTTS(
 	}
 	upstreamBody, err := buildMiniMaxTTSBody(body, upstreamModel)
 	if err != nil {
-		writeMiniMaxActionErrorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		writeMediaActionErrorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
 	}
 	targetURL := buildMiniMaxActionURL(account, "/v1/t2a_v2")
@@ -1752,7 +1647,7 @@ func (s *OpenAIGatewayService) forwardMiniMaxSTT(
 	}
 	upstreamBody, upstreamContentType, language, err := buildMiniMaxSTTMultipart(contentType, body, upstreamModel)
 	if err != nil {
-		writeMiniMaxActionErrorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		writeMediaActionErrorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
 	}
 	extraHeaders := map[string]string{"Accept": "application/json, text/event-stream, text/plain, text/vtt"}
@@ -1833,7 +1728,7 @@ func (s *OpenAIGatewayService) forwardMiniMaxCustomVoices(
 	if len(parts) == 3 && parts[2] == "audio" {
 		// Official docs expose no voice-sample download endpoint.
 		err := fmt.Errorf("voice audio download is not available on MiniMax")
-		writeMiniMaxActionErrorResponse(c, http.StatusBadRequest, "action_not_implemented", err.Error())
+		writeMediaActionErrorResponse(c, http.StatusBadRequest, "action_not_implemented", err.Error())
 		return nil, err
 	}
 
@@ -1848,7 +1743,7 @@ func (s *OpenAIGatewayService) forwardMiniMaxCustomVoices(
 		return s.forwardMiniMaxVoiceDelete(ctx, c, account, token, voiceID, startTime)
 	default:
 		err := fmt.Errorf("unsupported minimax custom-voices operation")
-		writeMiniMaxActionErrorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		writeMediaActionErrorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
 	}
 }
@@ -1919,7 +1814,7 @@ func (s *OpenAIGatewayService) forwardMiniMaxVoiceCloneCreate(
 ) (*OpenAIForwardResult, error) {
 	fileName, fileContentType, fileData, fields, err := parseMiniMaxVoiceCloneUpload(contentType, body)
 	if err != nil {
-		writeMiniMaxActionErrorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		writeMediaActionErrorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
 	}
 	voiceID := strings.TrimSpace(firstNonEmpty(fields["voice_id"], fields["name"]))
@@ -2027,7 +1922,7 @@ func (s *OpenAIGatewayService) forwardMiniMaxVoiceList(
 	}
 	if voiceID != "" && !matched {
 		err := fmt.Errorf("voice %s not found", voiceID)
-		writeMiniMaxActionErrorResponse(c, http.StatusNotFound, "not_found_error", err.Error())
+		writeMediaActionErrorResponse(c, http.StatusNotFound, "not_found_error", err.Error())
 		return nil, err
 	}
 	var out []byte
@@ -2056,7 +1951,7 @@ func (s *OpenAIGatewayService) forwardMiniMaxVoiceDelete(
 ) (*OpenAIForwardResult, error) {
 	if strings.TrimSpace(voiceID) == "" {
 		err := fmt.Errorf("voice_id is required")
-		writeMiniMaxActionErrorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		writeMediaActionErrorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
 	}
 	reqBody, err := marshalOpenAIUpstreamJSON(map[string]any{

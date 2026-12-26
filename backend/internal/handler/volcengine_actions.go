@@ -367,7 +367,7 @@ func (h *OpenAIGatewayHandler) handleVolcengineMedia(c *gin.Context, endpoint se
 					return
 				}
 				if failoverErr.ShouldReportAccountScheduleFailure() {
-					h.gatewayService.ReportOpenAIAccountScheduleResult(account, volcengineMediaScheduleModel(account, requestModel, result), false, nil)
+					h.gatewayService.ReportOpenAIAccountScheduleResult(account, mediaActionScheduleModel(account, requestModel, result), false, nil)
 				}
 				if c.Writer.Size() != writerSizeBeforeForward {
 					h.handleFailoverExhausted(c, failoverErr, true)
@@ -397,7 +397,7 @@ func (h *OpenAIGatewayHandler) handleVolcengineMedia(c *gin.Context, endpoint se
 				)
 				continue
 			}
-			h.gatewayService.ReportOpenAIAccountScheduleResult(account, volcengineMediaScheduleModel(account, requestModel, result), false, nil)
+			h.gatewayService.ReportOpenAIAccountScheduleResult(account, mediaActionScheduleModel(account, requestModel, result), false, nil)
 			if !service.IsResponseCommitted(c) && c.Writer.Size() == writerSizeBeforeForward {
 				h.errorResponse(c, http.StatusBadGateway, "upstream_error", "Upstream request failed")
 			}
@@ -408,7 +408,7 @@ func (h *OpenAIGatewayHandler) handleVolcengineMedia(c *gin.Context, endpoint se
 			return
 		}
 
-		h.gatewayService.ReportOpenAIAccountScheduleResult(account, volcengineMediaScheduleModel(account, requestModel, result), true, nil)
+		h.gatewayService.ReportOpenAIAccountScheduleResult(account, mediaActionScheduleModel(account, requestModel, result), true, nil)
 		if endpoint.IsVideoCreateRequest() && strings.TrimSpace(result.ResponseID) != "" {
 			if err := h.gatewayService.BindVolcengineVideoRequestAccount(
 				requestCtx, apiKey.GroupID, result.ResponseID, subject.UserID, apiKey.ID, account.ID,
@@ -470,16 +470,6 @@ func (h *OpenAIGatewayHandler) handleVolcengineMedia(c *gin.Context, endpoint se
 		)
 		return
 	}
-}
-
-func volcengineMediaScheduleModel(account *service.Account, routingModel string, result *service.OpenAIForwardResult) string {
-	if result != nil && strings.TrimSpace(result.UpstreamModel) != "" {
-		return result.UpstreamModel
-	}
-	if account == nil {
-		return strings.TrimSpace(routingModel)
-	}
-	return account.GetMappedModel(routingModel)
 }
 
 // prepareVolcengineVideoCompletionBilling claims one-shot billing for an

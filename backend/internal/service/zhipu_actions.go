@@ -149,18 +149,7 @@ type ZhipuActionRequestInfo struct {
 // ModerationBody normalizes generation prompts for the content moderation
 // extractor, mirroring the OpenAI images moderation shape.
 func (r ZhipuActionRequestInfo) ModerationBody() []byte {
-	payload := map[string]any{}
-	if prompt := strings.TrimSpace(r.InputText); prompt != "" {
-		payload["prompt"] = prompt
-	}
-	if len(payload) == 0 {
-		return nil
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return nil
-	}
-	return body
+	return mediaModerationBody(r.InputText, nil, nil)
 }
 
 // ParseZhipuActionRequest extracts request facts from JSON or multipart
@@ -264,14 +253,6 @@ func ZhipuVideoTaskSessionHash(taskID string, userID, apiKeyID int64) string {
 	return "zhipu-video:" + DeriveSessionHashFromSeed(fmt.Sprintf("%d:%d:%s", userID, apiKeyID, taskID))
 }
 
-func zhipuVideoPendingBillingKey(taskID string, userID, apiKeyID int64) string {
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" || userID <= 0 || apiKeyID <= 0 {
-		return ""
-	}
-	return fmt.Sprintf("%d:%d:%s", userID, apiKeyID, taskID)
-}
-
 func zhipuVideoPendingBillingTTL(cfg *config.Config) time.Duration {
 	_ = cfg
 	return 24 * time.Hour
@@ -348,7 +329,7 @@ func (s *OpenAIGatewayService) StoreZhipuVideoPendingBilling(ctx context.Context
 	if s == nil || s.cache == nil {
 		return fmt.Errorf("zhipu video pending billing cache is unavailable")
 	}
-	key := zhipuVideoPendingBillingKey(taskID, userID, apiKeyID)
+	key := mediaTaskPendingBillingKey("", taskID, userID, apiKeyID)
 	if key == "" {
 		return fmt.Errorf("zhipu video pending billing key is invalid")
 	}
@@ -377,7 +358,7 @@ func (s *OpenAIGatewayService) LoadZhipuVideoPendingBilling(ctx context.Context,
 	if s == nil || s.cache == nil {
 		return nil, fmt.Errorf("zhipu video pending billing cache is unavailable")
 	}
-	key := zhipuVideoPendingBillingKey(taskID, userID, apiKeyID)
+	key := mediaTaskPendingBillingKey("", taskID, userID, apiKeyID)
 	if key == "" {
 		return nil, fmt.Errorf("zhipu video pending billing key is invalid")
 	}
@@ -398,7 +379,7 @@ func (s *OpenAIGatewayService) ClaimZhipuVideoBilling(ctx context.Context, taskI
 	if s == nil || s.cache == nil {
 		return false, fmt.Errorf("zhipu video billing claim cache is unavailable")
 	}
-	key := zhipuVideoPendingBillingKey(taskID, userID, apiKeyID)
+	key := mediaTaskPendingBillingKey("", taskID, userID, apiKeyID)
 	if key == "" {
 		return false, fmt.Errorf("zhipu video billing claim key is invalid")
 	}
@@ -411,7 +392,7 @@ func (s *OpenAIGatewayService) ReleaseZhipuVideoBilling(ctx context.Context, tas
 	if s == nil || s.cache == nil {
 		return fmt.Errorf("zhipu video billing claim cache is unavailable")
 	}
-	key := zhipuVideoPendingBillingKey(taskID, userID, apiKeyID)
+	key := mediaTaskPendingBillingKey("", taskID, userID, apiKeyID)
 	if key == "" {
 		return fmt.Errorf("zhipu video billing claim key is invalid")
 	}
@@ -480,32 +461,6 @@ func zhipuVideoResultURL(statusBody []byte) string {
 	return ""
 }
 
-// zhipuVideoResolutionFromSize maps a create-request size ("1920x1080") onto
-// the shared billing resolution tiers; 4K-class sizes cap at the top tier
-// rather than defaulting to the bottom one.
-func zhipuVideoResolutionFromSize(size string) string {
-	size = strings.ToLower(strings.TrimSpace(size))
-	if size == "" {
-		return ""
-	}
-	var width, height int
-	if _, err := fmt.Sscanf(size, "%dx%d", &width, &height); err != nil || width <= 0 || height <= 0 {
-		return ""
-	}
-	shortSide := width
-	if height < shortSide {
-		shortSide = height
-	}
-	switch {
-	case shortSide <= 480:
-		return VideoBillingResolution480P
-	case shortSide <= 720:
-		return VideoBillingResolution720P
-	default:
-		return VideoBillingResolution1080P
-	}
-}
-
 // zhipuVideoDurationOrDefault applies the documented cogvideox default of 5s
 // when the create request omitted duration.
 func zhipuVideoDurationOrDefault(durationSeconds int) int {
@@ -524,7 +479,7 @@ func BuildZhipuVideoPendingBilling(requestInfo ZhipuActionRequestInfo, billingMo
 		BillingModel:         strings.TrimSpace(billingModel),
 		UpstreamModel:        strings.TrimSpace(upstreamModel),
 		OriginalModel:        strings.TrimSpace(originalModel),
-		VideoResolution:      zhipuVideoResolutionFromSize(requestInfo.Size),
+		VideoResolution:      mediaVideoResolutionFromSize(requestInfo.Size),
 		VideoDurationSeconds: NormalizeVideoBillingDurationSecondsOrDefault(zhipuVideoDurationOrDefault(requestInfo.DurationSeconds)),
 		CreatedAt:            strings.TrimSpace(createdAt),
 	}
@@ -556,31 +511,11 @@ func MergeZhipuVideoPendingBilling(result *OpenAIForwardResult, pending *ZhipuVi
 	}
 	merged.VideoResolution = NormalizeVideoBillingResolutionOrDefault(merged.VideoResolution)
 	merged.VideoDurationSeconds = NormalizeVideoBillingDurationSecondsOrDefault(zhipuVideoDurationOrDefault(merged.VideoDurationSeconds))
-	if e2e := zhipuVideoE2EDuration(pending.CreatedAt, time.Now()); e2e > 0 {
+	if e2e := mediaTaskE2EDuration(pending.CreatedAt, time.Now()); e2e > 0 {
 		merged.Duration = e2e
 	}
 	merged.RequestID = StableZhipuVideoBillingRequestID(firstNonEmpty(merged.ResponseID, taskID))
 	return &merged
-}
-
-func zhipuVideoE2EDuration(createdAt string, discoveredAt time.Time) time.Duration {
-	createdAt = strings.TrimSpace(createdAt)
-	if createdAt == "" {
-		return 0
-	}
-	created, err := time.Parse(time.RFC3339Nano, createdAt)
-	if err != nil {
-		if created, err = time.Parse(time.RFC3339, createdAt); err != nil {
-			return 0
-		}
-	}
-	if discoveredAt.IsZero() {
-		discoveredAt = time.Now()
-	}
-	if d := discoveredAt.Sub(created); d > 0 {
-		return d
-	}
-	return 0
 }
 
 // estimateZhipuAudioUsage derives billing units. TTS: million characters of
@@ -736,7 +671,7 @@ func (s *OpenAIGatewayService) ForwardZhipuAction(
 		}
 	}
 	if endpoint == ZhipuEndpointAsyncResult {
-		respBody = rewriteZhipuVideoContentURLs(respBody, taskID, zhipuVideoContentProxyURL(c, taskID))
+		respBody = rewriteZhipuVideoContentURLs(respBody, taskID, mediaVideoContentProxyURL(c, taskID))
 	}
 	writeGrokMediaResponse(c, resp, respBody, s.responseHeaderFilter)
 
@@ -893,18 +828,6 @@ func rewriteZhipuVideoContentURLs(body []byte, taskID, proxyURL string) []byte {
 		}
 	}
 	return out
-}
-
-// zhipuVideoContentProxyURL builds the client-facing gateway content URL.
-func zhipuVideoContentProxyURL(c *gin.Context, taskID string) string {
-	if c == nil || c.Request == nil || c.Request.URL == nil || strings.TrimSpace(taskID) == "" {
-		return ""
-	}
-	pathPrefix := ""
-	if strings.HasPrefix(c.Request.URL.Path, "/v1/") {
-		pathPrefix = "/v1"
-	}
-	return pathPrefix + "/videos/" + url.PathEscape(strings.Trim(taskID, "/")) + "/content"
 }
 
 // --- Realtime (wss /paas/v4/realtime) ---

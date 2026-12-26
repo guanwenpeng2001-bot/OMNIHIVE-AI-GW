@@ -153,17 +153,6 @@ func (s *OpenAIGatewayService) sendBedrockActionRequest(ctx context.Context, acc
 	return generationDo(accountHTTPUpstream(s.httpUpstream, account), request, accountProxyURL, account.ID, account.Concurrency)
 }
 
-// handleBedrockActionHTTPError reuses the OpenAI-shaped compat error chain so a
-// Bedrock media or vector failure keeps the same failover classification and
-// client error contract as every other OpenAI-shaped action adapter.
-func (s *OpenAIGatewayService) handleBedrockActionHTTPError(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, billingModel string) (*OpenAIForwardResult, error) {
-	respBody, upstreamMsg := s.readOpenAIUpstreamError(resp)
-	if failoverErr := s.failoverOpenAIUpstreamHTTPError(ctx, c, account, resp, respBody, upstreamMsg, billingModel); failoverErr != nil {
-		return nil, failoverErr
-	}
-	return s.handleCompatErrorResponse(resp, c, account, writeOpenAIEmbeddingsError, billingModel)
-}
-
 func readBedrockActionBody(resp *http.Response) ([]byte, error) {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, bedrockResponseReadLimit+1))
 	if err != nil {
@@ -427,7 +416,7 @@ func (s *OpenAIGatewayService) ForwardBedrockEmbeddings(ctx context.Context, c *
 			return nil, err
 		}
 		if resp.StatusCode >= http.StatusBadRequest {
-			return s.handleBedrockActionHTTPError(ctx, c, account, resp, billingModel)
+			return s.handleMediaActionHTTPError(ctx, c, account, resp, billingModel)
 		}
 		respBody, err := readBedrockActionBody(resp)
 		if requestID == "" {
@@ -595,7 +584,7 @@ func (s *OpenAIGatewayService) ForwardBedrockRerank(ctx context.Context, c *gin.
 		return nil, err
 	}
 	if resp.StatusCode >= http.StatusBadRequest {
-		return s.handleBedrockActionHTTPError(ctx, c, account, resp, target)
+		return s.handleMediaActionHTTPError(ctx, c, account, resp, target)
 	}
 	respBody, err := readBedrockActionBody(resp)
 	requestID := bedrockRequestID(resp)
@@ -979,7 +968,7 @@ func (s *OpenAIGatewayService) ForwardBedrockImageGeneration(ctx context.Context
 		return nil, err
 	}
 	if resp.StatusCode >= http.StatusBadRequest {
-		return s.handleBedrockActionHTTPError(ctx, c, account, resp, billingModel)
+		return s.handleMediaActionHTTPError(ctx, c, account, resp, billingModel)
 	}
 	respBody, err := readBedrockActionBody(resp)
 	requestID := bedrockRequestID(resp)

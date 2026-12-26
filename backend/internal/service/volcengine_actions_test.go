@@ -427,10 +427,10 @@ func TestForwardVolcengineMediaImageAccountErrorFailsOver(t *testing.T) {
 
 func TestVolcengineHTTPStatusFailoverable(t *testing.T) {
 	for _, status := range []int{http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusTooManyRequests, http.StatusRequestTimeout, http.StatusInternalServerError, http.StatusBadGateway} {
-		require.True(t, volcengineHTTPStatusFailoverable(status), status)
+		require.True(t, mediaActionHTTPStatusFailoverable(status), status)
 	}
 	for _, status := range []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusUnprocessableEntity} {
-		require.False(t, volcengineHTTPStatusFailoverable(status), status)
+		require.False(t, mediaActionHTTPStatusFailoverable(status), status)
 	}
 }
 

@@ -341,7 +341,7 @@ func (h *OpenAIGatewayHandler) handleMiniMaxMedia(c *gin.Context, endpoint servi
 					return
 				}
 				if failoverErr.ShouldReportAccountScheduleFailure() {
-					h.gatewayService.ReportOpenAIAccountScheduleResult(account, minimaxMediaScheduleModel(account, requestModel, result), false, nil)
+					h.gatewayService.ReportOpenAIAccountScheduleResult(account, mediaActionScheduleModel(account, requestModel, result), false, nil)
 				}
 				if c.Writer.Size() != writerSizeBeforeForward {
 					h.handleFailoverExhausted(c, failoverErr, true)
@@ -371,7 +371,7 @@ func (h *OpenAIGatewayHandler) handleMiniMaxMedia(c *gin.Context, endpoint servi
 				)
 				continue
 			}
-			h.gatewayService.ReportOpenAIAccountScheduleResult(account, minimaxMediaScheduleModel(account, requestModel, result), false, nil)
+			h.gatewayService.ReportOpenAIAccountScheduleResult(account, mediaActionScheduleModel(account, requestModel, result), false, nil)
 			if !service.IsResponseCommitted(c) && c.Writer.Size() == writerSizeBeforeForward {
 				h.errorResponse(c, http.StatusBadGateway, "upstream_error", "Upstream request failed")
 			}
@@ -382,7 +382,7 @@ func (h *OpenAIGatewayHandler) handleMiniMaxMedia(c *gin.Context, endpoint servi
 			return
 		}
 
-		h.gatewayService.ReportOpenAIAccountScheduleResult(account, minimaxMediaScheduleModel(account, requestModel, result), true, nil)
+		h.gatewayService.ReportOpenAIAccountScheduleResult(account, mediaActionScheduleModel(account, requestModel, result), true, nil)
 		if endpoint == service.MiniMaxMediaEndpointVideosGenerations && strings.TrimSpace(result.ResponseID) != "" {
 			if err := h.gatewayService.BindMiniMaxVideoRequestAccount(
 				requestCtx, apiKey.GroupID, result.ResponseID, subject.UserID, apiKey.ID, account.ID,
@@ -440,16 +440,6 @@ func (h *OpenAIGatewayHandler) handleMiniMaxMedia(c *gin.Context, endpoint servi
 		)
 		return
 	}
-}
-
-func minimaxMediaScheduleModel(account *service.Account, routingModel string, result *service.OpenAIForwardResult) string {
-	if result != nil && strings.TrimSpace(result.UpstreamModel) != "" {
-		return result.UpstreamModel
-	}
-	if account == nil {
-		return strings.TrimSpace(routingModel)
-	}
-	return account.GetMappedModel(routingModel)
 }
 
 // prepareMiniMaxVideoCompletionBilling claims one-shot billing for an official
