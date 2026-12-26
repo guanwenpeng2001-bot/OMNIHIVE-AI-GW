@@ -2,6 +2,9 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -9,6 +12,7 @@ import (
 	"time"
 
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/config"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -168,6 +172,98 @@ func (c stubPricingRemoteClient) FetchPricingJSON(context.Context, string) ([]by
 
 func (c stubPricingRemoteClient) FetchHashText(context.Context, string) (string, error) {
 	return "", nil
+}
+
+func TestPricingRemoteSyncSidecar(t *testing.T) {
+	const newCatalog = `{"remote-model":{"litellm_provider":"test","mode":"chat","input_cost_per_token":0.000007,"output_cost_per_token":0.000002}}`
+	hash := sha256.Sum256([]byte(newCatalog))
+	newHash := hex.EncodeToString(hash[:])
+	for _, tc := range []struct {
+		name       string
+		sidecarDir bool
+		failJSON   bool
+	}{
+		{name: "replaces existing sidecar"},
+		{name: "sidecar failure is advisory", sidecarDir: true},
+		{name: "JSON failure preserves old state", failJSON: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := newHotReloadPricingService(t, "", "")
+			svc.cfg.Pricing.RemoteURL = "https://example.com/pricing.json"
+			svc.remoteClient = stubPricingRemoteClient{body: newCatalog}
+			pricingFile, hashFile := svc.getPricingFilePath(), svc.getHashFilePath()
+			const oldSidecar = "previous hash\n"
+			if tc.sidecarDir {
+				require.NoError(t, os.Mkdir(hashFile, 0755))
+			} else {
+				require.NoError(t, os.WriteFile(hashFile, []byte(oldSidecar), 0644))
+			}
+			oldTime := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+			require.NoError(t, os.Chtimes(pricingFile, oldTime, oldTime))
+			require.NoError(t, svc.loadPricingData(pricingFile))
+			oldStatus := svc.GetStatus()
+
+			originalRename := renamePricingFile
+			t.Cleanup(func() { renamePricingFile = originalRename })
+			jsonError := errors.New("JSON rename blocked")
+			var sidecarRename bool
+			var sidecarBeforeRename []byte
+			renamePricingFile = func(oldpath, newpath string) error {
+				if newpath == pricingFile && tc.failJSON {
+					return jsonError
+				}
+				if newpath == hashFile {
+					sidecarRename = true
+					if !tc.sidecarDir {
+						var err error
+						sidecarBeforeRename, err = os.ReadFile(hashFile)
+						require.NoError(t, err)
+					}
+				}
+				return originalRename(oldpath, newpath)
+			}
+
+			logSink, restore := captureStructuredLog(t)
+			defer restore()
+			err := svc.syncWithRemote()
+			diskJSON, readErr := os.ReadFile(pricingFile)
+			require.NoError(t, readErr)
+			price := svc.GetModelPricing("remote-model")
+			require.NotNil(t, price)
+			if tc.failJSON {
+				require.ErrorIs(t, err, jsonError)
+				assert.Equal(t, hotReloadCatalogJSON, string(diskJSON))
+				assert.InDelta(t, 1e-6, price.InputCostPerToken, 1e-12)
+				assert.Equal(t, oldStatus, svc.GetStatus())
+				sidecar, readErr := os.ReadFile(hashFile)
+				require.NoError(t, readErr)
+				assert.Equal(t, oldSidecar, string(sidecar))
+				assert.False(t, sidecarRename)
+				return
+			}
+
+			assert.NoError(t, err)
+			assert.Equal(t, newCatalog, string(diskJSON))
+			assert.InDelta(t, 7e-6, price.InputCostPerToken, 1e-12)
+			status := svc.GetStatus()
+			assert.Equal(t, 1, status["model_count"])
+			assert.Equal(t, newHash[:8], status["local_hash"])
+			assert.True(t, status["last_updated"].(time.Time).After(oldTime))
+			if tc.sidecarDir {
+				info, statErr := os.Stat(hashFile)
+				require.NoError(t, statErr)
+				assert.True(t, info.IsDir())
+				assert.True(t, logSink.ContainsMessageAtLevel("save pricing hash", "warn"))
+			} else {
+				sidecar, readErr := os.ReadFile(hashFile)
+				require.NoError(t, readErr)
+				assert.Equal(t, newHash+"\n", string(sidecar))
+				assert.True(t, sidecarRename, "existing sidecar must be replaced atomically")
+				assert.Equal(t, oldSidecar, string(sidecarBeforeRename))
+				assert.False(t, logSink.ContainsMessageAtLevel("save pricing hash", "warn"))
+			}
+		})
+	}
 }
 
 // 远程下载重建后指纹必须同步到当前文件内容，否则下一轮定时比对会多做一次无意义重载。
