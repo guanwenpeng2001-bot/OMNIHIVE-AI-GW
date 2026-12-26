@@ -40,11 +40,15 @@ func SanitizeCorruptBase64Images(body []byte) ([]byte, bool) {
 		return body, false
 	}
 	var edits []imageSpanEdit
-	for _, topKey := range []string{"messages", "input", "contents"} {
-		if arr := root.Get(topKey); arr.IsArray() {
-			collectCorruptImageEdits(body, arr, "", &edits)
+	root.ForEach(func(key, value gjson.Result) bool {
+		switch key.String() {
+		case "messages", "input", "contents":
+			if value.IsArray() {
+				collectCorruptImageEdits(body, value, "", &edits)
+			}
 		}
-	}
+		return true
+	})
 	if len(edits) == 0 {
 		return body, false
 	}
@@ -96,9 +100,16 @@ func collectCorruptImageEdits(body []byte, v gjson.Result, role string, edits *[
 		}
 		return
 	}
-	v.ForEach(func(_, child gjson.Result) bool {
-		if child.IsArray() || child.IsObject() {
+	// Only protocol content containers can hold image blocks. Tool arguments
+	// and structured results may contain arbitrary image-shaped user data.
+	v.ForEach(func(key, child gjson.Result) bool {
+		switch key.String() {
+		case "content", "parts", "functionResponse", "function_response":
 			collectCorruptImageEdits(body, child, role, edits)
+		case "output":
+			if child.IsArray() && (v.Get("type").String() == "function_call_output" || v.Get("type").String() == "custom_tool_call_output") {
+				collectCorruptImageEdits(body, child, role, edits)
+			}
 		}
 		return true
 	})
