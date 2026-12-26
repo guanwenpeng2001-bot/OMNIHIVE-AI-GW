@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/logger"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/service"
@@ -42,6 +44,11 @@ const (
 	waitQueueKeyPrefix = "concurrency:wait:"
 	// 账号级等待队列计数器格式: wait:account:{accountID}
 	accountWaitKeyPrefix = "wait:account:"
+	// 实例心跳键格式: concurrency:instance:heartbeat:{requestIDPrefix}
+	// 启动清理只删除没有存活心跳的请求前缀成员，避免误清其他存活实例的槽位。
+	instanceHeartbeatKeyPrefix = "concurrency:instance:heartbeat:"
+	// 实例心跳 TTL（秒）。服务按更短周期刷新，心跳消失即视为该实例已崩溃。
+	instanceHeartbeatTTLSeconds = 30
 
 	// 默认槽位过期时间（分钟），可通过配置覆盖
 	defaultSlotTTLMinutes = 15
@@ -330,18 +337,30 @@ var (
 		return 1
 	`)
 
-	// startupCleanupSlotScript 清理单个槽位 key 中非当前进程前缀的成员，避免 Redis Cluster CROSSSLOT。
-	// KEYS[1] 是有序集合键，ARGV[1] 是当前进程前缀，ARGV[2] 是槽位 TTL。
-	// 返回 {清除数量, 剩余成员数}，Go 侧据剩余数决定索引 member 去留，无需再回读槽位。
+	// startupCleanupSlotScript 清理单个槽位 key 中已失效进程前缀的成员，避免 Redis Cluster CROSSSLOT。
+	// 存活实例的前缀由 Go 侧通过独立心跳键判定后传入 ARGV；脚本只操作当前槽位 key。
+	// KEYS[1] 是有序集合键，ARGV[1] 是槽位 TTL，ARGV[2] 是失效前缀数量，后续参数为失效前缀。
+	// 返回 {清除数量, 剩余成员数}，Go 侧据剩余数决定索引 member 与等待计数去留，无需再回读槽位。
 	startupCleanupSlotScript = redis.NewScript(`
 		local key = KEYS[1]
-		local activePrefix = ARGV[1]
-		local slotTTL = tonumber(ARGV[2])
+		local slotTTL = tonumber(ARGV[1])
+		local deadCount = tonumber(ARGV[2])
+		local dead = {}
+		for i = 1, deadCount do
+			dead[ARGV[2 + i]] = true
+		end
 		local removed = 0
-		local members = redis.call('ZRANGE', key, 0, -1)
-		for _, member in ipairs(members) do
-			if string.sub(member, 1, string.len(activePrefix)) ~= activePrefix then
-				removed = removed + redis.call('ZREM', key, member)
+		if deadCount > 0 then
+			local members = redis.call('ZRANGE', key, 0, -1)
+			for _, member in ipairs(members) do
+				local prefix = member
+				local dash = string.find(member, '-', 1, true)
+				if dash and dash > 1 then
+					prefix = string.sub(member, 1, dash - 1)
+				end
+				if dead[prefix] then
+					removed = removed + redis.call('ZREM', key, member)
+				end
 			end
 		end
 		local remaining = redis.call('ZCARD', key)
@@ -412,6 +431,41 @@ func waitQueueKey(userID int64) string {
 
 func accountWaitKey(accountID int64) string {
 	return fmt.Sprintf("%s%d", accountWaitKeyPrefix, accountID)
+}
+
+func instanceHeartbeatKey(prefix string) string {
+	return instanceHeartbeatKeyPrefix + prefix
+}
+
+// requestIDPrefixOf 从槽位成员中解析发起请求的进程前缀。
+// 请求 ID 形如 "<prefix>-<seq>"；没有分隔符的旧成员按成员本身作为前缀。
+func requestIDPrefixOf(member string) string {
+	if dash := strings.IndexByte(member, '-'); dash > 0 {
+		return member[:dash]
+	}
+	return member
+}
+
+// memberMatchesPrefix 判断槽位成员是否属于给定进程前缀。
+// 生产前缀不含尾部连字符，按解析出的前缀精确比较，避免 "r1" 前缀误匹配 "r12-*"；
+// 兼容传入带尾部连字符的旧调用方，保留子串匹配语义。
+func memberMatchesPrefix(member, prefix string) bool {
+	if strings.HasSuffix(prefix, "-") {
+		return strings.HasPrefix(member, prefix)
+	}
+	return requestIDPrefixOf(member) == prefix
+}
+
+// RefreshInstanceHeartbeat 刷新当前进程请求前缀的存活心跳。
+// 启动清理据此区分仍在运行的实例与崩溃实例遗留的槽位。
+func (c *concurrencyCache) RefreshInstanceHeartbeat(ctx context.Context, activeRequestPrefix string) error {
+	if c == nil || c.rdb == nil || activeRequestPrefix == "" {
+		return nil
+	}
+	if err := c.rdb.Set(ctx, instanceHeartbeatKey(activeRequestPrefix), "1", time.Duration(instanceHeartbeatTTLSeconds)*time.Second).Err(); err != nil {
+		return fmt.Errorf("refresh instance heartbeat %s: %w", activeRequestPrefix, err)
+	}
+	return nil
 }
 
 // redisUnixSeconds 统一使用 Redis 服务器时间，避免多实例本地时钟漂移导致索引提前/延后过期。
@@ -1162,7 +1216,11 @@ func (c *concurrencyCache) CleanupStaleProcessSlots(ctx context.Context, activeR
 	if activeRequestPrefix == "" {
 		return nil
 	}
-	if err := c.sweepLegacyWaitKeysOnce(ctx); err != nil {
+	// 先登记当前进程心跳，再清理：脚本与后续启动的实例都会把当前前缀视为存活。
+	if err := c.RefreshInstanceHeartbeat(ctx, activeRequestPrefix); err != nil {
+		return err
+	}
+	if err := c.sweepLegacyWaitKeysOnce(ctx, activeRequestPrefix); err != nil {
 		return err
 	}
 	now, err := c.redisUnixSeconds(ctx)
@@ -1189,12 +1247,20 @@ func (c *concurrencyCache) CleanupStaleProcessSlots(ctx context.Context, activeR
 // 等待计数在有流量时会不断刷新 TTL、无法自然过期，而索引不认识旧键，
 // 因此这里例外地做一次 SCAN，用 marker 键保证整个 Redis 数据生命周期内只执行一次。
 // 先清扫后写 marker：清扫失败时下次启动会重试；并发实例重复清扫是幂等的。
-func (c *concurrencyCache) sweepLegacyWaitKeysOnce(ctx context.Context) error {
+// 若检测到其他存活实例心跳，则本轮跳过全局清扫且不写 marker，避免误删存活实例仍在使用的等待计数。
+func (c *concurrencyCache) sweepLegacyWaitKeysOnce(ctx context.Context, activeRequestPrefix string) error {
 	exists, err := c.rdb.Exists(ctx, legacyWaitSweepMarkerKey).Result()
 	if err != nil {
 		return fmt.Errorf("check legacy wait sweep marker: %w", err)
 	}
 	if exists > 0 {
+		return nil
+	}
+	hasPeer, err := c.hasLivePeerInstance(ctx, activeRequestPrefix)
+	if err != nil {
+		return err
+	}
+	if hasPeer {
 		return nil
 	}
 	for _, pattern := range []string{accountWaitKeyPrefix + "*", waitQueueKeyPrefix + "*"} {
@@ -1221,6 +1287,27 @@ func (c *concurrencyCache) sweepLegacyWaitKeysOnce(ctx context.Context) error {
 	return nil
 }
 
+// hasLivePeerInstance 扫描实例心跳键，判断除当前前缀外是否还有存活实例。
+func (c *concurrencyCache) hasLivePeerInstance(ctx context.Context, activeRequestPrefix string) (bool, error) {
+	ownKey := instanceHeartbeatKey(activeRequestPrefix)
+	var cursor uint64
+	for {
+		keys, next, err := c.rdb.Scan(ctx, cursor, instanceHeartbeatKeyPrefix+"*", 100).Result()
+		if err != nil {
+			return false, fmt.Errorf("scan instance heartbeats: %w", err)
+		}
+		for _, key := range keys {
+			if key != ownKey {
+				return true, nil
+			}
+		}
+		cursor = next
+		if cursor == 0 {
+			return false, nil
+		}
+	}
+}
+
 // allIndexMembers 返回索引中全部 member（含 score 已过期的）。
 // 启动清理必须覆盖过期成员：长时间停机后 score 过期的候选恰恰最可能持有死进程残留。
 func (c *concurrencyCache) allIndexMembers(ctx context.Context, indexKey string) ([]string, error) {
@@ -1231,9 +1318,71 @@ func (c *concurrencyCache) allIndexMembers(ctx context.Context, indexKey string)
 	return members, nil
 }
 
+// cleanupStalePrefixMembers 读取槽位成员并只清理心跳已消失的进程前缀成员。
+// 心跳键可能落在其他 Redis Cluster slot，因此存活探测在 Go 侧批量完成，
+// 脚本只操作单个槽位 key，避免 CROSSSLOT。
+func (c *concurrencyCache) cleanupStalePrefixMembers(ctx context.Context, slotKey, activeRequestPrefix string) (int64, error) {
+	members, err := c.rdb.ZRange(ctx, slotKey, 0, -1).Result()
+	if err != nil {
+		return 0, fmt.Errorf("read slot members: %w", err)
+	}
+	otherMembers := make([]string, 0, len(members))
+	for _, member := range members {
+		if !memberMatchesPrefix(member, activeRequestPrefix) {
+			otherMembers = append(otherMembers, member)
+		}
+	}
+	deadPrefixes, err := c.deadRequestPrefixes(ctx, otherMembers)
+	if err != nil {
+		return 0, err
+	}
+	args := make([]any, 0, 2+len(deadPrefixes))
+	args = append(args, c.slotTTLSeconds, len(deadPrefixes))
+	for _, prefix := range deadPrefixes {
+		args = append(args, prefix)
+	}
+	_, remaining, err := runScriptInt64Pair(ctx, c.rdb, startupCleanupSlotScript, []string{slotKey}, args...)
+	if err != nil {
+		return 0, err
+	}
+	return remaining, nil
+}
+
+// deadRequestPrefixes 返回给定成员中对应实例心跳已不存在的请求前缀。
+func (c *concurrencyCache) deadRequestPrefixes(ctx context.Context, members []string) ([]string, error) {
+	if len(members) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]struct{}, len(members))
+	prefixes := make([]string, 0, len(members))
+	for _, member := range members {
+		prefix := requestIDPrefixOf(member)
+		if _, ok := seen[prefix]; ok {
+			continue
+		}
+		seen[prefix] = struct{}{}
+		prefixes = append(prefixes, prefix)
+	}
+	pipe := c.rdb.Pipeline()
+	cmds := make([]*redis.IntCmd, len(prefixes))
+	for i, prefix := range prefixes {
+		cmds[i] = pipe.Exists(ctx, instanceHeartbeatKey(prefix))
+	}
+	if _, err := pipe.Exec(ctx); err != nil {
+		return nil, fmt.Errorf("check instance heartbeats: %w", err)
+	}
+	dead := make([]string, 0, len(prefixes))
+	for i, cmd := range cmds {
+		if cmd.Val() == 0 {
+			dead = append(dead, prefixes[i])
+		}
+	}
+	return dead, nil
+}
+
 // cleanupStaleProcessSlotsForIndex 逐个处理索引中的账号/用户。
-// Lua 脚本一次只碰一个槽位 key，兼容 Redis Cluster，随后删除重启后已失效的等待计数；
-// 索引 member 的去留由脚本返回的剩余槽位数决定，最后批量写回。
+// 槽位成员只清理心跳已消失的进程前缀；Lua 脚本一次只碰一个槽位 key，兼容 Redis Cluster。
+// 仅当槽位中不再有存活成员时才删除等待计数；索引 member 的去留由剩余槽位数决定，最后批量写回。
 func (c *concurrencyCache) cleanupStaleProcessSlotsForIndex(
 	ctx context.Context,
 	spec slotIndexSpec,
@@ -1250,22 +1399,34 @@ func (c *concurrencyCache) cleanupStaleProcessSlotsForIndex(
 			continue
 		}
 
-		_, remaining, err := runScriptInt64Pair(ctx, c.rdb, startupCleanupSlotScript, []string{spec.slotKey(id)}, activeRequestPrefix, c.slotTTLSeconds)
+		remaining, err := c.cleanupStalePrefixMembers(ctx, spec.slotKey(id), activeRequestPrefix)
 		if err != nil {
 			return fmt.Errorf("cleanup stale process slots %s: %w", spec.slotKey(id), err)
 		}
-		// 等待计数属于已死进程，直接删除；剩余槽位（当前进程前缀）决定索引 member 去留。
-		if err := c.rdb.Del(ctx, spec.waitKey(id)).Err(); err != nil {
-			return fmt.Errorf("delete stale wait key %s: %w", spec.waitKey(id), err)
-		}
 		if remaining > 0 {
+			// 仍有存活实例持有槽位：保留等待计数，由其自身 TTL 管理。
 			refreshed = append(refreshed, redis.Z{
 				Score:  float64(now + int64(c.slotTTLSeconds)),
 				Member: member,
 			})
-		} else {
-			staleMembers = append(staleMembers, member)
+			continue
 		}
+		// 所有存活前缀都不再持有槽位。仍可能有一个存活实例在排队等待
+		// （slotCount==0 且 waitCount>0，refreshActiveIndex 也会保留该状态）。
+		// 只有等待计数 <=0 才删除等待 key，否则保留并刷新索引成员，避免把
+		// 存活实例的排队计数清零导致过度准入。
+		waitCount, werr := c.rdb.Get(ctx, spec.waitKey(id)).Int()
+		if werr == nil && waitCount > 0 {
+			refreshed = append(refreshed, redis.Z{
+				Score:  float64(now + int64(c.slotTTLSeconds)),
+				Member: member,
+			})
+			continue
+		}
+		if err := c.rdb.Del(ctx, spec.waitKey(id)).Err(); err != nil {
+			return fmt.Errorf("delete stale wait key %s: %w", spec.waitKey(id), err)
+		}
+		staleMembers = append(staleMembers, member)
 	}
 	if len(refreshed) > 0 {
 		if err := c.rdb.ZAdd(ctx, spec.indexKey, refreshed...).Err(); err != nil {

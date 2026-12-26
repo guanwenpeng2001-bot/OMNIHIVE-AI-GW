@@ -95,7 +95,9 @@ func (h *OpenAIGatewayHandler) qianwenRealtime(c *gin.Context) {
 		h.errorResponse(c, status, code, message)
 		return
 	}
-	userSlot, err := h.concurrencyHelper.concurrencyService.AcquireUserSlot(ctx, subject.UserID, 1)
+	// Use the user's configured general concurrency instead of a hardcoded 1;
+	// the separate durable realtime admission lease still enforces per-user session limits.
+	userSlot, err := h.concurrencyHelper.concurrencyService.AcquireUserSlot(ctx, subject.UserID, subject.Concurrency)
 	if err != nil {
 		h.errorResponse(c, 503, "api_error", "Concurrency store unavailable")
 		return

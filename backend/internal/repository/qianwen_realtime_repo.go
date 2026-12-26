@@ -22,6 +22,9 @@ func (r *upstreamJobRepository) CreateRealtimeSession(ctx context.Context, j *se
 	if err != nil {
 		return nil, err
 	}
+	// total/per-account/per-user caps bound durable realtime admission leases.
+	// The per-user cap of one live realtime session is a dedicated realtime
+	// session limit, independent of the user's general request concurrency.
 	if total >= 16 || user >= 1 || account >= 2 {
 		return nil, service.ErrQianwenRealtimeCapacity
 	}
