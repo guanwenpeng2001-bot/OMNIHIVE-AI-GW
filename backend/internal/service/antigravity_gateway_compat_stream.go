@@ -177,10 +177,10 @@ func (s *antigravityCompatStreamSession) hasMeaningfulData() bool {
 func (s *antigravityCompatStreamSession) finish() (*antigravityStreamResult, error) {
 	finalEvents, usage := s.processor.Finish()
 	mergeAntigravityCompatUsage(s.usage, usage)
-	s.consumeClaudeEvents(finalEvents)
-	if !s.hasMeaningfulData() && !s.writer.Disconnected() {
+	if !s.hasMeaningfulData() && !s.writer.Disconnected() && !s.emitTextlessTokenLimit() {
 		return nil, s.noContentError()
 	}
+	s.consumeClaudeEvents(finalEvents)
 	s.adapter.Finalize(s.writer)
 	return s.result(s.writer.Disconnected()), nil
 }
@@ -245,6 +245,38 @@ func (s *antigravityCompatStreamSession) emitOrBuffer(event apicompat.AnthropicS
 	s.meaningfulData = true
 	ms := int(time.Since(s.startTime).Milliseconds())
 	s.firstTokenMs = &ms
+	s.emitPendingEvents()
+}
+
+func (s *antigravityCompatStreamSession) emitTextlessTokenLimit() bool {
+	if !s.sawStop || s.usage.OutputTokens <= 0 {
+		return false
+	}
+	for i := range s.pendingEvents {
+		event := &s.pendingEvents[i]
+		if event.Type != "message_delta" {
+			continue
+		}
+		if event.Delta == nil || event.Delta.StopReason != "max_tokens" {
+			return false
+		}
+
+		// Gemini may send its final usage after the finish reason. Apply it to
+		// both frames so the adapters see the same counts, including zero uncached input.
+		usage := apicompat.AnthropicUsage{
+			InputTokens:          s.usage.InputTokens,
+			OutputTokens:         s.usage.OutputTokens,
+			CacheReadInputTokens: s.usage.CacheReadInputTokens,
+		}
+		s.pendingEvents[0].Message.Usage = usage
+		event.Usage = &usage
+		s.emitPendingEvents()
+		return true
+	}
+	return false
+}
+
+func (s *antigravityCompatStreamSession) emitPendingEvents() {
 	for i := range s.pendingEvents {
 		s.adapter.Emit(&s.pendingEvents[i], s.writer)
 	}
@@ -328,10 +360,7 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStream(
 			return session.collectResult(true), nil
 		case event, open := <-events:
 			if !open {
-				if !session.hasMeaningfulData() && !writer.Disconnected() {
-					return nil, session.noContentError()
-				}
-				if !session.sawStop {
+				if session.hasMeaningfulData() && !session.sawStop {
 					writeAntigravityCompatStreamError(c, adapter, writer, "incomplete_stream")
 					return session.collectResult(false), io.ErrUnexpectedEOF
 				}

@@ -85,26 +85,24 @@ func (p *StreamingProcessor) ProcessLine(line string) []byte {
 		return nil
 	}
 
-	// 解包 v1internal 响应
-	var v1Resp V1InternalResponse
-	if err := json.Unmarshal([]byte(data), &v1Resp); err != nil {
-		// 尝试直接解析为 GeminiResponse
-		var directResp GeminiResponse
-		if err2 := json.Unmarshal([]byte(data), &directResp); err2 != nil {
-			return nil
-		}
-		v1Resp.Response = directResp
-		v1Resp.ResponseID = directResp.ResponseID
-		v1Resp.ModelVersion = directResp.ModelVersion
+	// Decode both the v1internal wrapper and direct Gemini response fields.
+	var wire struct {
+		GeminiResponse
+		Response *GeminiResponse `json:"response"`
 	}
-
-	geminiResp := &v1Resp.Response
+	if err := json.Unmarshal([]byte(data), &wire); err != nil {
+		return nil
+	}
+	geminiResp := wire.Response
+	if geminiResp == nil {
+		geminiResp = &wire.GeminiResponse
+	}
 
 	var result bytes.Buffer
 
 	// 发送 message_start
 	if !p.messageStartSent {
-		_, _ = result.Write(p.emitMessageStart(&v1Resp))
+		_, _ = result.Write(p.emitMessageStart(geminiResp, wire.ResponseID))
 	}
 
 	// 更新 usage
@@ -177,23 +175,22 @@ func (p *StreamingProcessor) HasContent() bool {
 }
 
 // emitMessageStart 发送 message_start 事件
-func (p *StreamingProcessor) emitMessageStart(v1Resp *V1InternalResponse) []byte {
+func (p *StreamingProcessor) emitMessageStart(resp *GeminiResponse, responseID string) []byte {
 	if p.messageStartSent {
 		return nil
 	}
 
 	usage := ClaudeUsage{}
-	if v1Resp.Response.UsageMetadata != nil {
-		cached := v1Resp.Response.UsageMetadata.CachedContentTokenCount
-		usage.InputTokens = v1Resp.Response.UsageMetadata.PromptTokenCount - cached
-		usage.OutputTokens = v1Resp.Response.UsageMetadata.CandidatesTokenCount + v1Resp.Response.UsageMetadata.ThoughtsTokenCount
+	if metadata := resp.UsageMetadata; metadata != nil {
+		cached := metadata.CachedContentTokenCount
+		usage.InputTokens = metadata.PromptTokenCount - cached
+		usage.OutputTokens = metadata.CandidatesTokenCount + metadata.ThoughtsTokenCount
 		usage.CacheReadInputTokens = cached
-		usage.ImageOutputTokens = v1Resp.Response.UsageMetadata.ImageOutputTokens()
+		usage.ImageOutputTokens = metadata.ImageOutputTokens()
 	}
 
-	responseID := v1Resp.ResponseID
 	if responseID == "" {
-		responseID = v1Resp.Response.ResponseID
+		responseID = resp.ResponseID
 	}
 	if responseID == "" {
 		responseID = generateAnthropicMsgID()
