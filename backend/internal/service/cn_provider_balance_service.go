@@ -148,7 +148,7 @@ func (s *CNProviderBalanceService) queryBalanceForAccount(ctx context.Context, a
 		return nil, infraerrors.New(http.StatusForbidden, "CN_BALANCE_URL_REJECTED", err.Error())
 	}
 	targetURL = validatedURL
-	proxyURL, egressErr := s.resolveProxyURL(ctx, account)
+	proxyURL, egressErr := resolveProbeProxyURL(ctx, account, s.proxyRepo)
 	if egressErr != nil {
 		return nil, egressErr
 	}
@@ -318,26 +318,4 @@ func validatePayGAccount(account *Account) error {
 		return infraerrors.New(http.StatusBadRequest, "CN_BALANCE_CODING_PLAN", "coding plan account has no balance endpoint; use quota probe")
 	}
 	return nil
-}
-
-func (s *CNProviderBalanceService) resolveProxyURL(ctx context.Context, account *Account) (string, error) {
-	if err := account.CheckStagedCredentialUse(); err != nil {
-		return "", err
-	}
-	if account != nil && account.ProxyGroupID != nil {
-		return account.EgressProxyURL(ctx)
-	}
-	if account == nil || account.ProxyID == nil {
-		return "", nil
-	}
-	if account.Proxy != nil {
-		return account.Proxy.URL(), nil
-	}
-	if s != nil && s.proxyRepo != nil {
-		if proxy, err := s.proxyRepo.GetByID(ctx, *account.ProxyID); err == nil && proxy != nil {
-			account.Proxy = proxy
-			return proxy.URL(), nil
-		}
-	}
-	return "", nil
 }

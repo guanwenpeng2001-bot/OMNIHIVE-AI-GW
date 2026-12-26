@@ -182,7 +182,12 @@ func TestProxyGroupQuotaAndUsageBeforeOutbound(t *testing.T) {
 	_, err = svc.fetchOAuthUsageRaw(context.Background(), a)
 	require.NoError(t, err)
 	require.Equal(t, []string{want}, fetcher.urls)
-	for _, get := range []func(context.Context, *Account) (string, error){(&CNProviderQuotaService{}).resolveProxyURL, (&CNProviderBalanceService{}).resolveProxyURL, (&GrokQuotaService{}).resolveProxyURL, (&AntigravityQuotaFetcher{}).GetProxyURL} {
+	for _, get := range []func(context.Context, *Account) (string, error){
+		func(ctx context.Context, account *Account) (string, error) {
+			return resolveProbeProxyURL(ctx, account, nil)
+		},
+		(&AntigravityQuotaFetcher{}).GetProxyURL,
+	} {
 		url, err := get(context.Background(), a)
 		require.NoError(t, err)
 		require.Equal(t, want, url)

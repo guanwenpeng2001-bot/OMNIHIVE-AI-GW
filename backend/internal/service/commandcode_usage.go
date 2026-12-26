@@ -74,7 +74,7 @@ func (s *CNProviderQuotaService) queryCommandCodeUsage(ctx context.Context, acco
 	}
 	callCtx, cancel := context.WithTimeout(ctx, cnQuotaUpstreamTimeout)
 	defer cancel()
-	proxy, egressErr := s.resolveProxyURL(ctx, account)
+	proxy, egressErr := resolveProbeProxyURL(ctx, account, s.proxyRepo)
 	if egressErr != nil {
 		return nil, egressErr
 	}

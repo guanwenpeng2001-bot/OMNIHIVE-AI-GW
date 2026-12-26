@@ -240,7 +240,7 @@ func (service *CNProviderBalanceService) requestManagementUsage(ctx context.Cont
 	if err != nil {
 		return nil, 0, compatibleQueryError{"url_rejected", "query target rejected by URL security policy"}
 	}
-	proxy, err := service.resolveProxyURL(ctx, account)
+	proxy, err := resolveProbeProxyURL(ctx, account, service.proxyRepo)
 	if err != nil || ((account.ProxyID != nil || account.ProxyGroupID != nil) && proxy == "") {
 		return nil, 0, compatibleQueryError{"proxy_unavailable", "configured query egress is unavailable"}
 	}

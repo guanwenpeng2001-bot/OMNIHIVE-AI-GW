@@ -216,7 +216,7 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 	}
 	targetURL = validatedURL
 
-	proxyURL, egressErr := s.resolveProxyURL(ctx, account)
+	proxyURL, egressErr := resolveProbeProxyURL(ctx, account, s.proxyRepo)
 	if egressErr != nil {
 		return nil, egressErr
 	}
@@ -412,28 +412,6 @@ func validateCodingPlanAccount(account *Account) error {
 		return infraerrors.New(http.StatusBadRequest, "CN_QUOTA_NOT_CODING_PLAN", "account is not a coding plan account")
 	}
 	return nil
-}
-
-func (s *CNProviderQuotaService) resolveProxyURL(ctx context.Context, account *Account) (string, error) {
-	if err := account.CheckStagedCredentialUse(); err != nil {
-		return "", err
-	}
-	if account != nil && account.ProxyGroupID != nil {
-		return account.EgressProxyURL(ctx)
-	}
-	if account == nil || account.ProxyID == nil {
-		return "", nil
-	}
-	if account.Proxy != nil {
-		return account.Proxy.URL(), nil
-	}
-	if s != nil && s.proxyRepo != nil {
-		if proxy, err := s.proxyRepo.GetByID(ctx, *account.ProxyID); err == nil && proxy != nil {
-			account.Proxy = proxy
-			return proxy.URL(), nil
-		}
-	}
-	return "", nil
 }
 
 // zhipuQuotaURL 根据 base_url 解析智谱额度端点（与数据面推理域名同主机）。

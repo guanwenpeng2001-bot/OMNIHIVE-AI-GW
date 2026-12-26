@@ -24,7 +24,7 @@ func (s *CNProviderQuotaService) cloudQueryEndpoint(ctx context.Context, account
 		result.Status, result.Error = "url_rejected", "Quota management host rejected by outbound URL policy"
 		return "", "", false
 	}
-	proxy, err := s.resolveProxyURL(ctx, account)
+	proxy, err := resolveProbeProxyURL(ctx, account, s.proxyRepo)
 	if err != nil || (account.ProxyID != nil && proxy == "") {
 		result.Status, result.Error = "upstream_error", "Quota proxy binding could not be resolved"
 		return "", "", false
