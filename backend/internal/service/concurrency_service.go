@@ -55,6 +55,12 @@ type ConcurrencyCache interface {
 	CleanupStaleProcessSlots(ctx context.Context, activeRequestPrefix string) error
 }
 
+// InstanceHeartbeatCache maintains the liveness marker for a gateway process
+// request prefix so startup cleanup can distinguish live peers from dead ones.
+type InstanceHeartbeatCache interface {
+	RefreshInstanceHeartbeat(ctx context.Context, activeRequestPrefix string) error
+}
+
 type APIKeyConcurrencyCache interface {
 	TrackAPIKeySlot(ctx context.Context, apiKeyID int64, requestID string) error
 	ReleaseAPIKeySlot(ctx context.Context, apiKeyID int64, requestID string) error
@@ -213,7 +219,88 @@ func (s *ConcurrencyService) CleanupStaleProcessSlots(ctx context.Context) error
 	if s == nil || s.cache == nil {
 		return nil
 	}
+	if err := s.RefreshInstanceHeartbeat(ctx); err != nil {
+		return err
+	}
 	return s.cache.CleanupStaleProcessSlots(ctx, RequestIDPrefix())
+}
+
+// RefreshInstanceHeartbeat refreshes this process prefix's liveness marker so
+// startup cleanup on peer instances preserves live concurrency slots and waits.
+func (s *ConcurrencyService) RefreshInstanceHeartbeat(ctx context.Context) error {
+	if s == nil || s.cache == nil {
+		return nil
+	}
+	cache, ok := s.cache.(InstanceHeartbeatCache)
+	if !ok {
+		return nil
+	}
+	return cache.RefreshInstanceHeartbeat(ctx, RequestIDPrefix())
+}
+
+// StartInstanceHeartbeat starts the background liveness heartbeat loop.
+// It is independent of the slot cleanup interval so disabling cleanup never
+// lets a live instance's heartbeat expire.
+func (s *ConcurrencyService) StartInstanceHeartbeat(interval time.Duration) {
+	if s == nil || s.cache == nil {
+		return
+	}
+	if _, ok := s.cache.(InstanceHeartbeatCache); !ok {
+		return
+	}
+	if interval <= 0 {
+		interval = defaultInstanceHeartbeatRefreshInterval
+	}
+
+	s.heartbeatMu.Lock()
+	defer s.heartbeatMu.Unlock()
+	if s.heartbeatDone != nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.heartbeatCancel = cancel
+	done := make(chan struct{})
+	s.heartbeatDone = done
+	refresh := func() {
+		heartbeatCtx, heartbeatCancel := context.WithTimeout(ctx, instanceHeartbeatOperationTimeout)
+		err := s.RefreshInstanceHeartbeat(heartbeatCtx)
+		heartbeatCancel()
+		if err != nil {
+			logger.LegacyPrintf("service.concurrency", "Warning: refresh instance heartbeat failed: %v", err)
+		}
+	}
+
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		refresh()
+		for ctx.Err() == nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				refresh()
+			}
+		}
+	}()
+}
+
+// StopInstanceHeartbeat stops the background liveness heartbeat loop.
+func (s *ConcurrencyService) StopInstanceHeartbeat() {
+	if s == nil {
+		return
+	}
+	s.heartbeatMu.Lock()
+	defer s.heartbeatMu.Unlock()
+	if s.heartbeatDone == nil {
+		return
+	}
+	cancel := s.heartbeatCancel
+	done := s.heartbeatDone
+	s.heartbeatCancel, s.heartbeatDone = nil, nil
+	cancel()
+	<-done
 }
 
 const (
@@ -225,6 +312,10 @@ const (
 	maxAccountLoadBatchCacheEntries = 256
 	apiKeyConcurrencyFetchTimeout   = 3 * time.Second
 	apiKeySlotTrackTimeout          = 2 * time.Second
+	// 实例心跳刷新周期必须明显短于缓存侧心跳 TTL（30 秒），
+	// 保证单次 Redis 抖动或调度延迟不会让存活实例被误判为已崩溃。
+	defaultInstanceHeartbeatRefreshInterval = 10 * time.Second
+	instanceHeartbeatOperationTimeout       = 2 * time.Second
 )
 
 // ConcurrencyService 管理账号和用户的并发限制。
@@ -233,6 +324,10 @@ type ConcurrencyService struct {
 	cleanupMu     sync.Mutex
 	cleanupCancel context.CancelFunc
 	cleanupDone   chan struct{}
+
+	heartbeatMu     sync.Mutex
+	heartbeatCancel context.CancelFunc
+	heartbeatDone   chan struct{}
 
 	accountLoadCacheTTL atomic.Int64
 	accountLoadCacheMu  sync.RWMutex
