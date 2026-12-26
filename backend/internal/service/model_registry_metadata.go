@@ -119,8 +119,7 @@ func (s *ModelRegistrySnapshot) CatalogFacts(now time.Time) []catalog.RegistryMo
 				observed, _ = time.Parse(time.RFC3339Nano, preset.CheckedAt)
 			}
 			modalities, actions := catalog.TaskPresentation(model.TaskType)
-			facts := catalog.Facts{Description: strings.TrimSpace(model.Description),
-				Context: knownCatalogLimit(model.ContextWindow), ContextKind: model.ContextLimitKind,
+			facts := catalog.Facts{Context: knownCatalogLimit(model.ContextWindow), ContextKind: model.ContextLimitKind,
 				Output: knownCatalogLimit(model.MaxOutputTokens), EmbeddingDimensions: knownCatalogLimit(model.EmbeddingDimensions)}
 			if model.InputModalities != nil || model.OutputModalities != nil || len(modalities) > 0 {
 				facts.Modalities = append(catalogModalities(model.InputModalities, model.OutputModalities), modalities...)
