@@ -72,10 +72,18 @@ func (p *GatewayRequestPlan) ReviewInterruptedStream(ctx context.Context) {
 // Connect-RPC resource_exhausted or a WorkBuddy first-frame quota/400 error),
 // preventing ReviewFailedGeneration from writing a phantom unresolved receipt.
 func (p *GatewayRequestPlan) MarkLastAttemptPreGenerationRejected() {
+	p.markPreGenerationRejected(nil)
+}
+
+func (p *GatewayRequestPlan) markPreGenerationRejected(record *AttemptRecord) {
 	if p == nil || p.budget == nil {
 		return
 	}
-	p.budget.markLastAttemptProtocolRejected()
+	dispatch := p.budget.rejectBeforeGeneration(record)
+	if dispatch.ID != "" {
+		dispatch.RequestID = p.execution.RequestID
+		p.observeJournalAttempt(dispatch, "protocol_rejected", 0)
+	}
 }
 
 // ReviewFailedGeneration closes an accepted non-stream attempt whose adapter

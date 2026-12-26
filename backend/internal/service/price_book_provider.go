@@ -217,6 +217,22 @@ func normalizeAntigravityTieredModel(model string) string {
 	return model
 }
 
+// hostedTariffTargets is called after the hosted model's tariff owner is established.
+func hostedTariffTargets(provider, origin, model string) []string {
+	if provider != PlatformAntigravity {
+		return []string{model}
+	}
+	targets := []string{normalizeAntigravityTieredModel(model)}
+	if origin == PlatformGemini {
+		base, tier, found := strings.Cut(model, "-tiered-")
+		if found && (tier == "high" || tier == "xhigh") && tariffBindings().Hosted[provider][base] == origin {
+			// Look up the mapped Gemini tier before trying its base price card.
+			targets = append(targets, base)
+		}
+	}
+	return targets
+}
+
 func (s *PricingService) providerModelPricing(provider, model string, exact bool) (*LiteLLMModelPricing, error) {
 	if s == nil {
 		return nil, nil
@@ -279,11 +295,16 @@ func (i *providerPriceIndex) lookup(provider, model string, exact bool) (*LiteLL
 	}
 	for _, name := range names {
 		if origin := tariffBindings().Hosted[provider][name]; origin != "" {
-			target := name
-			if provider == PlatformAntigravity {
-				target = normalizeAntigravityTieredModel(name)
+			targets := hostedTariffTargets(provider, origin, name)
+			if exact {
+				targets = targets[:1]
 			}
-			return i.lookup(origin, target, exact)
+			for _, target := range targets {
+				if card, err := i.lookup(origin, target, exact); card != nil || err != nil {
+					return card, err
+				}
+			}
+			return nil, nil
 		}
 	}
 	return nil, nil
@@ -297,11 +318,12 @@ func scopedFallback(s *BillingService, provider, model string) *ModelPricing {
 	names := providerTariffNames(provider, model)
 	for _, name := range names {
 		if origin := tariffBindings().Hosted[provider][name]; origin != "" {
-			target := name
-			if provider == PlatformAntigravity {
-				target = normalizeAntigravityTieredModel(name)
+			for _, target := range hostedTariffTargets(provider, origin, name) {
+				if card := scopedFallback(s, origin, target); card != nil {
+					return card
+				}
 			}
-			return scopedFallback(s, origin, target)
+			return nil
 		}
 		base := stripTariffDate(name)
 		if provider == PlatformAntigravity {

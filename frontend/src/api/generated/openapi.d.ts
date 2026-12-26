@@ -2842,6 +2842,8 @@ export interface components {
         };
         AdminAccountModelAllowlistScope: {
             enabled: boolean;
+            /** @description Tracks verified free models. An empty catalog keeps access denied until free models return. */
+            follow_free_catalog?: boolean;
             models: string[];
             /** Format: int64 */
             identity_revision: number;
@@ -2913,7 +2915,9 @@ export interface components {
             mode?: components["schemas"]["AdminModelSelectionMode"];
             /** @description Compatibility field. Inherit corresponds to false. Restricted and deny_all correspond to true. */
             enabled?: boolean;
-            /** @description Concrete upstream IDs. The restricted scope is the union of these IDs and all non-identity mapping targets. That union must be nonempty. Inherit and deny_all require an empty or omitted array. */
+            /** @description In restricted mode, use the account's verified free models and track future catalog changes. Requires an empty mapping. */
+            follow_free_catalog?: boolean;
+            /** @description Concrete upstream IDs. The restricted scope is the union of these IDs and all non-identity mapping targets. The union must be nonempty unless follow_free_catalog supplies the models. Inherit and deny_all require an empty or omitted array. */
             models?: string[];
             /** @description Omit or use null to retain the current mapping. An empty object clears it. Deny_all rejects a nonempty mapping. */
             model_mapping?: components["schemas"]["AdminModelSelectionMapping"] | null;

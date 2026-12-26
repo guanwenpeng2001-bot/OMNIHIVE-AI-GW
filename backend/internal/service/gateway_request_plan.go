@@ -769,6 +769,10 @@ func (p *GatewayRequestPlan) observeJournalAttempt(a journal.Attempt, outcome st
 	}
 	a.Outcome = outcome
 	a.Acceptance = generationAcceptance(outcome, status)
+	if outcome == "protocol_rejected" {
+		// The journal stores both HTTP and protocol rejections as rejected.
+		a.Outcome = "rejected"
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	p.logJournalError(p.store.Observe(ctx, a))

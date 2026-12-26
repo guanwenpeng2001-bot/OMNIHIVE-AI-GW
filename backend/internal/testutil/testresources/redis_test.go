@@ -53,3 +53,31 @@ func TestRedisNamespaceHookKeylessAndIsolation(t *testing.T) {
 		})
 	}
 }
+
+func TestRedisNamespaceScanReturnsLogicalKeys(t *testing.T) {
+	const prefix = "test:isolated-resource-adaptation:11111111-1111-4111-8111-111111111111:"
+	hook := namespaceHook{prefix: prefix, strict: true}
+	ctx := context.Background()
+	scan := func() *redis.ScanCmd {
+		return redis.NewScanCmd(ctx, nil, "scan", 0, "match", "heartbeat:*")
+	}
+	reply := func(cmd *redis.ScanCmd) {
+		require.Equal(t, prefix+"heartbeat:*", cmd.Args()[3])
+		cmd.SetVal([]string{prefix + "heartbeat:one", prefix + "heartbeat:two"}, 17)
+	}
+	direct, piped := scan(), scan()
+	require.NoError(t, hook.ProcessHook(func(context.Context, redis.Cmder) error {
+		reply(direct)
+		return nil
+	})(ctx, direct))
+	require.NoError(t, hook.ProcessPipelineHook(func(context.Context, []redis.Cmder) error {
+		reply(piped)
+		return nil
+	})(ctx, []redis.Cmder{piped}))
+	for _, cmd := range []*redis.ScanCmd{direct, piped} {
+		keys, cursor, err := cmd.Result()
+		require.NoError(t, err)
+		require.Equal(t, uint64(17), cursor)
+		require.Equal(t, []string{"heartbeat:one", "heartbeat:two"}, keys)
+	}
+}

@@ -36,6 +36,7 @@ type attemptBudgetKey struct{}
 
 type attemptResponseBody struct {
 	io.ReadCloser
+	record   *AttemptRecord
 	once     sync.Once
 	cleanup  func()
 	closeErr error
@@ -49,6 +50,7 @@ func (b *attemptResponseBody) Close() error {
 // AttemptRecord contains no credentials, request bodies or caller-controlled labels.
 // A transport error cannot prove that the upstream did not execute the request.
 type AttemptRecord struct {
+	journalID             string
 	preHeaderUnknown      bool
 	writtenRequestTimeout bool
 	AbandonedUncertain    bool
@@ -82,19 +84,21 @@ type AttemptBudget struct {
 	turn           int
 }
 
-func (b *AttemptBudget) markLastAttemptProtocolRejected() {
-	if b == nil {
-		return
-	}
+// A response can be inspected after a replacement was sent. Apply the rejection
+// to the original dispatch, and ignore observations from a previous turn.
+func (b *AttemptBudget) rejectBeforeGeneration(record *AttemptRecord) journal.Attempt {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if len(b.attempts) == 0 {
-		return
+	if record == nil && len(b.attempts) > 0 {
+		record = b.attempts[len(b.attempts)-1]
 	}
-	last := b.attempts[len(b.attempts)-1]
-	if last.Outcome == "transport_response" && last.Status >= 200 && last.Status < 300 {
-		last.Outcome = "protocol_rejected"
+	if record == nil || record.Turn != b.turn || record.Number < 1 || record.Number > len(b.attempts) ||
+		b.attempts[record.Number-1] != record || record.AbandonedUncertain ||
+		record.Outcome != "transport_response" || record.Status < 200 || record.Status >= 300 {
+		return journal.Attempt{}
 	}
+	record.Outcome = "protocol_rejected"
+	return journal.Attempt{ID: record.journalID, Number: record.Number, AccountID: record.AccountID}
 }
 
 // A WebSocket connection is long-lived; only a new client logical turn may
@@ -252,7 +256,7 @@ func generationWS(ctx context.Context, accountID int64, value any, send func(ctx
 		return send(ctx)
 	}
 	ctx = withTPMWire(ctx, payload, "/responses")
-	finish, err := beginGenerationAttempt(ctx, accountID, true)
+	finish, _, err := beginGenerationAttempt(ctx, accountID, true)
 	if err != nil {
 		return err
 	}
@@ -520,10 +524,11 @@ func (b *AttemptBudget) Snapshot() []AttemptRecord {
 // BeginGenerationAttempt is called after local validation and immediately before
 // the actual send. Denials never enter the upstream telemetry denominator.
 func BeginGenerationAttempt(ctx context.Context, accountID int64) (func(int, error), error) {
-	return beginGenerationAttempt(ctx, accountID, false)
+	finish, _, err := beginGenerationAttempt(ctx, accountID, false)
+	return finish, err
 }
 
-func beginGenerationAttempt(ctx context.Context, accountID int64, ws bool) (func(int, error), error) {
+func beginGenerationAttempt(ctx context.Context, accountID int64, ws bool) (func(int, error), *AttemptRecord, error) {
 	b := AttemptBudgetFromContext(ctx)
 	if b != nil {
 		b.admissionMu.Lock()
@@ -532,26 +537,26 @@ func beginGenerationAttempt(ctx context.Context, accountID int64, ws bool) (func
 		err := b.checkSendLocked(ctx, accountID)
 		b.mu.Unlock()
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	} else if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	plan := GatewayRequestPlanFromContext(ctx)
 	if journal.From(ctx) != nil {
 		if plan == nil || plan.store == nil {
-			return nil, journal.ErrDispatch
+			return nil, nil, journal.ErrDispatch
 		}
 	}
 	tpmSequence, tpmErr := plan.beginTPMSend(ctx, accountID)
 	if tpmErr != nil {
-		return nil, tpmErr
+		return nil, nil, tpmErr
 	}
 	var durable journal.Attempt
 	if plan != nil && plan.store != nil {
 		if b == nil {
 			plan.releaseUnsentTPM(tpmSequence)
-			return nil, journal.ErrDispatch
+			return nil, nil, journal.ErrDispatch
 		}
 		b.mu.Lock()
 		number := len(b.attempts) + 1
@@ -560,7 +565,7 @@ func beginGenerationAttempt(ctx context.Context, accountID int64, ws bool) (func
 		durable, err = plan.journalDispatch(ctx, accountID, number)
 		if err != nil {
 			plan.releaseUnsentTPM(tpmSequence)
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	var record *AttemptRecord
@@ -570,7 +575,7 @@ func beginGenerationAttempt(ctx context.Context, accountID int64, ws bool) (func
 			b.mu.Unlock()
 			plan.releaseUnsentTPM(tpmSequence)
 			plan.observeJournalAttempt(durable, "not_sent", 0)
-			return nil, err
+			return nil, nil, err
 		}
 		index := len(b.attempts)
 		reason := "initial"
@@ -587,7 +592,7 @@ func beginGenerationAttempt(ctx context.Context, accountID int64, ws bool) (func
 				reason = "same_account_retry"
 			}
 		}
-		record = &AttemptRecord{Turn: b.turn, Number: index + 1, AccountID: accountID, Reason: reason, Outcome: "unknown"}
+		record = &AttemptRecord{journalID: durable.ID, Turn: b.turn, Number: index + 1, AccountID: accountID, Reason: reason, Outcome: "unknown"}
 		b.attempts = append(b.attempts, record)
 		b.interrupted = nil
 		b.uncertain = false
@@ -600,7 +605,7 @@ func beginGenerationAttempt(ctx context.Context, accountID int64, ws bool) (func
 		}
 		b.mu.Unlock()
 	} else if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var once sync.Once
 	return func(status int, err error) {
@@ -647,7 +652,7 @@ func beginGenerationAttempt(ctx context.Context, accountID int64, ws bool) (func
 				plan.observeJournalAttempt(durable, outcome, status)
 			}
 		})
-	}, nil
+	}, record, nil
 }
 
 func generationHTTP(request *http.Request, accountID int64, send func(*http.Request) (*http.Response, error)) (*http.Response, error) {
@@ -659,7 +664,7 @@ func generationHTTP(request *http.Request, accountID int64, send func(*http.Requ
 	}
 	// A 307/308 redirect can silently replay the POST below our send boundary.
 	request = request.WithContext(WithHTTPUpstreamRedirectsDisabled(tpmHTTPRequestContext(request)))
-	finish, err := BeginGenerationAttempt(request.Context(), accountID)
+	finish, record, err := beginGenerationAttempt(request.Context(), accountID, false)
 	if err != nil {
 		return nil, err
 	}
@@ -704,7 +709,7 @@ func generationHTTP(request *http.Request, accountID int64, send func(*http.Requ
 	if sendErr != nil || response == nil || response.Body == nil {
 		cancel()
 	} else {
-		response.Body = &attemptResponseBody{ReadCloser: response.Body, cleanup: cancel}
+		response.Body = &attemptResponseBody{ReadCloser: response.Body, record: record, cleanup: cancel}
 	}
 	return response, sendErr
 }
@@ -748,77 +753,50 @@ func nonStreamDrainAttemptContext(ctx context.Context, drain *NonStreamDrain) (c
 		b.mu.Lock()
 		budgetDeadline := b.deadline
 		b.mu.Unlock()
-		if !budgetDeadline.IsZero() && (deadline.IsZero() || budgetDeadline.Before(deadline)) {
+		if !budgetDeadline.IsZero() && budgetDeadline.Before(deadline) {
 			deadline = budgetDeadline
 		}
 	}
-	child, cancelDeadline := context.WithDeadlineCause(context.WithoutCancel(ctx), deadline, context.DeadlineExceeded)
-
-	var mu sync.Mutex
-	var timer *time.Timer
-	released := false
-	stopped := make(chan struct{})
-	var stopOnce sync.Once
-	stopWatch := func() { stopOnce.Do(func() { close(stopped) }) }
-
-	armDrainTimer := func() {
-		drain.Start(nil)
-		mu.Lock()
-		if !released && timer == nil {
-			timer = time.AfterFunc(drain.Timeout(), cancelDeadline)
-		}
-		mu.Unlock()
+	child, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	if process.IsDraining(ctx) || drain.TimedOut() {
+		cancel()
+		return child, cancel
 	}
-	handleCancellation := func() {
-		if process.IsDraining(ctx) {
-			cancelDeadline()
-			return
+	parentDone := ctx.Done()
+	onParentDone := func() {
+		switch {
+		case process.IsDraining(ctx):
+			cancel()
+		case errors.Is(ctx.Err(), context.DeadlineExceeded), errors.Is(context.Cause(ctx), context.DeadlineExceeded):
+			// The child's deadline preserves DeadlineExceeded.
+		case process.ClientDisconnected(ctx):
+			drain.Start(nil)
+		default:
+			cancel()
 		}
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
-			// The child carries the same-or-earlier generation deadline, so let
-			// its deadline timer report DeadlineExceeded instead of converting
-			// it into an explicit cancellation.
-			return
-		}
-		if process.ClientDisconnected(ctx) {
-			armDrainTimer()
-			return
-		}
-		cancelDeadline()
-	}
-	release := func() {
-		stopWatch()
-		mu.Lock()
-		released = true
-		if timer != nil {
-			timer.Stop()
-			timer = nil
-		}
-		mu.Unlock()
-		cancelDeadline()
-	}
-
-	if process.IsDraining(ctx) {
-		cancelDeadline()
-		return child, release
 	}
 	if ctx.Err() != nil {
-		handleCancellation()
-		return child, release
+		onParentDone()
+		parentDone = nil
 	}
-	drainDone := process.ServerDrainDone(ctx)
+	serverDone := process.ServerDrainDone(ctx)
 	go func() {
-		select {
-		case <-stopped:
-			return
-		case <-drainDone:
-			cancelDeadline()
-			return
-		case <-ctx.Done():
-			handleCancellation()
+		defer cancel()
+		for {
+			select {
+			case <-child.Done():
+				return
+			case <-serverDone:
+				return
+			case <-drain.Done():
+				return
+			case <-parentDone:
+				onParentDone()
+				parentDone = nil
+			}
 		}
 	}()
-	return child, release
+	return child, cancel
 }
 
 func IsAttemptAdmissionError(err error) bool {

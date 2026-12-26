@@ -129,7 +129,7 @@ func (h *GatewayHandler) publicModelView(ctx *gin.Context) (service.VisibleModel
 	if forced, exists := middleware.GetForcePlatformFromContext(ctx); exists {
 		platform = forced
 	}
-	view, metadata, err := h.gatewayService.VisibleModelsWithMetadata(ctx.Request.Context(), groupID, platform)
+	view, metadata, err := h.gatewayService.VisibleModelsWithMetadataForDetail(ctx.Request.Context(), groupID, platform, ctx.Param("model"))
 	publicModelHeaders(ctx, view.Revision)
 	if err != nil {
 		reason := "catalog_read_failed"
@@ -214,6 +214,14 @@ func containsPublicModel(models []string, id string) bool {
 	return index < len(models) && models[index] == id
 }
 
+func publicModelDetailID(view service.VisibleModelSet, id string) (string, bool) {
+	if containsPublicModel(view.Models, id) {
+		return id, true
+	}
+	canonical, ok := view.Aliases[strings.ToLower(id)]
+	return canonical, ok && containsPublicModel(view.Models, canonical)
+}
+
 func (h *GatewayHandler) publicModels(ctx *gin.Context) {
 	view, metadata, platform, ok := h.publicModelView(ctx)
 	if !ok {
@@ -221,10 +229,8 @@ func (h *GatewayHandler) publicModels(ctx *gin.Context) {
 	}
 	ids := view.Models
 	if id := ctx.Param("model"); id != "" {
-		if canonical, ok := view.Aliases[strings.ToLower(id)]; ok && !containsPublicModel(ids, id) {
-			id = canonical
-		}
-		if !containsPublicModel(ids, id) {
+		id, found := publicModelDetailID(view, id)
+		if !found {
 			gatewayerror.Write(ctx, 404, "model_not_found", "Model is not available")
 			return
 		}
@@ -338,13 +344,11 @@ func (h *GatewayHandler) ModelCatalog(ctx *gin.Context) {
 	if !ok {
 		return
 	}
-	ids := view.Models
+	var ids []string
 	next := ""
 	if id := ctx.Param("model"); id != "" {
-		if canonical, ok := view.Aliases[strings.ToLower(id)]; ok && !containsPublicModel(ids, id) {
-			id = canonical
-		}
-		if !containsPublicModel(ids, id) {
+		id, found := publicModelDetailID(view, id)
+		if !found {
 			gatewayerror.Write(ctx, 404, "model_not_found", "Model is not available")
 			return
 		}
@@ -388,13 +392,11 @@ func (h *GatewayHandler) publicGoogleModels(ctx *gin.Context) {
 	if !ok {
 		return
 	}
-	ids := view.Models
+	var ids []string
 	next := ""
 	if id := ctx.Param("model"); id != "" {
-		if canonical, ok := view.Aliases[strings.ToLower(id)]; ok && !containsPublicModel(ids, id) {
-			id = canonical
-		}
-		if !containsPublicModel(ids, id) {
+		id, found := publicModelDetailID(view, id)
+		if !found {
 			gatewayerror.Write(ctx, 404, "model_not_found", "Model is not available")
 			return
 		}

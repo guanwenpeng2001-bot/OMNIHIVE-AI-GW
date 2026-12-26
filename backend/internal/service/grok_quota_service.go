@@ -509,7 +509,7 @@ func (s *GrokQuotaService) prepareProbe(ctx context.Context, accountID int64) (*
 	if err != nil {
 		return nil, "", "", err
 	}
-	proxyURL, egressErr := s.resolveProxyURL(ctx, account)
+	proxyURL, egressErr := resolveProbeProxyURL(ctx, account, s.proxyRepo)
 	if egressErr != nil {
 		return nil, "", "", egressErr
 	}
@@ -526,28 +526,6 @@ func (s *GrokQuotaService) prepareProbe(ctx context.Context, accountID int64) (*
 	}
 
 	return account, token, proxyURL, nil
-}
-
-func (s *GrokQuotaService) resolveProxyURL(ctx context.Context, account *Account) (string, error) {
-	if err := account.CheckStagedCredentialUse(); err != nil {
-		return "", err
-	}
-	if account != nil && account.ProxyGroupID != nil {
-		return account.EgressProxyURL(ctx)
-	}
-	if account == nil || account.ProxyID == nil {
-		return "", nil
-	}
-	switch {
-	case account.Proxy != nil:
-		return account.Proxy.URL(), nil
-	case s != nil && s.proxyRepo != nil:
-		if proxy, err := s.proxyRepo.GetByID(ctx, *account.ProxyID); err == nil && proxy != nil {
-			account.Proxy = proxy
-			return proxy.URL(), nil
-		}
-	}
-	return "", nil
 }
 
 func (s *GrokQuotaService) loadGrokOAuthAccount(ctx context.Context, accountID int64) (*Account, error) {

@@ -3347,3 +3347,144 @@ it('edits BytePlus team query keys using the existing plan without another editi
   expect(updateAccountMock.mock.calls[1][1].credentials).not.toHaveProperty('byteplus_plan_edition')
   wrapper.unmount()
 })
+
+describe('quota controls edit behavior', () => {
+  const saved = {
+    window_cost_limit: 85,
+    window_cost_sticky_reserve: 0,
+    max_sessions: 8,
+    session_idle_timeout_minutes: 13,
+    base_rpm: 42,
+    rpm_strategy: 'tiered',
+    rpm_sticky_buffer: 9,
+    user_msg_queue_mode: 'throttle'
+  }
+
+  function quotaAccount(type = 'oauth') {
+    return {
+      ...buildAccount(),
+      platform: 'anthropic',
+      type,
+      credentials: { access_token: 'synthetic-token' },
+      ...saved,
+      extra: { ...saved, keep_me: 'unchanged', user_msg_queue_enabled: true }
+    }
+  }
+
+  async function toggle(wrapper: ReturnType<typeof mountModal>, name: string, clicks = 1) {
+    const label = wrapper.findAll('label').find(item => item.text() === 'admin.accounts.quotaControl.' + name + '.label')
+    expect(label).toBeDefined()
+    const button = label!.element.parentElement!.parentElement!.querySelector('button')!
+    for (let i = 0; i < clicks; i++) button.click()
+    await flushPromises()
+  }
+
+  const input = (wrapper: ReturnType<typeof mountModal>, key: string) =>
+    wrapper.get<HTMLInputElement>('input[placeholder="admin.accounts.quotaControl.' + key + 'Placeholder"]')
+
+  it.each(['oauth', 'setup-token'])('rehydrates and submits %s values after toggling', async type => {
+    const account = quotaAccount(type)
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    await flushPromises()
+    for (const [key, value] of [
+      ['windowCost.limit', '85'], ['windowCost.stickyReserve', '0'],
+      ['sessionLimit.maxSessions', '8'], ['sessionLimit.idleTimeout', '13'],
+      ['rpmLimit.baseRpm', '42'], ['rpmLimit.stickyBuffer', '9']
+    ]) expect(input(wrapper, key).element.value).toBe(value)
+
+    await toggle(wrapper, 'windowCost', 2)
+    const costInput = input(wrapper, 'windowCost.limit')
+    costInput.element.value = '12'
+    costInput.element.dispatchEvent(new Event('input', { bubbles: true }))
+    costInput.element.value = '85'
+    costInput.element.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+    expect(costInput.element.value).toBe('85')
+
+    for (const name of ['windowCost', 'sessionLimit', 'rpmLimit']) {
+      await toggle(wrapper, name)
+      await toggle(wrapper, name)
+    }
+    await input(wrapper, 'windowCost.limit').setValue('66')
+    await input(wrapper, 'sessionLimit.maxSessions').setValue('4')
+    await input(wrapper, 'rpmLimit.baseRpm').setValue('55')
+    const strategy = wrapper.get('[role="radiogroup"][aria-label="admin.accounts.quotaControl.rpmLimit.strategy"]')
+    await strategy.findAll('button')[1].trigger('click')
+    expect(wrapper.find('input[placeholder="admin.accounts.quotaControl.rpmLimit.stickyBufferPlaceholder"]').exists()).toBe(false)
+    const queue = wrapper.get('[role="radiogroup"][aria-label="admin.accounts.quotaControl.rpmLimit.userMsgQueueHint"]')
+    expect(queue.classes()).toEqual(['flex', 'space-x-2'])
+    await queue.findAll('button')[2].trigger('click')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    const extra = updateAccountMock.mock.calls[0][1].extra
+    expect(extra).toMatchObject({
+      window_cost_limit: 66, window_cost_sticky_reserve: 0,
+      max_sessions: 4, session_idle_timeout_minutes: 13,
+      base_rpm: 55, rpm_strategy: 'sticky_exempt', rpm_sticky_buffer: 9,
+      user_msg_queue_mode: 'serialize', keep_me: 'unchanged'
+    })
+    expect(extra).not.toHaveProperty('user_msg_queue_enabled')
+    wrapper.unmount()
+  })
+
+  it('resets on account switch, restores defaults and keeps queue independent of RPM', async () => {
+    const first = quotaAccount()
+    const second = {
+      ...quotaAccount('setup-token'), id: 2,
+      window_cost_limit: 22, window_cost_sticky_reserve: null,
+      max_sessions: 2, session_idle_timeout_minutes: null,
+      base_rpm: 0, rpm_strategy: undefined, rpm_sticky_buffer: undefined,
+      user_msg_queue_mode: 'serialize',
+      extra: { keep_me: 'second' }
+    }
+    updateAccountMock.mockReset().mockResolvedValue(second)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(first)
+    await flushPromises()
+    await wrapper.setProps({ account: { ...buildAccount(), id: 3 } })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('admin.accounts.quotaControl.windowCost.label')
+    await wrapper.setProps({ account: second })
+    await flushPromises()
+    expect(input(wrapper, 'windowCost.limit').element.value).toBe('22')
+    expect(input(wrapper, 'windowCost.stickyReserve').element.value).toBe('10')
+    expect(input(wrapper, 'sessionLimit.idleTimeout').element.value).toBe('5')
+    await input(wrapper, 'windowCost.stickyReserve').setValue('')
+    await input(wrapper, 'sessionLimit.idleTimeout').setValue('')
+    expect(wrapper.find('input[placeholder="admin.accounts.quotaControl.rpmLimit.baseRpmPlaceholder"]').exists()).toBe(false)
+    const queue = wrapper.get('[role="radiogroup"][aria-label="admin.accounts.quotaControl.rpmLimit.userMsgQueueHint"]')
+    expect(queue.findAll('button')[2].attributes('aria-checked')).toBe('true')
+    await toggle(wrapper, 'rpmLimit')
+    expect(input(wrapper, 'rpmLimit.baseRpm').element.value).toBe('')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock.mock.calls[0][1].extra).toMatchObject({
+      window_cost_limit: 22, window_cost_sticky_reserve: 10,
+      max_sessions: 2, session_idle_timeout_minutes: 5,
+      base_rpm: 15, rpm_strategy: 'tiered',
+      user_msg_queue_mode: 'serialize', keep_me: 'second'
+    })
+    expect(updateAccountMock.mock.calls[0][1].extra).not.toHaveProperty('rpm_sticky_buffer')
+    wrapper.unmount()
+  })
+
+  it('removes disabled limit fields without removing independent queue or unrelated data', async () => {
+    const account = quotaAccount()
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    await flushPromises()
+    for (const name of ['windowCost', 'sessionLimit', 'rpmLimit']) await toggle(wrapper, name)
+    expect(wrapper.get('[role="radiogroup"][aria-label="admin.accounts.quotaControl.rpmLimit.userMsgQueueHint"]').findAll('button')[1].attributes('aria-checked')).toBe('true')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    const extra = updateAccountMock.mock.calls[0][1].extra
+    for (const key of ['window_cost_limit', 'window_cost_sticky_reserve', 'max_sessions', 'session_idle_timeout_minutes', 'base_rpm', 'rpm_strategy', 'rpm_sticky_buffer', 'user_msg_queue_enabled']) {
+      expect(extra).not.toHaveProperty(key)
+    }
+    expect(extra).toMatchObject({ user_msg_queue_mode: 'throttle', keep_me: 'unchanged' })
+    wrapper.unmount()
+  })
+})

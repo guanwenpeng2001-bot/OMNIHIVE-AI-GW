@@ -61,12 +61,10 @@ describe('CatalogFilterBar vendor filters', () => {
     expect(chip.attributes('aria-pressed')).toBe('true')
   })
 
-  it('renders 2-tier toolbar with only-connected toggle (false by default), More filters popover, and ignores deprecated snapshot/origin props', async () => {
+  it('renders the connection toggle and additional filters without internal catalog metadata', async () => {
     const wrapper = mountBar({
       isZh: true,
-      discoveredRegions: ['us', 'eu'],
-      asOf: '2026-11-22T00:00:00Z',
-      originFilter: 'pi_supplement'
+      discoveredRegions: ['us', 'eu']
     })
 
     const onlyConnectedBtn = wrapper.get('[data-testid="filter-only-connected"]')
@@ -78,7 +76,7 @@ describe('CatalogFilterBar vendor filters', () => {
     expect(wrapper.find('[data-testid="filter-more-popover"]').exists()).toBe(false)
 
     await onlyConnectedBtn.trigger('click')
-    expect(wrapper.emitted('selectAvailability')).toEqual([['live']])
+    expect(wrapper.emitted('selectAvailability')).toEqual([['connected']])
 
     await wrapper.get('[data-testid="filter-more-toggle"]').trigger('click')
     const popover = wrapper.get('[data-testid="filter-more-popover"]')
@@ -96,7 +94,7 @@ describe('CatalogFilterBar vendor filters', () => {
     expect(enOnlyConnectedBtn.attributes('aria-pressed')).toBe('true')
     expect(enLiveWrapper.find('[data-testid="filter-more-count"]').exists()).toBe(false)
     await enOnlyConnectedBtn.trigger('click')
-    expect(enLiveWrapper.emitted('selectAvailability')).toEqual([['all']])
+    expect(enLiveWrapper.emitted('selectAvailability')).toEqual([['connection-off']])
 
     const text = wrapper.text()
     for (const forbidden of ['快照', 'snapshot', '社区', '内置', 'registry', 'pi-ai', 'pi_supplement']) {

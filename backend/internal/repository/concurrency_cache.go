@@ -281,33 +281,23 @@ var (
 		return {1, now}
 	`)
 
-	// incrementAccountWaitScript - account-level wait queue count (refresh TTL on each increment)
-	// 返回值同 incrementWaitScript：{是否成功, Redis 当前秒}。
-	incrementAccountWaitScript = redis.NewScript(`
-		-- Redis 3.2-4.x compat: opt into effects replication so redis.call('TIME')
-		-- replicates correctly. No-op on Redis 5.0+ (effects replication is default).
-		redis.replicate_commands()
-		local current = redis.call('GET', KEYS[1])
-		if current == false then
-			current = 0
-		else
-			current = tonumber(current)
+	// 等待计数与槽位由不同请求更新。检查和删除空计数必须在同一个 Redis 操作中完成。
+	cleanupIdleWaitScript = redis.NewScript(`
+		local value = redis.call('GET', KEYS[1])
+		if not value then
+			return 0
 		end
-		local now = tonumber(redis.call('TIME')[1])
-
-		if current >= tonumber(ARGV[1]) then
-			return {0, now}
+		local count = tonumber(value)
+		if not count then
+			return redis.error_reply('invalid wait counter')
 		end
-
-		redis.call('INCR', KEYS[1])
-
-		-- Refresh TTL so long-running traffic doesn't expire active queue counters.
-		redis.call('EXPIRE', KEYS[1], ARGV[2])
-
-		return {1, now}
+		if count > 0 then
+			return 1
+		end
+		redis.call('DEL', KEYS[1])
+		return 0
 	`)
 
-	// decrementWaitScript - same as before
 	decrementWaitScript = redis.NewScript(`
 			local current = redis.call('GET', KEYS[1])
 			if current ~= false and tonumber(current) > 0 then
@@ -505,28 +495,21 @@ func (c *concurrencyCache) touchActiveIndexAt(ctx context.Context, indexKey stri
 	}
 }
 
-func (c *concurrencyCache) refreshAccountActiveIndex(ctx context.Context, accountID int64) {
-	c.refreshActiveIndex(ctx, accountActiveIndexKey, accountID, accountSlotKey(accountID), accountWaitKey(accountID))
-}
-
-func (c *concurrencyCache) refreshUserActiveIndex(ctx context.Context, userID int64) {
-	c.refreshActiveIndex(ctx, userActiveIndexKey, userID, userSlotKey(userID), waitQueueKey(userID))
-}
-
 // refreshActiveIndex 以 Redis 中的真实槽位/等待数为准重建索引状态。
 // 释放槽位、等待计数减少、清理过期成员后都会调用它，防止索引残留。
 // 索引维护是 best-effort：失败只记日志，不影响主流程。
-func (c *concurrencyCache) refreshActiveIndex(ctx context.Context, indexKey string, id int64, slotKey, waitKey string) {
+func (c *concurrencyCache) refreshActiveIndex(ctx context.Context, spec slotIndexSpec, id int64) {
 	if c == nil || c.rdb == nil || id <= 0 {
 		return
 	}
+	indexKey := spec.indexKey
 	now, err := c.redisUnixSeconds(ctx)
 	if err != nil {
 		logger.LegacyPrintf("repository.concurrency", "Warning: refresh active index %s for %d failed: %v", indexKey, id, err)
 		return
 	}
 
-	load, err := c.readActiveLoadForKey(ctx, id, slotKey, waitKey, now)
+	load, err := c.readActiveLoadForKey(ctx, id, spec.slotKey(id), spec.waitKey(id), now)
 	if err != nil {
 		logger.LegacyPrintf("repository.concurrency", "Warning: refresh active index %s for %d failed: %v", indexKey, id, err)
 		return
@@ -717,7 +700,7 @@ func (c *concurrencyCache) ReleaseAccountSlot(ctx context.Context, accountID int
 		return err
 	}
 	// 释放后用真实负载刷新索引；若没有槽位和等待计数，会移除索引 member。
-	c.refreshAccountActiveIndex(ctx, accountID)
+	c.refreshActiveIndex(ctx, accountSlotIndex, accountID)
 	return nil
 }
 
@@ -794,7 +777,7 @@ func (c *concurrencyCache) ReleaseUserSlot(ctx context.Context, userID int64, re
 		return err
 	}
 	// 释放后按 Redis 中剩余负载修正索引状态。
-	c.refreshUserActiveIndex(ctx, userID)
+	c.refreshActiveIndex(ctx, userSlotIndex, userID)
 	return nil
 }
 
@@ -956,49 +939,36 @@ func (c *concurrencyCache) GetAPIKeyConcurrencyBatch(ctx context.Context, apiKey
 // Wait queue operations
 
 func (c *concurrencyCache) IncrementWaitCount(ctx context.Context, userID int64, maxWait int) (bool, error) {
-	key := waitQueueKey(userID)
-	result, now, err := runScriptInt64Pair(ctx, c.rdb, incrementWaitScript, []string{key}, maxWait, c.waitQueueTTLSeconds)
+	return c.incrementWait(ctx, userSlotIndex, userID, maxWait)
+}
+
+func (c *concurrencyCache) IncrementAccountWaitCount(ctx context.Context, accountID int64, maxWait int) (bool, error) {
+	return c.incrementWait(ctx, accountSlotIndex, accountID, maxWait)
+}
+
+func (c *concurrencyCache) incrementWait(ctx context.Context, spec slotIndexSpec, id int64, maxWait int) (bool, error) {
+	result, now, err := runScriptInt64Pair(ctx, c.rdb, incrementWaitScript, []string{spec.waitKey(id)}, maxWait, c.waitQueueTTLSeconds)
 	if err != nil {
 		return false, err
 	}
 	if result == 1 {
-		// 等待队列也会让用户保持“活跃”，否则槽位为 0 时后台任务可能漏看等待计数。
-		c.touchActiveIndexAt(ctx, userActiveIndexKey, userID, now+int64(c.waitQueueTTLSeconds))
+		c.touchActiveIndexAt(ctx, spec.indexKey, id, now+int64(c.waitQueueTTLSeconds))
 	}
 	return result == 1, nil
 }
 
 func (c *concurrencyCache) DecrementWaitCount(ctx context.Context, userID int64) error {
-	key := waitQueueKey(userID)
-	_, err := decrementWaitScript.Run(ctx, c.rdb, []string{key}).Result()
-	if err == nil {
-		// 等待数减少后重新判断是否还需要保留索引。
-		c.refreshUserActiveIndex(ctx, userID)
-	}
-	return err
-}
-
-// Account wait queue operations
-
-func (c *concurrencyCache) IncrementAccountWaitCount(ctx context.Context, accountID int64, maxWait int) (bool, error) {
-	key := accountWaitKey(accountID)
-	result, now, err := runScriptInt64Pair(ctx, c.rdb, incrementAccountWaitScript, []string{key}, maxWait, c.waitQueueTTLSeconds)
-	if err != nil {
-		return false, err
-	}
-	if result == 1 {
-		// 账号级等待队列同样写入账号活跃索引，供负载查询和清理任务使用。
-		c.touchActiveIndexAt(ctx, accountActiveIndexKey, accountID, now+int64(c.waitQueueTTLSeconds))
-	}
-	return result == 1, nil
+	return c.decrementWait(ctx, userSlotIndex, userID)
 }
 
 func (c *concurrencyCache) DecrementAccountWaitCount(ctx context.Context, accountID int64) error {
-	key := accountWaitKey(accountID)
-	_, err := decrementWaitScript.Run(ctx, c.rdb, []string{key}).Result()
+	return c.decrementWait(ctx, accountSlotIndex, accountID)
+}
+
+func (c *concurrencyCache) decrementWait(ctx context.Context, spec slotIndexSpec, id int64) error {
+	_, err := decrementWaitScript.Run(ctx, c.rdb, []string{spec.waitKey(id)}).Result()
 	if err == nil {
-		// 等待计数归零后索引需要同步删除，避免后台任务反复处理空账号。
-		c.refreshAccountActiveIndex(ctx, accountID)
+		c.refreshActiveIndex(ctx, spec, id)
 	}
 	return err
 }
@@ -1149,7 +1119,7 @@ func (c *concurrencyCache) CleanupExpiredAccountSlots(ctx context.Context, accou
 	_, err := cleanupExpiredSlotsScript.Run(ctx, c.rdb, []string{key}, c.slotTTLSeconds).Result()
 	if err == nil {
 		// 单账号清理后同步索引，保持后台批量清理的候选集准确。
-		c.refreshAccountActiveIndex(ctx, accountID)
+		c.refreshActiveIndex(ctx, accountSlotIndex, accountID)
 	}
 	return err
 }
@@ -1382,7 +1352,7 @@ func (c *concurrencyCache) deadRequestPrefixes(ctx context.Context, members []st
 
 // cleanupStaleProcessSlotsForIndex 逐个处理索引中的账号/用户。
 // 槽位成员只清理心跳已消失的进程前缀；Lua 脚本一次只碰一个槽位 key，兼容 Redis Cluster。
-// 仅当槽位中不再有存活成员时才删除等待计数；索引 member 的去留由剩余槽位数决定，最后批量写回。
+// 没有槽位时仍可能有人在排队，只有两者都为空才移除索引。
 func (c *concurrencyCache) cleanupStaleProcessSlotsForIndex(
 	ctx context.Context,
 	spec slotIndexSpec,
@@ -1403,30 +1373,19 @@ func (c *concurrencyCache) cleanupStaleProcessSlotsForIndex(
 		if err != nil {
 			return fmt.Errorf("cleanup stale process slots %s: %w", spec.slotKey(id), err)
 		}
-		if remaining > 0 {
-			// 仍有存活实例持有槽位：保留等待计数，由其自身 TTL 管理。
-			refreshed = append(refreshed, redis.Z{
-				Score:  float64(now + int64(c.slotTTLSeconds)),
-				Member: member,
-			})
-			continue
+		ttl := c.slotTTLSeconds
+		if remaining == 0 {
+			waiting, err := cleanupIdleWaitScript.Run(ctx, c.rdb, []string{spec.waitKey(id)}).Int()
+			if err != nil {
+				return fmt.Errorf("cleanup wait key %s: %w", spec.waitKey(id), err)
+			}
+			if waiting == 0 {
+				staleMembers = append(staleMembers, member)
+				continue
+			}
+			ttl = c.waitQueueTTLSeconds
 		}
-		// 所有存活前缀都不再持有槽位。仍可能有一个存活实例在排队等待
-		// （slotCount==0 且 waitCount>0，refreshActiveIndex 也会保留该状态）。
-		// 只有等待计数 <=0 才删除等待 key，否则保留并刷新索引成员，避免把
-		// 存活实例的排队计数清零导致过度准入。
-		waitCount, werr := c.rdb.Get(ctx, spec.waitKey(id)).Int()
-		if werr == nil && waitCount > 0 {
-			refreshed = append(refreshed, redis.Z{
-				Score:  float64(now + int64(c.slotTTLSeconds)),
-				Member: member,
-			})
-			continue
-		}
-		if err := c.rdb.Del(ctx, spec.waitKey(id)).Err(); err != nil {
-			return fmt.Errorf("delete stale wait key %s: %w", spec.waitKey(id), err)
-		}
-		staleMembers = append(staleMembers, member)
+		refreshed = append(refreshed, redis.Z{Score: float64(now + int64(ttl)), Member: member})
 	}
 	if len(refreshed) > 0 {
 		if err := c.rdb.ZAdd(ctx, spec.indexKey, refreshed...).Err(); err != nil {

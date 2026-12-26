@@ -68,7 +68,7 @@ func (s *CNProviderQuotaService) queryVolcengineCodingUsage(ctx context.Context,
 	// The URL policy normalizer removes trailing slashes. OpenAPI signs and
 	// transmits the root path '/', so restore it before signing.
 	endpoint = strings.TrimRight(endpoint, "/") + "/"
-	proxy, err := s.resolveProxyURL(ctx, account)
+	proxy, err := resolveProbeProxyURL(ctx, account, s.proxyRepo)
 	if err != nil {
 		return fail("upstream_error", "Quota proxy resolution failed")
 	}

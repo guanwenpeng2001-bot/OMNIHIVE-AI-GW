@@ -53,6 +53,7 @@ vi.mock('@/stores/auth', () => ({
 vi.mock('@/api/admin', () => ({
   adminAPI: {
     accounts: {
+      exchangeCode: vi.fn(),
       create: createAccountMock,
       batchCreate: async (payloads: Record<string, unknown>[]) => {
         const results = []
@@ -88,6 +89,7 @@ vi.mock('vue-i18n', async () => {
   }
 })
 
+import { adminAPI } from '@/api/admin'
 import CreateAccountModal from '../CreateAccountModal.vue'
 import AccountProxySelector from '@/components/common/AccountProxySelector.vue'
 vi.mock('@/api/admin/proxyGroups', () => ({ proxyGroupsAPI: { list: vi.fn().mockResolvedValue({ items: [], total: 0 }), get: vi.fn().mockRejectedValue(new Error('unavailable')) } }))
@@ -2309,6 +2311,114 @@ describe('v0.3.9 create account model selection defaults', () => {
     )
     expect(createAccountMock).toHaveBeenCalledOnce()
     expect(createAccountMock.mock.calls[0][0].credentials).not.toHaveProperty('model_mapping')
+    wrapper.unmount()
+  })
+})
+
+describe('quota controls create behavior', () => {
+  it.each([
+    { method: 'code', explicit: true },
+    { method: 'cookie', explicit: false }
+  ])('preserves $method payload, switches and defaults', async ({ method, explicit }) => {
+    createAccountMock.mockReset().mockResolvedValue({ id: 711, platform: 'anthropic', type: 'oauth' })
+    vi.mocked(adminAPI.accounts.exchangeCode).mockReset().mockResolvedValue({ access_token: 'synthetic-token' } as any)
+    const wrapper = mountModal()
+    const state = wrapper.vm as unknown as {
+      form: { name: string }
+      oauth: { sessionId: { value: string } }
+      handleAnthropicExchange: (code: string) => Promise<void>
+      handleCookieAuth: (key: string) => Promise<void>
+    }
+    state.form.name = 'Quota fixture'
+    const toggles = ['windowCost', 'sessionLimit', 'rpmLimit'].map(name => {
+      const label = wrapper.findAll('label').find(item => item.text() === `admin.accounts.quotaControl.${name}.label`)
+      expect(label).toBeDefined()
+      return label!.element.parentElement!.parentElement!.querySelector('button')!
+    })
+    toggles[0].click()
+    toggles[0].click()
+    await flushPromises()
+    expect(wrapper.find('input[placeholder="admin.accounts.quotaControl.windowCost.limitPlaceholder"]').exists()).toBe(false)
+
+    toggles.forEach(button => button.click())
+    await flushPromises()
+    const costInput = wrapper.get<HTMLInputElement>('input[placeholder="admin.accounts.quotaControl.windowCost.limitPlaceholder"]')
+    await costInput.setValue('75')
+    costInput.element.value = '36'
+    costInput.element.dispatchEvent(new Event('input', { bubbles: true }))
+    costInput.element.value = '75'
+    costInput.element.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+    expect(costInput.element.value).toBe('75')
+    await wrapper.get<HTMLInputElement>('input[placeholder="admin.accounts.quotaControl.sessionLimit.maxSessionsPlaceholder"]').setValue('7')
+    if (explicit) {
+      await wrapper.get<HTMLInputElement>('input[placeholder="admin.accounts.quotaControl.windowCost.stickyReservePlaceholder"]').setValue('0')
+      await wrapper.get<HTMLInputElement>('input[placeholder="admin.accounts.quotaControl.sessionLimit.idleTimeoutPlaceholder"]').setValue('13')
+      await wrapper.get<HTMLInputElement>('input[placeholder="admin.accounts.quotaControl.rpmLimit.baseRpmPlaceholder"]').setValue('41')
+      await wrapper.get<HTMLInputElement>('input[placeholder="admin.accounts.quotaControl.rpmLimit.stickyBufferPlaceholder"]').setValue('9')
+      const strategy = wrapper.get('[role="radiogroup"][aria-label="admin.accounts.quotaControl.rpmLimit.strategy"]')
+      await strategy.findAll('button')[0].trigger('keydown', { key: 'ArrowRight' })
+      expect(strategy.findAll('button')[1].attributes('aria-checked')).toBe('true')
+      expect(wrapper.find('input[placeholder="admin.accounts.quotaControl.rpmLimit.stickyBufferPlaceholder"]').exists()).toBe(false)
+      await strategy.findAll('button')[0].trigger('click')
+      expect(wrapper.get<HTMLInputElement>('input[placeholder="admin.accounts.quotaControl.rpmLimit.stickyBufferPlaceholder"]').element.value).toBe('9')
+      await strategy.findAll('button')[1].trigger('click')
+    } else {
+      for (const key of ['windowCost.stickyReserve', 'sessionLimit.idleTimeout']) {
+        const field = wrapper.get<HTMLInputElement>('input[placeholder="admin.accounts.quotaControl.' + key + 'Placeholder"]')
+        await field.setValue('12')
+        await field.setValue('')
+      }
+    }
+    toggles[2].click()
+    await flushPromises()
+    const queue = wrapper.get('[role="radiogroup"][aria-label="admin.accounts.quotaControl.rpmLimit.userMsgQueueHint"]')
+    expect(queue.classes()).toContain('segmented')
+    await queue.findAll('button')[1].trigger('click')
+    toggles[2].click()
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('input[placeholder="admin.accounts.quotaControl.windowCost.limitPlaceholder"]').element.value).toBe('75')
+
+    if (method === 'code') {
+      state.oauth.sessionId.value = 'synthetic-session'
+      await state.handleAnthropicExchange('synthetic-code')
+    } else {
+      await state.handleCookieAuth('synthetic-cookie')
+    }
+    await confirmReview(wrapper)
+    expect(createAccountMock).toHaveBeenCalledOnce()
+    expect(createAccountMock.mock.calls[0][0].extra).toMatchObject({
+      window_cost_limit: 75,
+      window_cost_sticky_reserve: explicit ? 0 : 10,
+      max_sessions: 7,
+      session_idle_timeout_minutes: explicit ? 13 : 5,
+      base_rpm: explicit ? 41 : 15,
+      rpm_strategy: explicit ? 'sticky_exempt' : 'tiered',
+      user_msg_queue_mode: 'throttle'
+    })
+    if (explicit) expect(createAccountMock.mock.calls[0][0].extra.rpm_sticky_buffer).toBe(9)
+    else expect(createAccountMock.mock.calls[0][0].extra).not.toHaveProperty('rpm_sticky_buffer')
+    wrapper.unmount()
+  })
+
+  it('shows the controls only for the existing platform and category condition', async () => {
+    const wrapper = mountModal()
+    const state = wrapper.vm as unknown as {
+      form: { platform: string }
+      accountCategory: string
+    }
+    const label = () => wrapper.text().includes('admin.accounts.quotaControl.windowCost.label')
+    expect(label()).toBe(true)
+    state.accountCategory = 'apikey'
+    await flushPromises()
+    expect(label()).toBe(false)
+    state.accountCategory = 'oauth-based'
+    state.form.platform = 'openai'
+    await flushPromises()
+    expect(label()).toBe(false)
+    state.form.platform = 'bedrock'
+    await flushPromises()
+    expect(label()).toBe(true)
     wrapper.unmount()
   })
 })

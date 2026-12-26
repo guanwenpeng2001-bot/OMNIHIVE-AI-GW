@@ -122,21 +122,21 @@ func TestOpenAIWSStateStore_MaybeCleanupRemovesExpiredIncrementally(t *testing.T
 
 	expiredAt := time.Now().Add(-time.Minute)
 	total := 2048
-	store.responseToConnMu.Lock()
+	store.responseToConn.mu.Lock()
 	for i := 0; i < total; i++ {
-		store.responseToConn[fmt.Sprintf("resp_%d", i)] = openAIWSConnBinding{
-			connID:    "conn_incremental",
+		store.responseToConn.entries[fmt.Sprintf("resp_%d", i)] = openAIWSBinding[string]{
+			value:     "conn_incremental",
 			expiresAt: expiredAt,
 		}
 	}
-	store.responseToConnMu.Unlock()
+	store.responseToConn.mu.Unlock()
 
 	store.lastCleanupUnixNano.Store(time.Now().Add(-2 * openAIWSStateStoreCleanupInterval).UnixNano())
 	store.maybeCleanup()
 
-	store.responseToConnMu.RLock()
-	remainingAfterFirst := len(store.responseToConn)
-	store.responseToConnMu.RUnlock()
+	store.responseToConn.mu.RLock()
+	remainingAfterFirst := len(store.responseToConn.entries)
+	store.responseToConn.mu.RUnlock()
 	require.Less(t, remainingAfterFirst, total, "单轮 cleanup 应至少有进展")
 	require.Greater(t, remainingAfterFirst, 0, "增量清理不要求单轮清空全部键")
 
@@ -145,9 +145,9 @@ func TestOpenAIWSStateStore_MaybeCleanupRemovesExpiredIncrementally(t *testing.T
 		store.maybeCleanup()
 	}
 
-	store.responseToConnMu.RLock()
-	remaining := len(store.responseToConn)
-	store.responseToConnMu.RUnlock()
+	store.responseToConn.mu.RLock()
+	remaining := len(store.responseToConn.entries)
+	store.responseToConn.mu.RUnlock()
 	require.Zero(t, remaining, "多轮 cleanup 后应逐步清空全部过期键")
 }
 

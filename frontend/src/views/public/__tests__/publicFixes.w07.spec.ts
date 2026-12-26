@@ -251,6 +251,61 @@ describe('Public portal and model plaza', () => {
     }
   })
 
+  it.each([
+    ['en', 'INSUFFICIENT_SAMPLES'], ['zh', 'INSUFFICIENT_SAMPLES'],
+    ['en', 'STALE_DATA'], ['zh', 'SOURCE_UNAVAILABLE']
+  ] as const)('keeps status source and reason internal in %s while showing useful metrics for %s', async (locale, reason) => {
+    apiGetMock.mockImplementation(async (url: string) => {
+      if (url === '/api/v2/public/status') {
+        return {
+          data: {
+            overall: 'unknown',
+            active_incident_count: '0',
+            components: [
+              { id: 'inference', name: 'Core API', state: 'unknown', source: 'gateway_observations',
+                reason, success_rate: 0.975, ttft_p50_ms: 123, ttft_p95_ms: 456 },
+              { id: 'openai_compatible', name: 'OpenAI', state: 'unknown', source: 'unavailable',
+                reason: 'SOURCE_UNAVAILABLE' }
+            ],
+            incidents: []
+          }
+        }
+      }
+      return { data: { items: [] } }
+    })
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/status', component: PublicStatusView },
+        { path: '/:pathMatch(.*)*', component: { template: '<div />' } }
+      ]
+    })
+    await router.push('/status')
+    await router.isReady()
+
+    const i18n = createI18n({ legacy: false, locale, messages: { en: {}, zh: {} } })
+    const wrapper = mount(PublicStatusView, {
+      global: { plugins: [router, i18n], stubs: { SiteICPFooter: true, LocaleSwitcher: true, Teleport: true } }
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    expect(wrapper.text()).toContain(locale === 'zh' ? 'API 核心服务' : 'Core API')
+    expect(wrapper.text()).toContain(locale === 'zh' ? '暂无数据' : 'No recent data')
+    expect(wrapper.text()).toContain('97.50%')
+    expect(wrapper.text().includes(locale === 'zh' ? '流量较少' : 'Low traffic')).toBe(reason === 'INSUFFICIENT_SAMPLES')
+    expect(wrapper.text()).toContain('123ms')
+    for (const internal of [
+      'gateway_observations', 'INSUFFICIENT_SAMPLES', 'SOURCE_UNAVAILABLE', 'STALE_DATA',
+      'Gateway live traffic', '网关真实流量观测', 'Unobserved', '未观测',
+      'Insufficient samples', '样本数未达阈值', 'Source unavailable', '遥测源不可用'
+    ]) {
+      expect(wrapper.html()).not.toContain(internal)
+    }
+    expect(wrapper.text()).not.toContain('unavailable')
+  })
+
   it('prevents stale window overwrite and retries failed incident drawer without closing it (P2-3)', async () => {
     let resolveFirstWindow!: (val: unknown) => void
     const firstWindowPromise = new Promise((resolve) => {
@@ -475,6 +530,9 @@ describe('Public portal and model plaza', () => {
           provider: 'openai',
           model: 'gpt-image-1',
           display_name: 'GPT Image 1',
+          catalog_version: 'private-catalog-version-abc123',
+          source: { kinds: ['builtin_reviewed', 'pi_ai_reference'], candidate: true, discovered: true },
+          evidence_state: 'stale',
           modalities: ['image'],
           actions: ['image.generate'],
           availability_state: 'catalog_only',
@@ -482,6 +540,9 @@ describe('Public portal and model plaza', () => {
           price_state: 'unpriced'
         },
         documentation_url: 'javascript:alert(1)',
+        price_source: 'private-price-source',
+        price_version: 'private-price-version-def456',
+        metrics: { source: 'private-metrics-source', state: 'insufficient_samples' },
         reference_price: {
           source: 'pi-ai',
           input_rate: { currency: 'USD', amount: '5', per: '1000000', unit: 'input_token' }
@@ -518,6 +579,14 @@ describe('Public portal and model plaza', () => {
 
     // Third-party reference price & internal provenance/jargon are completely suppressed
     const text = wrapper.text()
+    expect(text).toContain('GPT Image 1')
+    for (const internal of [
+      'private-catalog-version-abc123', 'private-price-source',
+      'private-price-version-def456', 'private-metrics-source', 'builtin_reviewed', 'pi_ai_reference',
+      'Reviewed Registry', 'Stale', '证据已过期'
+    ]) {
+      expect(wrapper.html()).not.toContain(internal)
+    }
     expect(text).not.toContain('$5.00')
     expect(text).not.toContain('Community Catalog')
     expect(text).not.toContain('Non-settlement')

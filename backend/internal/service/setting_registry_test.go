@@ -279,6 +279,25 @@ func TestRegistrationDefaultsMissingRowsUseDeploymentBaseline(t *testing.T) {
 	require.Equal(t, 9, defaults.Concurrency)
 }
 
+func TestInstallationTracksConcurrencySource(t *testing.T) {
+	const key = "DEFAULT_USER_CONCURRENCY"
+	t.Setenv(key, "9")
+	cfg := &config.Config{Default: config.DefaultConfig{UserConcurrency: 30}}
+	require.Equal(t, "environment", installSeedSourceForConfig(cfg, key))
+	require.NoError(t, os.Unsetenv(key))
+	require.Equal(t, "default", installSeedSourceForConfig(cfg, key))
+	cfg.Default.UserConcurrencyInFile = true
+	require.Equal(t, "yaml", installSeedSourceForConfig(cfg, key))
+	cfg.Default = config.DefaultConfig{UserConcurrency: 5}
+	require.Equal(t, "yaml", installSeedSourceForConfig(cfg, key))
+
+	repo := &registrySettingRepoStub{values: map[string]string{}}
+	svc := NewSettingService(repo, cfg)
+	require.NoError(t, svc.SeedInitialSettings(t.Context(), true))
+	require.Equal(t, "5", repo.values[SettingKeyDefaultConcurrency])
+	require.Equal(t, "yaml", repo.values[SettingKeyDefaultConcurrency+"_install_seed_source"])
+}
+
 func TestRegistrationDefaultsFailClosedOnReadAndMalformedValues(t *testing.T) {
 	t.Setenv("DEFAULT_USER_BALANCE", "99")
 	t.Setenv("DEFAULT_USER_CONCURRENCY", "99")

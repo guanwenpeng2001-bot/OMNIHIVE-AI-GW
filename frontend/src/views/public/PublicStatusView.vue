@@ -56,6 +56,9 @@ function isAbortError(err: unknown): boolean {
 
 const components = computed(() => status.value?.components ?? [])
 const isOverallUnknown = computed(() => !status.value?.overall || status.value.overall === 'unknown')
+const lowTraffic = computed(() =>
+  components.value.some((component) => component.id === 'inference' && component.reason === 'INSUFFICIENT_SAMPLES')
+)
 
 const ttftTooltip = computed(() =>
   isZh.value
@@ -270,14 +273,17 @@ onBeforeUnmount(() => {
       >
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div class="min-w-0 space-y-1">
-            <p class="font-semibold text-oh-primary">
+            <p v-if="lowTraffic" class="font-semibold text-oh-primary">
               {{ isZh ? '当前时间范围流量较少' : 'Low traffic in selected range' }}
+            </p>
+            <p v-else class="font-semibold text-oh-primary">
+              {{ isZh ? '当前时段的服务状态待确认' : 'Service status pending for this period' }}
             </p>
             <p class="leading-relaxed text-oh-secondary">
               {{
                 isZh
-                  ? '该时段内请求较少，暂无统计指标。可切换至 7D 或 30D 查看历史表现。'
-                  : 'Not enough recent requests to calculate metrics for this period. Try switching to 7D or 30D.'
+                  ? '可切换至 7D 或 30D 查看历史表现。'
+                  : 'Choose 7D or 30D to view historical performance.'
               }}
             </p>
           </div>

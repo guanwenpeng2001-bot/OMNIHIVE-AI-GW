@@ -12,10 +12,10 @@ var (
 	}
 	workBuddySubOneKeys = []string{
 		"items", "additionalItems", "unevaluatedItems", "contains", "not",
-		"if", "then", "else", "propertyNames", "additionalProperties", "unevaluatedProperties",
+		"if", "then", "else", "propertyNames", "additionalProperties", "unevaluatedProperties", "contentSchema",
 	}
 	workBuddySubListKeys = []string{"anyOf", "oneOf", "allOf", "prefixItems"}
-	workBuddySubMapKeys  = []string{"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"}
+	workBuddySubMapKeys  = []string{"properties", "patternProperties", "$defs", "definitions", "dependentSchemas", "dependencies"}
 )
 
 func normalizeWorkBuddyAssistantReasoning(m map[string]any) {
@@ -70,8 +70,7 @@ func fitWorkBuddyToolSchemas(body map[string]any) {
 			continue
 		}
 		workBuddyFitSchema(params, 0)
-		workBuddyFitShape(params, 0)
-		workBuddyObjectRoot(params, params, 0)
+		workBuddyObjectRoot(params)
 	}
 }
 
@@ -99,46 +98,6 @@ func replaceWorkBuddyNulEscape(pattern string) string {
 		i++
 	}
 	return sb.String()
-}
-
-func workBuddyFitSchema(node any, depth int) {
-	if node == nil || depth > 64 {
-		return
-	}
-	switch v := node.(type) {
-	case []any:
-		for _, item := range v {
-			workBuddyFitSchema(item, depth+1)
-		}
-	case map[string]any:
-		if pattern, ok := v["pattern"].(string); ok {
-			if pattern == `^[^\uD800-\uDFFF]*$` {
-				delete(v, "pattern")
-			} else if updated := replaceWorkBuddyNulEscape(pattern); updated != pattern {
-				v["pattern"] = updated
-			}
-		}
-		if items, ok := v["items"].([]any); ok {
-			schemas := make([]any, 0, len(items))
-			for _, item := range items {
-				if m, ok := item.(map[string]any); ok {
-					schemas = append(schemas, m)
-				}
-			}
-			switch len(schemas) {
-			case 0:
-				v["items"] = map[string]any{}
-			case 1:
-				v["items"] = schemas[0]
-			default:
-				v["items"] = map[string]any{"anyOf": schemas}
-			}
-			delete(v, "additionalItems")
-		}
-		for _, child := range v {
-			workBuddyFitSchema(child, depth+1)
-		}
-	}
 }
 
 func workBuddySchemaValueType(v any) string {
@@ -257,9 +216,34 @@ func workBuddySubSchema(v any, key string) any {
 	return map[string]any{"not": map[string]any{}}
 }
 
-func workBuddyFitShape(s map[string]any, depth int) {
+func workBuddyFitSchema(s map[string]any, depth int) {
 	if s == nil || depth > 64 {
 		return
+	}
+	// Only schema positions recurse. Defaults, examples and enum members are data.
+	if pattern, ok := s["pattern"].(string); ok {
+		if pattern == `^[^\uD800-\uDFFF]*$` {
+			delete(s, "pattern")
+		} else if updated := replaceWorkBuddyNulEscape(pattern); updated != pattern {
+			s["pattern"] = updated
+		}
+	}
+	if items, ok := s["items"].([]any); ok {
+		schemas := make([]any, 0, len(items))
+		for _, item := range items {
+			if m, ok := item.(map[string]any); ok {
+				schemas = append(schemas, m)
+			}
+		}
+		switch len(schemas) {
+		case 0:
+			s["items"] = map[string]any{}
+		case 1:
+			s["items"] = schemas[0]
+		default:
+			s["items"] = map[string]any{"anyOf": schemas}
+		}
+		delete(s, "additionalItems")
 	}
 	if rawType, exists := s["type"]; exists {
 		var rawList []any
@@ -321,7 +305,7 @@ func workBuddyFitShape(s map[string]any, depth int) {
 		v := workBuddySubSchema(raw, k)
 		s[k] = v
 		if m, ok := v.(map[string]any); ok {
-			workBuddyFitShape(m, depth+1)
+			workBuddyFitSchema(m, depth+1)
 		}
 	}
 	for _, k := range workBuddySubListKeys {
@@ -333,7 +317,7 @@ func workBuddyFitShape(s map[string]any, depth int) {
 			v := workBuddySubSchema(item, k)
 			arr[i] = v
 			if m, ok := v.(map[string]any); ok {
-				workBuddyFitShape(m, depth+1)
+				workBuddyFitSchema(m, depth+1)
 			}
 		}
 	}
@@ -346,7 +330,7 @@ func workBuddyFitShape(s map[string]any, depth int) {
 			v := workBuddySubSchema(item, k)
 			m[name] = v
 			if sub, ok := v.(map[string]any); ok {
-				workBuddyFitShape(sub, depth+1)
+				workBuddyFitSchema(sub, depth+1)
 			}
 		}
 	}
@@ -372,10 +356,7 @@ func workBuddyLocalRef(root, s map[string]any) map[string]any {
 	return s
 }
 
-func workBuddyObjectRoot(ps, root map[string]any, depth int) {
-	if ps == nil || depth > 8 {
-		return
-	}
+func workBuddyObjectRoot(ps map[string]any) {
 	var unions []string
 	for _, k := range []string{"allOf", "anyOf", "oneOf"} {
 		if _, ok := ps[k].([]any); ok {
@@ -406,48 +387,27 @@ func workBuddyObjectRoot(ps, root map[string]any, depth int) {
 		}
 	}
 	addReq(ps["required"])
-	if allOf, ok := ps["allOf"].([]any); ok {
-		for _, item := range allOf {
-			b, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			b = workBuddyLocalRef(root, b)
-			if bProps, ok := b["properties"].(map[string]any); ok {
-				for k, v := range bProps {
-					if _, exists := props[k]; !exists {
-						props[k] = v
-					}
-				}
-			}
-			addReq(b["required"])
-		}
-	}
-	for _, key := range []string{"anyOf", "oneOf"} {
-		list, ok := ps[key].([]any)
-		if !ok {
-			continue
-		}
+	for _, key := range unions {
+		list, _ := ps[key].([]any)
 		for _, item := range list {
-			b, ok := item.(map[string]any)
+			branch, ok := item.(map[string]any)
 			if !ok {
 				continue
 			}
-			b = workBuddyLocalRef(root, b)
-			if b["type"] != "object" && b["properties"] == nil {
-				continue
-			}
-			if bProps, ok := b["properties"].(map[string]any); ok {
-				for k, v := range bProps {
-					if _, exists := props[k]; !exists {
-						props[k] = v
-					}
+			branch = workBuddyLocalRef(ps, branch)
+			properties, _ := branch["properties"].(map[string]any)
+			for name, value := range properties {
+				if _, exists := props[name]; !exists {
+					props[name] = value
 				}
+			}
+			if key == "allOf" {
+				addReq(branch["required"])
 			}
 		}
 	}
-	for _, k := range unions {
-		delete(ps, k)
+	for _, key := range unions {
+		delete(ps, key)
 	}
 	ps["type"] = "object"
 	ps["properties"] = props

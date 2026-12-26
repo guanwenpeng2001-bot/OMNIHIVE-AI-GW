@@ -103,21 +103,6 @@ export function originTone(kind: CanonicalOriginKind): UiTone {
   }
 }
 
-/** @deprecated Internal provenance must not be displayed on customer pages. */
-export function formatCatalogOriginLabel(_raw?: string | null, _isZh = false): string {
-  return ''
-}
-
-/** @deprecated Internal price sources must not be displayed on customer pages. */
-export function formatPriceSourceLabel(_source?: string | null, _isZh = false): string {
-  return ''
-}
-
-/** @deprecated Internal version hashes must not be displayed on customer pages. */
-export function formatShortVersion(_version?: string | null): string {
-  return ''
-}
-
 export function formatRateBandKind(kind?: string | null, isZh = false): string {
   if (!kind) return '—'
   const normalized = kind.trim().toLowerCase()
@@ -262,11 +247,6 @@ export function formatMetricsWindow(
   return ''
 }
 
-/** @deprecated Internal telemetry sources must not be displayed on customer pages. */
-export function formatMetricsSource(_source?: string | null, _isZh = false): string {
-  return ''
-}
-
 export function routeStateLabel(state?: string | null, isZh = false): string {
   switch (state) {
     case 'eligible':
@@ -309,16 +289,6 @@ export function maturityTone(maturity?: string | null): UiTone {
   return 'unknown'
 }
 
-/** @deprecated Internal evidence states must not be displayed on customer pages. */
-export function evidenceStateLabel(_state?: string | null, _isZh = false): string {
-  return ''
-}
-
-/** @deprecated Internal metrics reasons must not be displayed on customer pages. */
-export function metricsStateReason(_state?: string | null, _isZh = false): string {
-  return ''
-}
-
 export function statusStateLabel(state?: string | null, isZh = false): string {
   switch (state) {
     case 'operational':
@@ -339,11 +309,6 @@ export function statusStateTone(state?: string | null): UiTone {
   if (state === 'maintenance' || state === 'degraded') return 'warning'
   if (state === 'outage') return 'danger'
   return 'unknown'
-}
-
-/** @deprecated Internal telemetry status reasons must not be displayed on customer pages. */
-export function statusReasonLabel(_reason?: string | null, _isZh = false): string {
-  return ''
 }
 
 export function incidentStateLabel(state?: string | null, isZh = false): string {

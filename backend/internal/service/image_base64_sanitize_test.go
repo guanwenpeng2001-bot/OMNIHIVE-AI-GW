@@ -172,6 +172,26 @@ func TestSanitizeCorruptBase64Images_NestedGeminiFunctionResponseParts(t *testin
 	require.Contains(t, string(out), `{"text":"[omitted corrupted image]"}`)
 }
 
+func TestSanitizeCorruptBase64Images_PreservesOpaqueToolData(t *testing.T) {
+	const image = `{"type":"image","source":{"type":"base64","media_type":"image/png","data":"not-base64"}}`
+	const part = `{"inlineData":{"mimeType":"image/png","data":"not-base64"}}`
+	for _, input := range []string{
+		`{"messages":[{"role":"assistant","content":[{"type":"tool_use","input":{"attachment":` + image + `}}]}]}`,
+		`{"input":[{"type":"function_call","arguments":{"content":[` + image + `]}}]}`,
+		`{"contents":[{"parts":[{"functionCall":{"args":{"image":` + part + `}}}]}]}`,
+		`{"contents":[{"parts":[{"functionResponse":{"response":{"example":` + part + `}}}]}]}`,
+	} {
+		out, changed := SanitizeCorruptBase64Images([]byte(input))
+		require.False(t, changed, input)
+		require.Equal(t, input, string(out))
+	}
+
+	raw := []byte(`{"messages":[{"role":"user","content":[{"type":"tool_result","content":[` + image + `]}]}]}`)
+	out, changed := SanitizeCorruptBase64Images(raw)
+	require.True(t, changed)
+	require.Contains(t, string(out), omittedCorruptedImageText)
+}
+
 func TestSanitizeCorruptBase64Images_ToleratesValidVariants(t *testing.T) {
 	t.Parallel()
 

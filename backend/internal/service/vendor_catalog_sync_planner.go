@@ -204,6 +204,7 @@ type VendorCatalogSyncPlan struct {
 	GroupDiffs         []VendorGroupDiff
 	PricingAdditions   []VendorPricingCandidate
 	Warnings           []string
+	routeOps           []vendorSyncRouteOp
 }
 
 type vendorSyncRouteOp struct {
@@ -225,6 +226,7 @@ type vendorCatalogPlanInput struct {
 	Accounts           []Account
 	ExistingGroups     []Group
 	ExistingRoutes     map[int64][]CompositeModelRoute
+	GroupsWithKeyRules map[int64]bool
 	AggregateChannel   *Channel
 }
 
@@ -997,7 +999,6 @@ func BuildVendorCatalogSyncPlan(in vendorCatalogPlanInput) VendorCatalogSyncPlan
 		}
 
 		claimedNames := make(map[string]struct{})
-		allowSet := make(map[string]struct{})
 
 		for _, om := range officialModels {
 			if task := generationTask(om.canonical); task != "" && (slug == "openai" || slug == "xai" || slug == "google") {
@@ -1192,18 +1193,12 @@ func BuildVendorCatalogSyncPlan(in vendorCatalogPlanInput) VendorCatalogSyncPlan
 				normalized = relayFirstRoute(normalized, nativePlatform)
 			}
 			gp.Routes = append(gp.Routes, normalized)
-			allowSet[normalized.PublicModel] = struct{}{}
-			for _, a := range normalized.Aliases {
-				allowSet[a] = struct{}{}
-			}
 		}
 
-		gp.Allowlist = buildSortedAllowlist(allowSet)
 		if len(gp.Routes) > 0 {
 			vendorPlans = append(vendorPlans, gp)
 		}
 	}
-	plan.VendorGroups = vendorPlans
 
 	// Build aggregate group ("omni-all") as union of all vendor groups.
 	agg := VendorGroupPlan{
@@ -1212,7 +1207,6 @@ func BuildVendorCatalogSyncPlan(in vendorCatalogPlanInput) VendorCatalogSyncPlan
 		Description:           "浏览和调用多家厂商的模型。",
 		AllowMessagesDispatch: true,
 		IsAggregate:           true,
-		TargetPlatforms:       make(map[string]struct{}),
 	}
 	canonicalNames := make(map[string]struct{})
 	for _, vendor := range vendorPlans {
@@ -1220,29 +1214,26 @@ func BuildVendorCatalogSyncPlan(in vendorCatalogPlanInput) VendorCatalogSyncPlan
 			canonicalNames[strings.ToLower(route.PublicModel)] = struct{}{}
 		}
 	}
-	aggAllow := make(map[string]struct{})
+	aggregateClaims := make(map[string]struct{})
 	pricingSeen := make(map[string]struct{})
 
 	for _, vp := range vendorPlans {
-		for plat := range vp.TargetPlatforms {
-			agg.TargetPlatforms[plat] = struct{}{}
-		}
 		for _, r := range vp.Routes {
 			pubKey := strings.ToLower(r.PublicModel)
-			if _, exists := aggAllow[pubKey]; exists {
+			if _, exists := aggregateClaims[pubKey]; exists {
 				plan.Warnings = append(plan.Warnings, fmt.Sprintf("aggregate group skipped duplicate model %q from vendor %q", r.PublicModel, vp.Slug))
 				continue
 			}
-			aggAllow[pubKey] = struct{}{}
+			aggregateClaims[pubKey] = struct{}{}
 			cleanAliases := make([]string, 0, len(r.Aliases))
 			for _, a := range r.Aliases {
 				ak := strings.ToLower(a)
 				_, canonical := canonicalNames[ak]
-				_, used := aggAllow[ak]
+				_, used := aggregateClaims[ak]
 				if canonical || used {
 					continue
 				}
-				aggAllow[ak] = struct{}{}
+				aggregateClaims[ak] = struct{}{}
 				cleanAliases = append(cleanAliases, a)
 			}
 			cloned := r
@@ -1259,8 +1250,6 @@ func BuildVendorCatalogSyncPlan(in vendorCatalogPlanInput) VendorCatalogSyncPlan
 			agg.PricingCandidates = append(agg.PricingCandidates, pc)
 		}
 	}
-	agg.Allowlist = buildSortedAllowlist(aggAllow)
-	plan.AggregateGroup = agg
 
 	// Filter missing pricing additions against the aggregate channel.
 	if in.AggregateChannel != nil {
@@ -1286,13 +1275,15 @@ func BuildVendorCatalogSyncPlan(in vendorCatalogPlanInput) VendorCatalogSyncPlan
 	if len(agg.Routes) > 0 {
 		allPlans = append(allPlans, agg)
 	}
-	for _, gp := range allPlans {
-		existing, found := findExistingVendorGroup(gp, in.ExistingGroups, groupByName)
+	for i := range allPlans {
+		gp := &allPlans[i]
+		existing, found := findExistingVendorGroup(*gp, in.ExistingGroups, groupByName)
 		var existingRoutes []CompositeModelRoute
 		if found {
 			existingRoutes = in.ExistingRoutes[existing.ID]
 		}
-		ops := diffVendorRoutes(gp.Routes, existingRoutes)
+		ops, allowlist := planVendorGroupRoutes(*gp, existingRoutes, existing.ModelAllowlist, in.GroupsWithKeyRules[existing.ID])
+		gp.Allowlist = allowlist
 		diff := VendorGroupDiff{
 			Name:          gp.Slug,
 			IsAggregate:   gp.IsAggregate,
@@ -1304,7 +1295,7 @@ func BuildVendorCatalogSyncPlan(in vendorCatalogPlanInput) VendorCatalogSyncPlan
 		}
 		if found {
 			diff.GroupID = existing.ID
-			diff.UpdateGroup = groupNeedsUpdate(existing, gp)
+			diff.UpdateGroup = groupNeedsUpdate(existing, *gp)
 		}
 		for _, r := range ops.create {
 			diff.AddedModels = append(diff.AddedModels, r.PublicModel)
@@ -1316,6 +1307,12 @@ func BuildVendorCatalogSyncPlan(in vendorCatalogPlanInput) VendorCatalogSyncPlan
 			diff.RemovedModels = append(diff.RemovedModels, r.PublicModel)
 		}
 		plan.GroupDiffs = append(plan.GroupDiffs, diff)
+		plan.routeOps = append(plan.routeOps, ops)
+	}
+	plan.VendorGroups = allPlans[:len(vendorPlans)]
+	plan.AggregateGroup = agg
+	if len(agg.Routes) > 0 {
+		plan.AggregateGroup = allPlans[len(vendorPlans)]
 	}
 
 	return plan
@@ -1358,12 +1355,12 @@ func selectValidAliases(canonical, familyKey string, candidates []string, claime
 	return out
 }
 
-func buildSortedAllowlist(set map[string]struct{}) GroupModelAllowlist {
+func buildSortedAllowlist(set map[string]string) GroupModelAllowlist {
 	if len(set) == 0 {
 		return GroupModelAllowlist{}
 	}
 	models := make([]string, 0, len(set))
-	for m := range set {
+	for _, m := range set {
 		models = append(models, m)
 	}
 	sort.Strings(models)
@@ -1413,46 +1410,262 @@ func groupNeedsUpdate(existing Group, desired VendorGroupPlan) bool {
 	return !slices.Equal(existingModels, desiredModels)
 }
 
-func diffVendorRoutes(desired []CompositeRouteInput, existing []CompositeModelRoute) vendorSyncRouteOp {
-	var ops vendorSyncRouteOp
-	existingByModel := make(map[string]CompositeModelRoute, len(existing))
-	for _, r := range existing {
-		if r.MatchType != CompositeRouteMatchExact || r.Endpoint != CompositeRouteEndpointAny {
-			continue
-		}
-		key := strings.ToLower(strings.TrimSpace(r.PublicModel))
-		if _, found := existingByModel[key]; !found {
-			existingByModel[key] = r
+func vendorRouteName(name string) string {
+	return strings.ToLower(strings.TrimSpace(name))
+}
+
+// Only the exact notes generated by the catalog establish ownership.
+func vendorSyncOwnsRoute(route CompositeModelRoute) bool {
+	if route.MatchType != CompositeRouteMatchExact || route.Endpoint != CompositeRouteEndpointAny {
+		return false
+	}
+	if route.Notes == vendorCatalogManagedRoute {
+		return true
+	}
+	task, ok := strings.CutPrefix(route.Notes, vendorCatalogManagedRoute+": ")
+	return ok && vendorCatalogTask(task) != ""
+}
+
+func vendorTargetHasPolicy(target CompositeRouteTarget) bool {
+	return !target.Enabled || target.AccountType != "" || target.Region != "" || target.Provider != "" ||
+		target.LatencyPreference == CompositeTargetLatencyLowLatency || target.AffinityTTLSeconds != 0 ||
+		(target.SchedulingWeight != 0 && target.SchedulingWeight != CompositeTargetDefaultWeight)
+}
+
+func losesVendorTargetPolicy(cur CompositeModelRoute, want CompositeRouteInput) bool {
+	targets := cur.Targets
+	if len(targets) == 0 {
+		targets = cur.EffectiveTargets()
+	}
+	for _, saved := range targets {
+		if vendorTargetHasPolicy(saved) && !slices.ContainsFunc(want.Targets, func(target CompositeRouteTarget) bool {
+			return saved.TargetPlatform == target.TargetPlatform && saved.UpstreamModel == target.UpstreamModel
+		}) {
+			return true
 		}
 	}
-	matchedIDs := make(map[int64]struct{}, len(desired))
-	for _, want := range desired {
-		key := strings.ToLower(strings.TrimSpace(want.PublicModel))
-		cur, ok := existingByModel[key]
-		if !ok {
-			ops.create = append(ops.create, want)
+	return false
+}
+
+func equivalentLegacyVendorAlias(cur CompositeModelRoute, want CompositeRouteInput) bool {
+	// A reviewed alias can replace an unmarked old exact row when it serves
+	// the same ordered targets with the default priority and no extra names.
+	if cur.Endpoint != CompositeRouteEndpointAny || cur.Notes != "" || len(cur.Aliases) != 0 ||
+		!cur.Enabled || !want.Enabled || cur.Priority != 100 || cur.Priority != want.Priority ||
+		compositeFamilyKey(cur.PublicModel) != compositeFamilyKey(want.PublicModel) {
+		return false
+	}
+	targets := cur.Targets
+	if len(targets) == 0 {
+		targets = cur.EffectiveTargets()
+	}
+	return slices.Equal(targets, want.Targets)
+}
+
+func planVendorGroupRoutes(group VendorGroupPlan, existing []CompositeModelRoute, current GroupModelAllowlist, keepLegacy bool) (vendorSyncRouteOp, GroupModelAllowlist) {
+	var ops vendorSyncRouteOp
+	var protected []CompositeModelRoute
+	allows := current.compileForCatalog()
+	wanted := make(map[string]CompositeRouteInput, len(group.Routes))
+	for _, route := range group.Routes {
+		wanted[vendorRouteName(route.PublicModel)] = route
+	}
+
+	managed := make(map[string]CompositeModelRoute, len(existing))
+	canonicals := make(map[string][]CompositeModelRoute)
+	activeAliases := make(map[string]bool)
+	disabledAliases := make(map[string]bool)
+	deniedNames := make(map[string]bool)
+	for _, route := range existing {
+		key := vendorRouteName(route.PublicModel)
+		if vendorSyncOwnsRoute(route) {
+			want, found := wanted[key]
+			switch {
+			case !found && route.Priority == 100 && !losesVendorTargetPolicy(route, want):
+				ops.remove = append(ops.remove, route)
+				continue
+			case found && (!want.Enabled || !losesVendorTargetPolicy(route, want)):
+				if _, duplicate := managed[key]; !duplicate {
+					managed[key] = route
+					continue
+				}
+			}
+		}
+		protected = append(protected, route)
+	}
+
+	// A kept route also reserves its aliases. Propagate any such claims
+	// before processing the desired set so its iteration order cannot matter.
+	protectManaged := func(key string) {
+		if route, ok := managed[key]; ok {
+			protected = append(protected, route)
+			delete(managed, key)
+		}
+	}
+	reserveDeniedName := func(name string) {
+		if !allows(name) {
+			for _, candidate := range groupModelAllowlistCandidates(name) {
+				deniedNames[candidate] = true
+			}
+		}
+	}
+	for i := 0; i < len(protected); i++ {
+		route := protected[i]
+		if route.MatchType != CompositeRouteMatchExact {
 			continue
 		}
-		matchedIDs[cur.ID] = struct{}{}
-		want = preserveVendorTargetOrder(cur, want)
-		if !compositeRouteMatchesDesired(cur, want) {
+		key := vendorRouteName(route.PublicModel)
+		canonicals[key] = append(canonicals[key], route)
+		if route.Endpoint == CompositeRouteEndpointAny {
+			protectManaged(key)
+		}
+		reserveDeniedName(route.PublicModel)
+		for _, alias := range route.Aliases {
+			reserveDeniedName(alias)
+			key := vendorRouteName(alias)
+			if route.Enabled {
+				activeAliases[key] = true
+				protectManaged(key)
+			} else {
+				disabledAliases[key] = true
+			}
+		}
+	}
+
+	names := make(map[string]string)
+	publish := func(name string) {
+		key := vendorRouteName(name)
+		if deniedNames[key] {
+			return
+		}
+		if group.IsAggregate {
+			name = key
+		}
+		names[key] = name
+	}
+	for _, want := range group.Routes {
+		key := vendorRouteName(want.PublicModel)
+		cur, found := managed[key]
+		if activeAliases[key] || slices.ContainsFunc(canonicals[key], func(route CompositeModelRoute) bool {
+			return route.Endpoint == CompositeRouteEndpointAny
+		}) {
+			continue
+		}
+		// A disabled alias reserves new names. Existing managed routes can
+		// still refresh. Publishing a name also affects every endpoint.
+		if !found && (disabledAliases[key] || deniedNames[key]) {
+			continue
+		}
+		if found {
+			saved := cur
+			if len(saved.Targets) == 0 && saved.AccountType != "" {
+				saved.Targets = saved.EffectiveTargets()
+			}
+			if !want.Enabled && losesVendorTargetPolicy(saved, want) {
+				// An unavailable inventory placeholder must close the route, but
+				// must not discard the operator's target settings on its way out.
+				want.TargetPlatform, want.UpstreamModel, want.AccountType = cur.TargetPlatform, cur.UpstreamModel, cur.AccountType
+				want.Targets = cur.Targets
+			} else {
+				want = preserveVendorTargetOrder(saved, want)
+			}
+			want.Priority = cur.Priority
+			want.PublicModel = cur.PublicModel
+		}
+		publish(want.PublicModel)
+		want.Aliases = slices.DeleteFunc(slices.Clone(want.Aliases), func(alias string) bool {
+			key := vendorRouteName(alias)
+			retained := slices.ContainsFunc(cur.Aliases, func(saved string) bool {
+				return vendorRouteName(saved) == key
+			})
+			if activeAliases[key] || (!retained && (disabledAliases[key] || deniedNames[key])) {
+				return true
+			}
+			owners := canonicals[key]
+			var legacy *CompositeModelRoute
+			for i := range owners {
+				owner := &owners[i]
+				if retained && !owner.Enabled {
+					continue
+				}
+				if keepLegacy || legacy != nil || deniedNames[key] || !allows(owner.PublicModel) || !equivalentLegacyVendorAlias(*owner, want) {
+					return true
+				}
+				legacy = owner
+			}
+			if legacy != nil {
+				ops.remove = append(ops.remove, *legacy)
+			}
+			publish(alias)
+			return false
+		})
+		if !found {
+			ops.create = append(ops.create, want)
+		} else if !compositeRouteMatchesDesired(cur, want) {
 			ops.update = append(ops.update, struct {
 				current CompositeModelRoute
 				input   CompositeRouteInput
 			}{current: cur, input: want})
 		}
 	}
-	for _, cur := range existing {
-		if _, matched := matchedIDs[cur.ID]; matched {
-			continue
-		}
-		// Existing exact routes were seeded before ownership markers were added.
-		// Reconcile that inventory while retaining endpoint-specific policies.
-		if managedVendorRoute(cur.Notes) || (cur.MatchType == CompositeRouteMatchExact && cur.Endpoint == CompositeRouteEndpointAny) {
-			ops.remove = append(ops.remove, cur)
+	return ops, reconcileVendorAllowlist(current, names, protected, ops)
+}
+
+func reconcileVendorAllowlist(current GroupModelAllowlist, names map[string]string, protected []CompositeModelRoute, ops vendorSyncRouteOp) GroupModelAllowlist {
+	retired := make(map[string]bool)
+	for _, route := range ops.remove {
+		retired[vendorRouteName(route.PublicModel)] = true
+		for _, alias := range route.Aliases {
+			retired[vendorRouteName(alias)] = true
 		}
 	}
-	return ops
+	for _, update := range ops.update {
+		for _, alias := range update.current.Aliases {
+			retired[vendorRouteName(alias)] = true
+		}
+	}
+	// If all catalog names were reserved, an unrestricted group stays unrestricted.
+	if len(names) == 0 && !current.Enabled {
+		return current
+	}
+	willAllow := buildSortedAllowlist(names).compileForCatalog()
+	for _, route := range protected {
+		switch route.MatchType {
+		case CompositeRouteMatchExact:
+			for _, name := range append([]string{route.PublicModel}, route.Aliases...) {
+				if current.Enabled {
+					// Keep any saved entry that still admits a protected route.
+					for _, candidate := range groupModelAllowlistCandidates(name) {
+						delete(retired, candidate)
+					}
+				} else if key := vendorRouteName(name); key != "" && !willAllow(name) {
+					names[key] = name
+				}
+			}
+		case CompositeRouteMatchPrefix:
+			if !current.Enabled && route.Enabled {
+				prefix := strings.TrimSpace(route.PublicModel)
+				if strings.Contains(prefix, "*") {
+					// The allowlist cannot represent this literal route prefix.
+					return current
+				}
+				if prefix != "" {
+					names[vendorRouteName(prefix)+"*"] = prefix + "*"
+				}
+			}
+		}
+	}
+	if current.Enabled {
+		for _, entry := range current.Models {
+			if key := vendorRouteName(entry); key != "" && !retired[key] {
+				names[key] = strings.TrimSpace(entry)
+			}
+		}
+	}
+	if len(names) == 0 {
+		return current
+	}
+	return buildSortedAllowlist(names)
 }
 
 func compositeRouteMatchesDesired(cur CompositeModelRoute, want CompositeRouteInput) bool {

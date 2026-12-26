@@ -10,10 +10,12 @@ import {
   MODALITY_FILTER_PILLS,
   type ModalityFilterKey
 } from '@/features/catalog/statusPresentation'
-import type {
-  BrowserAvailabilityFilter,
-  BrowserBillingFilter,
-  CatalogSortKey
+import {
+  type CatalogCompatibilityFilters,
+  parseModalityPill,
+  type BrowserAvailabilityFilter,
+  type BrowserBillingFilter,
+  type CatalogSortKey
 } from '@/composables/useCatalogBrowser'
 
 const props = withDefaults(
@@ -38,16 +40,7 @@ const props = withDefaults(
     showExtendedFilters?: boolean
     showGovernanceFilters?: boolean
     activeFilters: boolean
-    /** @deprecated Ignored in customer UI; retained temporarily for un-migrated callers. */
-    originFilter?: string
-    /** @deprecated Ignored in customer UI; retained temporarily for un-migrated callers. */
-    selectedModalities?: string[]
-    /** @deprecated Ignored in customer UI; retained temporarily for un-migrated callers. */
-    asOf?: string | null
-    /** @deprecated Ignored in customer UI; retained temporarily for un-migrated callers. */
-    availabilityRowTestId?: string
-    /** @deprecated Ignored in customer UI; retained temporarily for un-migrated callers. */
-    availabilityTestIdPrefix?: string
+    compatibilityFilters?: CatalogCompatibilityFilters
   }>(),
   {
     availabilityState: 'all',
@@ -63,12 +56,7 @@ const props = withDefaults(
     showViewModeToggle: true,
     favoriteCount: 0,
     showExtendedFilters: true,
-    showGovernanceFilters: true,
-    originFilter: 'all',
-    selectedModalities: () => [],
-    asOf: null,
-    availabilityRowTestId: '',
-    availabilityTestIdPrefix: ''
+    showGovernanceFilters: true
   }
 )
 
@@ -77,14 +65,12 @@ const emit = defineEmits<{
   (e: 'update:sort', val: CatalogSortKey): void
   (e: 'update:viewMode', val: 'table' | 'cards'): void
   (e: 'update:onlyFavorites', val: boolean): void
-  (e: 'selectAvailability', val: BrowserAvailabilityFilter): void
+  (e: 'selectAvailability', val: BrowserAvailabilityFilter | 'connected' | 'connection-off'): void
   (e: 'selectBilling', val: BrowserBillingFilter): void
   (e: 'selectModalityPill', val: ModalityFilterKey): void
   (e: 'toggleFilter', kind: 'modality' | 'protocol' | 'vendor' | 'region' | 'retention', value: string): void
   (e: 'search'): void
   (e: 'reset'): void
-  /** @deprecated Never emitted; retained temporarily for un-migrated callers. */
-  (e: 'selectOrigin', val: string): void
 }>()
 
 const searchContainerRef = ref<HTMLElement | null>(null)
@@ -119,16 +105,56 @@ function toggleVendorList() {
   vendorQuery.value = ''
 }
 
-const isFreeOnly = computed(() => props.billingFilter === 'free')
-const isOnlyConnected = computed(() => props.availabilityState === 'live')
-const isZeroRetention = computed(() => props.selectedRetentions.includes('zero'))
-
 const protocolChips = [
   { value: 'openai_chat', label: 'OpenAI Chat' },
   { value: 'openai_responses', label: 'OpenAI Responses' },
   { value: 'anthropic_messages', label: 'Anthropic' },
   { value: 'gemini_generate', label: 'Gemini' }
 ]
+
+const selectedModalityPills = computed(() => {
+  const modalities = props.compatibilityFilters?.modalities ?? []
+  return modalities.length > 1
+    ? modalities.map(parseModalityPill).filter((value) => value !== 'all')
+    : [props.activeModalityPill]
+})
+const compatibilitySummary = computed(() => {
+  const filters = props.compatibilityFilters
+  if (!filters) return ''
+  const parts: string[] = []
+  if (filters.providers.length) parts.push((props.isZh ? '提供方: ' : 'Provider: ') + filters.providers.join(', '))
+  if (filters.billing !== 'all' && filters.billing !== 'free') {
+    parts.push((props.isZh ? '计费: ' : 'Billing: ') + filters.billing)
+  }
+  if (filters.actions.length) parts.push((props.isZh ? '操作: ' : 'Actions: ') + filters.actions.join(', '))
+  const protocols = props.showExtendedFilters
+    ? props.selectedProtocols.filter((value) => !protocolChips.some((chip) => chip.value === value))
+    : props.selectedProtocols
+  if (protocols.length) parts.push((props.isZh ? 'API 格式: ' : 'API formats: ') + protocols.join(', '))
+  if (filters.modalities.length > 1 ||
+      (filters.modalities.length === 1 && filters.modalities[0] !== props.activeModalityPill)) {
+    parts.push((props.isZh ? '能力: ' : 'Capabilities: ') + filters.modalities.join(', '))
+  }
+  if (filters.availability !== 'all' &&
+      (filters.availability !== filters.defaultAvailability || filters.explicitAvailabilityState)) {
+    parts.push((props.isZh ? '状态: ' : 'Availability: ') + filters.availability)
+  }
+  if (filters.availabilityAxis) {
+    parts.push((props.isZh ? '可用性 ' : 'Availability ') + filters.availabilityAxis)
+  }
+  if (filters.connected === false) parts.push(props.isZh ? '未接入' : 'Not connected')
+  const regions = props.showGovernanceFilters ? [] : filters.regions
+  const retentions = props.showGovernanceFilters
+    ? filters.retentions.filter((value) => value !== 'zero')
+    : filters.retentions
+  if (regions.length) parts.push((props.isZh ? '地区: ' : 'Regions: ') + regions.join(', '))
+  if (retentions.length) parts.push((props.isZh ? '留存: ' : 'Retention: ') + retentions.join(', '))
+  return parts.join(' · ')
+})
+
+const isFreeOnly = computed(() => props.billingFilter === 'free')
+const isOnlyConnected = computed(() => props.availabilityState === 'live')
+const isZeroRetention = computed(() => props.selectedRetentions.includes('zero'))
 
 const regionChips = computed(() => {
   const knownLabels: Record<string, string> = {
@@ -239,7 +265,7 @@ defineExpose({
             : 'border-oh-default bg-oh-surface text-oh-secondary hover:border-oh-strong hover:text-oh-primary'
         "
         :aria-pressed="isOnlyConnected"
-        @click="emit('selectAvailability', isOnlyConnected ? 'all' : 'live')"
+        @click="emit('selectAvailability', isOnlyConnected ? 'connection-off' : 'connected')"
       >
         <span>{{ copy.filters.onlyConnected }}</span>
       </button>
@@ -414,11 +440,11 @@ defineExpose({
         :data-testid="`modality-pill-${pill.key}`"
         class="oh-focus-ring rounded-full border px-3 py-1 text-xs font-medium transition-colors"
         :class="
-          activeModalityPill === pill.key
+          selectedModalityPills.includes(pill.key)
             ? 'border-oh-accent bg-oh-accent-subtle text-oh-accent-text'
             : 'border-oh-default text-oh-secondary hover:border-oh-strong hover:text-oh-primary'
         "
-        :aria-pressed="activeModalityPill === pill.key"
+        :aria-pressed="selectedModalityPills.includes(pill.key)"
         @click="emit('selectModalityPill', pill.key)"
       >
         {{ isZh ? pill.labelZh : pill.labelEn }}
@@ -468,6 +494,11 @@ defineExpose({
           </button>
         </div>
       </template>
+      <span
+        v-if="compatibilitySummary"
+        data-testid="filter-compatibility-summary"
+        class="min-w-0 max-w-full break-all text-xs text-oh-secondary"
+      >{{ compatibilitySummary }}</span>
       <button
         v-if="activeFilters"
         type="button"

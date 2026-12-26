@@ -9,6 +9,7 @@ package service
 // 探测发起前必须过同一套运营者策略。
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -36,6 +37,28 @@ func cnValidateProbeURL(cfg *config.Config, raw string) (string, error) {
 		return "", fmt.Errorf("probe target rejected by URL security policy: %w", err)
 	}
 	return normalized, nil
+}
+
+func resolveProbeProxyURL(ctx context.Context, account *Account, repo ProxyRepository) (string, error) {
+	if err := account.CheckStagedCredentialUse(); err != nil {
+		return "", err
+	}
+	if account != nil && account.ProxyGroupID != nil {
+		return account.EgressProxyURL(ctx)
+	}
+	if account == nil || account.ProxyID == nil {
+		return "", nil
+	}
+	if account.Proxy != nil {
+		return account.Proxy.URL(), nil
+	}
+	if repo != nil {
+		if proxy, err := repo.GetByID(ctx, *account.ProxyID); err == nil && proxy != nil {
+			account.Proxy = proxy
+			return proxy.URL(), nil
+		}
+	}
+	return "", nil
 }
 
 // nativeProfileProbeURL authorizes only implemented, exact regional/plan probes.

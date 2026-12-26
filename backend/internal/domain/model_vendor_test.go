@@ -58,6 +58,8 @@ func TestPublicModelVendorFirstPartySlugs(t *testing.T) {
 		{"longcat-2.5", "longcat", "meituan"},
 		{"nova-2-pro-v1", "", "amazon"},
 		{"amazon/nova-lite-v1", PlatformOpenRouter, "amazon"},
+		{"amazon.nova-canvas-v1:0", "bedrock", "amazon"},
+		{"amazon.titan-embed-text-v2:0", "bedrock", "amazon"},
 		{"llama-4-maverick", "", "meta"},
 		{"meta-llama/llama-3.3-70b-instruct", PlatformOpenRouter, "meta"},
 		{"muse-spark-1.3", "", "meta"},

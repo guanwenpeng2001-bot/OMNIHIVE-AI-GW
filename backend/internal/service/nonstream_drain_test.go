@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	process "github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/modules/runtime"
@@ -14,32 +15,30 @@ import (
 )
 
 func TestNonStreamDrainController(t *testing.T) {
-	ctx, drain := WithNonStreamDrain(context.Background(), 40*time.Millisecond)
-	require.Same(t, drain, NonStreamDrainFromContext(ctx))
-	require.Equal(t, 40*time.Millisecond, drain.Timeout())
+	synctest.Test(t, func(t *testing.T) {
+		ctx, drain := WithNonStreamDrain(t.Context(), time.Minute)
+		require.Same(t, drain, NonStreamDrainFromContext(ctx))
+		require.Equal(t, time.Minute, drain.Timeout())
+		var callbacks int
+		increment := func() { callbacks++ }
+		drain.Start(increment)
+		require.False(t, drain.TimedOut())
+		<-drain.Done()
+		synctest.Wait()
+		require.True(t, drain.TimedOut())
+		require.Equal(t, 1, callbacks)
+		drain.Start(increment)
+		require.Equal(t, 2, callbacks, "late callback must run immediately after timeout")
+		drain.Release()
 
-	var callbacks int
-	drain.Start(func() { callbacks++ })
-	require.False(t, drain.TimedOut())
-	select {
-	case <-drain.Done():
-	case <-time.After(time.Second):
-		t.Fatal("drain timer did not fire")
-	}
-	require.True(t, drain.TimedOut())
-	require.Equal(t, 1, callbacks)
-	drain.Start(func() { callbacks++ })
-	require.Equal(t, 2, callbacks, "late callback must run immediately after timeout")
-	drain.Release()
-
-	// Release before expiry cancels the timer and suppresses callbacks.
-	_, released := WithNonStreamDrain(context.Background(), 25*time.Millisecond)
-	ran := false
-	released.Start(func() { ran = true })
-	released.Release()
-	time.Sleep(60 * time.Millisecond)
-	require.False(t, ran)
-	require.False(t, released.TimedOut())
+		_, released := WithNonStreamDrain(t.Context(), time.Minute)
+		released.Start(increment)
+		released.Release()
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		require.Equal(t, 2, callbacks)
+		require.False(t, released.TimedOut())
+	})
 }
 
 func TestAttemptExecutionContext_NonStreamDrainSurvivesClientDisconnect(t *testing.T) {
@@ -85,13 +84,8 @@ func TestAttemptExecutionContext_InternalCancelStaysPrompt(t *testing.T) {
 	parent, cancelParent := context.WithCancel(context.Background())
 	ctx, drain := WithNonStreamDrain(parent, time.Minute)
 	defer drain.Release()
-	var upstreamCtx context.Context
-	h := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
-	_ = h
-	// Simulate an internal/restore-fence cancellation without a client disconnect signal.
 	cancelParent()
-	var cancel context.CancelFunc
-	upstreamCtx, cancel = AttemptExecutionContext(ctx)
+	upstreamCtx, cancel := AttemptExecutionContext(ctx)
 	defer cancel()
 	select {
 	case <-upstreamCtx.Done():
@@ -99,4 +93,53 @@ func TestAttemptExecutionContext_InternalCancelStaysPrompt(t *testing.T) {
 		t.Fatal("internal cancellation must abort upstream promptly")
 	}
 	require.False(t, drain.TimedOut())
+}
+
+func TestNonStreamDrainStopsAllAttemptsOnServerShutdown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		admission := process.NewAdmission()
+		parent, disconnect := context.WithCancel(t.Context())
+		defer disconnect()
+		handler := admission.Wrap(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+			ctx, drain := WithNonStreamDrain(req.Context(), time.Minute)
+			defer drain.Release()
+			before, release := AttemptExecutionContext(ctx)
+			defer release()
+			disconnect()
+			<-ctx.Done()
+			after, releaseAfter := AttemptExecutionContext(ctx)
+			defer releaseAfter()
+			synctest.Wait()
+			require.NoError(t, before.Err())
+			require.NoError(t, after.Err())
+
+			admission.BeginDrain()
+			synctest.Wait()
+			require.ErrorIs(t, before.Err(), context.Canceled)
+			require.ErrorIs(t, after.Err(), context.Canceled)
+			require.False(t, drain.TimedOut())
+		}))
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(parent, http.MethodPost, "/v1/responses", nil))
+	})
+}
+
+func TestNonStreamDrainDoesNotRestartWindowForLateAttempt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		parent, disconnect := context.WithCancel(t.Context())
+		disconnect()
+		handler := process.NewAdmission().Wrap(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+			ctx, drain := WithNonStreamDrain(req.Context(), time.Minute)
+			defer drain.Release()
+			drain.Start(nil)
+			time.Sleep(50 * time.Second)
+			attempt, release := AttemptExecutionContext(ctx)
+			defer release()
+			require.NoError(t, attempt.Err())
+			time.Sleep(10 * time.Second)
+			synctest.Wait()
+			require.True(t, drain.TimedOut())
+			require.ErrorIs(t, attempt.Err(), context.Canceled)
+		}))
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(parent, http.MethodPost, "/v1/responses", nil))
+	})
 }

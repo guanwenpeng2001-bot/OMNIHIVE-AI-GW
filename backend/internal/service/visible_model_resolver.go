@@ -10,6 +10,7 @@ import (
 
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/domain"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/modules/catalog"
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/modules/identity"
 )
 
 // VisibleModelSet is the finite, authorized public projection. Bindings are
@@ -28,7 +29,10 @@ type VisibleModelSet struct {
 
 // VisibleModelResolver is shared by gateway lists, plaza and channel views.
 // Registry candidates and pricing are never membership evidence.
-type VisibleModelResolver struct{ gateway *GatewayService }
+type VisibleModelResolver struct {
+	gateway     *GatewayService
+	detailModel string
+}
 
 type visibleModelPolicyKey struct{}
 type visiblePolicyMemoKey struct{}
@@ -59,6 +63,14 @@ func visibleModelPolicyAllows(ctx context.Context, model string) bool {
 	if ctx == nil {
 		return true
 	}
+	// Alias denials belong to the individual route decision. The projection
+	// shares its memo for exact-name policy checks across all candidates.
+	if _, routed := aliasRequestFromContext(ctx); routed {
+		snapshot, _ := ModelAccessFromContext(ctx)
+		if snapshot.excludesRequestedCompositeAlias(ctx, model) {
+			return false
+		}
+	}
 	if memo, ok := ctx.Value(visiblePolicyMemoKey{}).(map[string]bool); ok {
 		return memoizedVisibleModelPolicy(ctx, model, memo)
 	}
@@ -70,14 +82,19 @@ func evaluateVisibleModelPolicy(ctx context.Context, model string) bool {
 	if !snapshot.KeyGroup.Allows(model) {
 		return false
 	}
+	// Project grants use exact native names or stable IDs. Applying the
+	// group's case folding to a stable ID can admit an unrelated native name.
+	if snapshot.RestrictedKey && !snapshot.keyModels().Allows(identity.NativeModelMatch(snapshot.ProjectKeyPlatform, model)) {
+		return false
+	}
 	var catalogID string
 	if snapshot.ProjectKeyPlatform != "" {
 		catalogID = catalog.StableID(snapshot.ProjectKeyPlatform, model)
 	}
-	for _, excluded := range snapshot.KeyExclude {
-		if excluded == model || (catalogID != "" && excluded == catalogID) {
-			return false
-		}
+	if snapshot.excludesKeyModel(func(excluded string) bool {
+		return excluded == model || (catalogID != "" && excluded == catalogID)
+	}) {
+		return false
 	}
 	policy, _ := ctx.Value(visibleModelPolicyKey{}).([]string)
 	if policy == nil {
@@ -239,8 +256,15 @@ func (s *GatewayService) VisibleModels(ctx context.Context, groupID *int64, plat
 // serializers must pair each specification with that binding's endpoint before
 // combining SupportedMethods across exits (notably Gemini countTokens).
 func (s *GatewayService) VisibleModelsWithMetadata(ctx context.Context, groupID *int64, platform string) (VisibleModelSet, map[string][]UpstreamModelMetadata, error) {
+	return s.VisibleModelsWithMetadataForDetail(ctx, groupID, platform, "")
+}
+
+// VisibleModelsWithMetadataForDetail keeps the full catalog and resolves an
+// alias using the original spelling of the requested detail.
+func (s *GatewayService) VisibleModelsWithMetadataForDetail(ctx context.Context, groupID *int64, platform, detailModel string) (VisibleModelSet, map[string][]UpstreamModelMetadata, error) {
 	metadata := make(map[string][]UpstreamModelMetadata)
-	view, err := (&VisibleModelResolver{gateway: s}).resolve(ctx, groupID, platform, metadata)
+	resolver := VisibleModelResolver{gateway: s, detailModel: detailModel}
+	view, err := resolver.resolve(ctx, groupID, platform, metadata)
 	if err != nil {
 		return VisibleModelSet{}, nil, err
 	}
@@ -290,7 +314,7 @@ func (r *VisibleModelResolver) resolveScoped(ctx context.Context, groupID *int64
 		}
 		ctx, err = r.freezeMode(ctx, attempt > 1)
 		if err == nil {
-			view.Models, err = r.gateway.resolveVisibleModelIDs(ctx, groupID, platform, metadata, &view, requestedModel, mixedOnly...)
+			view.Models, err = r.gateway.resolveVisibleModelIDs(ctx, groupID, platform, metadata, &view, requestedModel, r.detailModel, mixedOnly...)
 		}
 		if err == nil && authenticated && (attempt > 1 || access.attachmentAttempts > 1) {
 			// Revocation can also land while the replacement account view loads.
@@ -341,7 +365,7 @@ func internalMappedTarget(account *Account, model string) bool {
 	return false
 }
 
-func (s *GatewayService) resolveVisibleModelIDs(ctx context.Context, groupID *int64, platform string, metadata map[string][]UpstreamModelMetadata, view *VisibleModelSet, requestedModel *string, mixedOnly ...bool) ([]string, error) {
+func (s *GatewayService) resolveVisibleModelIDs(ctx context.Context, groupID *int64, platform string, metadata map[string][]UpstreamModelMetadata, view *VisibleModelSet, requestedModel *string, detailModel string, mixedOnly ...bool) ([]string, error) {
 	if s == nil {
 		return nil, nil
 	}
@@ -379,7 +403,7 @@ func (s *GatewayService) resolveVisibleModelIDs(ctx context.Context, groupID *in
 	}
 	privateTargets := make(map[string]bool)
 	explicitPublicNames := make(map[string]bool)
-	var aliasIndex map[string]string
+	var aliasOwners map[string]string
 	var routeNames map[string]bool
 	for i := range accounts {
 		account := &accounts[i]
@@ -515,11 +539,18 @@ func (s *GatewayService) resolveVisibleModelIDs(ctx context.Context, groupID *in
 						if !compositeAliasMatches(route, alias) {
 							continue
 						}
-						if aliasIndex == nil {
-							aliasIndex = make(map[string]string)
+						key := strings.ToLower(alias)
+						if aliasOwners == nil {
+							aliasOwners = make(map[string]string)
 						}
-						aliasIndex[strings.ToLower(alias)] = route.PublicModel
-						if requestedModel != nil && strings.EqualFold(*requestedModel, alias) {
+						aliasOwners[key] = route.PublicModel
+						if requestedModel == nil {
+							if detailModel != "" && strings.EqualFold(detailModel, alias) {
+								addCandidate(detailModel)
+							} else {
+								addCandidate(key)
+							}
+						} else if strings.EqualFold(*requestedModel, alias) {
 							addCandidate(*requestedModel)
 						}
 					}
@@ -559,14 +590,21 @@ func (s *GatewayService) resolveVisibleModelIDs(ctx context.Context, groupID *in
 	if group != nil && group.ModelAllowlistEnabled() {
 		allowName = group.ModelAllowlist.compileForCatalog()
 	}
+models:
 	for model := range candidates {
-		// Deduplicate public lists only. Admission still resolves the caller's
-		// exact spelling against the same route and account policy snapshot.
-		canonicalAlias := aliasIndex[strings.ToLower(model)]
-		if requestedModel == nil && canonicalAlias != "" && !routeNames[model] {
-			continue
+		aliasKey := strings.ToLower(model)
+		_, aliasDeclared := aliasOwners[aliasKey]
+		aliasOnly := requestedModel == nil && aliasDeclared && !routeNames[model]
+		if aliasOnly {
+			aliasCandidate := aliasKey
+			if detailModel != "" && strings.EqualFold(detailModel, model) {
+				aliasCandidate = detailModel
+			}
+			if model != aliasCandidate {
+				continue
+			}
 		}
-		if strings.ContainsAny(model, "*?") || (privateTargets[model] && !explicitPublicNames[model] && canonicalAlias == "") {
+		if strings.ContainsAny(model, "*?") || (privateTargets[model] && !explicitPublicNames[model] && !aliasDeclared) {
 			continue
 		}
 		if !visibleModelPolicyAllows(ctx, model) {
@@ -584,7 +622,7 @@ func (s *GatewayService) resolveVisibleModelIDs(ctx context.Context, groupID *in
 				if err != nil {
 					return []string{}, err
 				}
-				if !decision.Matched {
+				if !decision.Matched || (aliasOnly && decision.RequestedAlias == "") {
 					continue
 				}
 				routeCtx = WithCompositeRouteDecision(ctx, decision)
@@ -638,10 +676,17 @@ func (s *GatewayService) resolveVisibleModelIDs(ctx context.Context, groupID *in
 					}
 					binding := ResolveAccountModelBinding(candidateCtx, account, model, options)
 					if binding.Supported {
+						if aliasOnly {
+							// Only a bound alias route can produce a detail lookup.
+							if view.Aliases == nil {
+								view.Aliases = make(map[string]string)
+							}
+							view.Aliases[aliasKey] = binding.PublicModel
+							continue models
+						}
 						view.Bindings[model] = append(view.Bindings[model], binding)
 						supported = true
 						view.ExecutableEndpoints[model] = append(view.ExecutableEndpoints[model], endpoint)
-
 					}
 				}
 			}
@@ -667,14 +712,29 @@ func (s *GatewayService) resolveVisibleModelIDs(ctx context.Context, groupID *in
 		}
 	}
 	sort.Strings(result)
-	for alias, name := range aliasIndex {
-		if len(view.Bindings[name]) == 0 || !visibleModelPolicyAllows(ctx, alias) || (allowName != nil && !allowName(alias)) {
-			continue
+	// Old snapshots may contain a literal name and a folded alias for it.
+	// Preserve both entries in the full index. Detail requests have already
+	// resolved their original spelling against the selected route above.
+	if requestedModel == nil && detailModel == "" {
+		snapshot, _ := ModelAccessFromContext(ctx)
+		for alias, name := range aliasOwners {
+			if !routeNames[alias] || len(view.Bindings[name]) == 0 || !visibleModelPolicyAllows(ctx, alias) ||
+				snapshot.excludesCompositeAlias(alias, nil) || (allowName != nil && !allowName(alias)) {
+				continue
+			}
+			if view.Aliases == nil {
+				view.Aliases = make(map[string]string)
+			}
+			view.Aliases[alias] = name
 		}
-		if view.Aliases == nil {
-			view.Aliases = make(map[string]string)
+	}
+	for alias, name := range view.Aliases {
+		if len(view.Bindings[name]) == 0 {
+			delete(view.Aliases, alias)
 		}
-		view.Aliases[alias] = name
+	}
+	if len(view.Aliases) == 0 {
+		view.Aliases = nil
 	}
 	return result, nil
 }

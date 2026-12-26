@@ -394,6 +394,24 @@ func TestLoadForInitialSetupAllowsConfigFileThatSetupWillWrite(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
+func TestLoadDefaultUserSettingsTracksExplicitValues(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	t.Setenv("CONFIG_FILE", path)
+	t.Setenv("DEFAULT_USER_CONCURRENCY", "")
+	cfg, err := LoadForInitialSetup()
+	require.NoError(t, err)
+	require.Equal(t, 30, cfg.Default.UserConcurrency)
+	require.False(t, cfg.Default.UserConcurrencyInFile)
+	require.False(t, cfg.Default.UserBalanceInFile)
+
+	require.NoError(t, os.WriteFile(path, []byte("default:\n  user_concurrency: 30\n  user_balance: 0\n"), 0o600))
+	cfg, err = LoadForInitialSetup()
+	require.NoError(t, err)
+	require.True(t, cfg.Default.UserConcurrencyInFile)
+	require.True(t, cfg.Default.UserBalanceInFile)
+}
+
 func TestLoadForBootstrapAllowsMissingJWTSecret(t *testing.T) {
 	viper.Reset()
 	t.Cleanup(viper.Reset)

@@ -872,10 +872,10 @@ func TestHunyuanBillingRequestIDStability(t *testing.T) {
 
 // TestHunyuanVideoResolutionFromSize maps documented sizes onto billing tiers.
 func TestHunyuanVideoResolutionFromSize(t *testing.T) {
-	require.Equal(t, VideoBillingResolution720P, hunyuanVideoResolutionFromSize("1280x720"))
-	require.Equal(t, VideoBillingResolution480P, hunyuanVideoResolutionFromSize("640x480"))
-	require.Equal(t, VideoBillingResolution1080P, hunyuanVideoResolutionFromSize("1920x1080"))
-	require.Equal(t, VideoBillingResolution720P, hunyuanVideoResolutionFromSize("720x1280"))
-	require.Empty(t, hunyuanVideoResolutionFromSize(""))
-	require.Empty(t, hunyuanVideoResolutionFromSize("not-a-size"))
+	require.Equal(t, VideoBillingResolution720P, mediaVideoResolutionFromSize("1280x720"))
+	require.Equal(t, VideoBillingResolution480P, mediaVideoResolutionFromSize("640x480"))
+	require.Equal(t, VideoBillingResolution1080P, mediaVideoResolutionFromSize("1920x1080"))
+	require.Equal(t, VideoBillingResolution720P, mediaVideoResolutionFromSize("720x1280"))
+	require.Empty(t, mediaVideoResolutionFromSize(""))
+	require.Empty(t, mediaVideoResolutionFromSize("not-a-size"))
 }

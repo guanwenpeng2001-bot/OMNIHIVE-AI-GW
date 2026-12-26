@@ -462,7 +462,7 @@ func (s *OpenAIGatewayService) scanCCStream(
 
 		if account.Platform == PlatformWorkBuddy && (gjson.Get(payload, "error").Exists() || gjson.Get(payload, "code").Int() != 0) {
 			wbFailover := s.workBuddyFailover(c.Request.Context(), account, resp, raw)
-			if !sawUpstreamFrame && !observation.InputTokensKnown && !observation.OutputTokensKnown {
+			if !sawUpstreamFrame && !scanner.frame.unterminated && !observation.InputTokensKnown && !observation.OutputTokensKnown && workBuddyPreGenerationRejection(raw) {
 				st.FailoverErr = wbFailover
 			}
 			st.Err = fmt.Errorf("WorkBuddy stream failed")

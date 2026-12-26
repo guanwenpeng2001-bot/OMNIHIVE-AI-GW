@@ -1,12 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   formatContextTokens,
-  formatMetricsSource,
   formatMetricsWindow,
   formatProtocolLabel,
   maturityLabel,
   publicTokenPrice,
-  statusReasonLabel,
   statusStateLabel
 } from '../format'
 import {
@@ -59,7 +57,6 @@ describe('public catalog formatters & API wiring', () => {
 
     expect(statusStateLabel('unknown', true)).toBe('暂无数据')
     expect(statusStateLabel('unknown', false)).toBe('No recent data')
-    expect(statusReasonLabel('INSUFFICIENT_SAMPLES', true)).toBe('')
 
     expect(formatMetricsWindow({ window: '24h' }, false)).toBe('Last 24h')
     expect(
@@ -72,9 +69,6 @@ describe('public catalog formatters & API wiring', () => {
       )
     ).toBe('近 24 小时')
     expect(formatMetricsWindow({ window_start: '0001-01-01T00:00:00Z' }, true)).toBe('')
-
-    expect(formatMetricsSource('gateway_observations', false)).toBe('')
-    expect(formatMetricsSource('unavailable', true)).toBe('')
 
     expect(formatProtocolLabel('openai_chat')).toBe('OpenAI Chat')
     expect(formatProtocolLabel('openai_responses')).toBe('OpenAI Responses')

@@ -32,7 +32,6 @@ import (
 const (
 	ConfigFileName             = "config.yaml"
 	InstallLockFile            = runtimeenv.InstallLockFile
-	defaultUserConcurrency     = 30
 	simpleModeAdminConcurrency = 30
 	defaultMigrationTimeout    = 60 * time.Second
 	postgresBootstrapDatabase  = "postgres"
@@ -43,7 +42,7 @@ func setupDefaultAdminConcurrency() int {
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("RUN_MODE")), config.RunModeSimple) {
 		return simpleModeAdminConcurrency
 	}
-	return defaultUserConcurrency
+	return config.DefaultUserConcurrency
 }
 
 // GetDataDir returns the data directory for storing config and lock files.
@@ -578,7 +577,7 @@ func writeConfigFile(cfg *SetupConfig) error {
 			APIKeyPrefix    string  `yaml:"api_key_prefix"`
 			RateMultiplier  float64 `yaml:"rate_multiplier"`
 		}{
-			UserConcurrency: defaultUserConcurrency,
+			UserConcurrency: config.DefaultUserConcurrency,
 			UserBalance:     0,
 			APIKeyPrefix:    "sk-",
 			RateMultiplier:  1.0,

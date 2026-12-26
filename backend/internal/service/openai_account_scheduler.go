@@ -3012,10 +3012,10 @@ func openAICanonicalQuotaWindows(extra map[string]any, now time.Time) (window5h,
 	if used, ok := resolveAccountExtraNumber(extra, "codex_secondary_used_percent"); ok {
 		snapshot.SecondaryUsedPercent = &used
 	}
-	if minutes := parseExtraInt(extra["codex_primary_window_minutes"]); minutes > 0 {
+	if minutes := ParseExtraInt(extra["codex_primary_window_minutes"]); minutes > 0 {
 		snapshot.PrimaryWindowMinutes = &minutes
 	}
-	if minutes := parseExtraInt(extra["codex_secondary_window_minutes"]); minutes > 0 {
+	if minutes := ParseExtraInt(extra["codex_secondary_window_minutes"]); minutes > 0 {
 		snapshot.SecondaryWindowMinutes = &minutes
 	}
 	normalized := snapshot.Normalize()

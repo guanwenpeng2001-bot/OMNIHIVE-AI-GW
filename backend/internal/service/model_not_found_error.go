@@ -18,8 +18,8 @@ func isUpstreamModelNotFoundError(statusCode int, body []byte) bool {
 	return containsModelNotFoundKeyword(normalized)
 }
 
-func isModelNotFoundError(statusCode int, body []byte) bool {
-	return isUpstreamModelNotFoundError(statusCode, body) || statusCode == http.StatusNotFound
+func isModelNotFoundError(statusCode int, _ []byte) bool {
+	return statusCode == http.StatusNotFound
 }
 
 // openAICodexPlanGatedModelPhrase matches the deterministic Codex 400 returned

@@ -3,7 +3,6 @@ package handler
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"mime"
@@ -140,20 +139,6 @@ func mistralMultipartModelField(body []byte, contentType string) string {
 	}
 }
 
-// mistralSpeechAuditBody synthesizes the chat shape the moderation extractors
-// read from the text a TTS request speaks, the same bridge the sibling entries
-// use.
-func mistralSpeechAuditBody(input string) []byte {
-	payload := map[string]any{
-		"messages": []map[string]any{{"role": "user", "content": input}},
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return nil
-	}
-	return body
-}
-
 // mistralVoicesSubpath returns everything after the documented voice family
 // marker, so the voice cell serves the CRUD subresources the official
 // specification publishes (/v1/audio/voices, /v1/audio/voices/{voice_id} and
@@ -257,7 +242,7 @@ func (h *OpenAIGatewayHandler) handleAPIKeyMediaAction(c *gin.Context, platform 
 		if input := strings.TrimSpace(gjson.GetBytes(body, "input").String()); input != "" {
 			// Moderation extractors read chat messages; synthesize one from the
 			// spoken text, as the sibling TTS entries do.
-			decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIChat, requestModel, mistralSpeechAuditBody(input))
+			decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIChat, requestModel, mediaSpeechAuditBody(input))
 			if decision != nil && !decision.AllowNextStage {
 				h.openAISecurityAuditError(c, decision)
 				return
@@ -425,7 +410,7 @@ func (h *OpenAIGatewayHandler) handleAPIKeyMediaAction(c *gin.Context, platform 
 					return
 				}
 				if failoverErr.ShouldReportAccountScheduleFailure() {
-					h.gatewayService.ReportOpenAIAccountScheduleResult(account, mistralActionScheduleModel(account, requestModel, result), false, nil)
+					h.gatewayService.ReportOpenAIAccountScheduleResult(account, mediaActionScheduleModel(account, requestModel, result), false, nil)
 				}
 				if c.Writer.Size() != writerSizeBeforeForward {
 					h.handleFailoverExhausted(c, failoverErr, true)
@@ -450,7 +435,7 @@ func (h *OpenAIGatewayHandler) handleAPIKeyMediaAction(c *gin.Context, platform 
 				)
 				continue
 			}
-			h.gatewayService.ReportOpenAIAccountScheduleResult(account, mistralActionScheduleModel(account, requestModel, result), false, nil)
+			h.gatewayService.ReportOpenAIAccountScheduleResult(account, mediaActionScheduleModel(account, requestModel, result), false, nil)
 			if !service.IsResponseCommitted(c) && c.Writer.Size() == writerSizeBeforeForward {
 				h.errorResponse(c, http.StatusBadGateway, "upstream_error", "Upstream request failed")
 			}
@@ -461,7 +446,7 @@ func (h *OpenAIGatewayHandler) handleAPIKeyMediaAction(c *gin.Context, platform 
 			return
 		}
 
-		h.gatewayService.ReportOpenAIAccountScheduleResult(account, mistralActionScheduleModel(account, requestModel, result), true, nil)
+		h.gatewayService.ReportOpenAIAccountScheduleResult(account, mediaActionScheduleModel(account, requestModel, result), true, nil)
 		if ((platform == service.PlatformOpenRouter || platform == service.PlatformKaggle) && result != nil) || shouldRecordMistralActionUsage(kind, result) {
 			h.recordMistralActionUsage(c, reqLog, apiKey, subject, subscription, account, result, requestModel, body)
 		}
@@ -541,14 +526,4 @@ func (h *OpenAIGatewayHandler) recordMistralActionUsage(
 			).Error("mistral_action.record_usage_failed", zap.Error(err))
 		}
 	})
-}
-
-func mistralActionScheduleModel(account *service.Account, requestModel string, result *service.OpenAIForwardResult) string {
-	if result != nil && strings.TrimSpace(result.UpstreamModel) != "" {
-		return result.UpstreamModel
-	}
-	if account == nil {
-		return strings.TrimSpace(requestModel)
-	}
-	return account.GetMappedModel(requestModel)
 }

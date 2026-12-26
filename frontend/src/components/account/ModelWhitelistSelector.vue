@@ -974,8 +974,11 @@ const setFollowFreeCatalog = async (event: Event) => {
   input.checked = savedAllowlist.value?.follow_free_catalog === true
   const revision = currentRulesRevision.value
   if (revision === undefined || !supportsFreeCatalog.value || props.modelMappings?.length) return
+  const models = enable ? [] : (savedAllowlist.value?.models ?? [])
   await persistSelection({
-    mode: 'restricted', follow_free_catalog: enable, models: enable ? [] : (savedAllowlist.value?.models ?? []),
+    mode: !enable && models.length === 0 ? 'deny_all' : 'restricted',
+    follow_free_catalog: enable,
+    models,
     reason: t(enable ? 'admin.accounts.modelSync.followFreeCatalog' : 'admin.accounts.modelSync.saveSelection'),
     expected_rules_revision: revision
   })

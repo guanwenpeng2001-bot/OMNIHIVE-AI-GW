@@ -413,3 +413,58 @@ func TestPriceBookBudgetFreezesActorRateForBothUsageAdapters(t *testing.T) {
 	require.Equal(t, 1.75, (&OpenAIGatewayService{}).ResolveUserGroupRateMultiplier(ctx, 4, 10, group.RateMultiplier))
 	require.Equal(t, 3.0, (&GatewayService{}).ResolveUserGroupRateMultiplier(ctx, 5, 10, group.RateMultiplier))
 }
+
+func TestAntigravityCompoundTierUsesGeminiBaseCard(t *testing.T) {
+	bases := []string{"gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-helium"}
+	data := make(map[string]*LiteLLMModelPricing)
+	for i, base := range bases {
+		data[base] = &LiteLLMModelPricing{LiteLLMProvider: PlatformGemini, InputCostPerToken: float64(i+1) / 1e6}
+	}
+	data["gemini-3.8-flash"] = &LiteLLMModelPricing{LiteLLMProvider: PlatformGemini, InputCostPerToken: 9e-6}
+	index := buildProviderPriceIndex(data)
+
+	for _, base := range bases {
+		for _, suffix := range []string{"-high", "-tiered-high", "-tiered-xhigh"} {
+			model := base + suffix
+			t.Run(model, func(t *testing.T) {
+				card, err := index.lookup(PlatformAntigravity, model, false)
+				require.NoError(t, err)
+				require.NotNil(t, card)
+				require.Same(t, data[base], card)
+			})
+		}
+	}
+
+	const tier = "gemini-4-neon-tiered-high"
+	for _, tc := range []struct {
+		provider, model string
+		exact           bool
+	}{
+		{provider: PlatformAntigravity, model: tier, exact: true},
+		{provider: PlatformGemini, model: tier},
+		{provider: PlatformOpenRouter, model: tier},
+		{provider: PlatformAntigravity, model: "gemini-4-neon-tiered-medium"},
+		{provider: PlatformAntigravity, model: "gemini-4-neon-unknown-tiered-high"},
+		{provider: PlatformAntigravity, model: "gemini-3.8-flash-tiered-high"},
+	} {
+		t.Run(tc.provider+"/"+tc.model, func(t *testing.T) {
+			card, err := index.lookup(tc.provider, tc.model, tc.exact)
+			require.NoError(t, err)
+			require.Nil(t, card)
+		})
+	}
+
+	t.Run("exact tier cards take precedence", func(t *testing.T) {
+		geminiTier := &LiteLLMModelPricing{LiteLLMProvider: PlatformGemini, InputCostPerToken: 5e-6}
+		data[tier] = geminiTier
+		card, err := buildProviderPriceIndex(data).lookup(PlatformAntigravity, tier, false)
+		require.NoError(t, err)
+		require.Same(t, geminiTier, card)
+
+		hostTier := &LiteLLMModelPricing{LiteLLMProvider: PlatformAntigravity, InputCostPerToken: 6e-6}
+		data[PlatformAntigravity+"/"+tier] = hostTier
+		card, err = buildProviderPriceIndex(data).lookup(PlatformAntigravity, tier, false)
+		require.NoError(t, err)
+		require.Same(t, hostTier, card)
+	})
+}

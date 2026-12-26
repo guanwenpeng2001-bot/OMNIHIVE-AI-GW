@@ -113,7 +113,7 @@ registry; the effective API is authoritative for a running instance.
 | `model_plaza_require_auth` | `plaza` | `database_only` | `false` | DB setting |
 | `model_plaza_description` | `plaza` | `database_only` | empty | DB setting |
 | `default_balance` | `onboarding` | `database_only` | `0` | DB setting; install seed source is tracked separately |
-| `default_concurrency` | `onboarding` | `database_only` | `5` | DB setting; install seed source is tracked separately |
+| `default_concurrency` | `onboarding` | `database_only` | `5` registry fallback, `30` on a new installation | New installs use `DEFAULT_USER_CONCURRENCY` or `default.user_concurrency` when configured. The database records the seed source. |
 | `image_storage.enabled` | `image_storage` | `database_override` | `false` | `IMAGE_STORAGE_ENABLED` / `image_storage.enabled` |
 | `image_storage.presign_expiry_hours` | `image_storage` | `database_override` | `1` | `IMAGE_STORAGE_PRESIGN_EXPIRY_HOURS` |
 | `image_storage.max_download_bytes` | `image_storage` | `database_override` | `0` | `IMAGE_STORAGE_MAX_DOWNLOAD_BYTES` |

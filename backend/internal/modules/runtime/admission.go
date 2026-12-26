@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/gatewayerror"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/httputil"
@@ -22,29 +23,6 @@ var ErrDraining = errors.New("server draining")
 type serverDrainKey struct{}
 type clientDisconnectKey struct{}
 
-type clientDisconnectState struct {
-	mu           sync.Mutex
-	disconnected bool
-	done         chan struct{}
-	once         sync.Once
-}
-
-func newClientDisconnectState() *clientDisconnectState {
-	return &clientDisconnectState{done: make(chan struct{})}
-}
-
-func (s *clientDisconnectState) mark() {
-	if s == nil {
-		return
-	}
-	s.once.Do(func() {
-		s.mu.Lock()
-		s.disconnected = true
-		close(s.done)
-		s.mu.Unlock()
-	})
-}
-
 // ClientDisconnected reports whether the inbound client connection that
 // originated ctx has gone away. Admission.Wrap marks this before cancelling the
 // request context, so internal/restore-fence cancellations stay distinct.
@@ -52,13 +30,8 @@ func ClientDisconnected(ctx context.Context) bool {
 	if ctx == nil {
 		return false
 	}
-	state, _ := ctx.Value(clientDisconnectKey{}).(*clientDisconnectState)
-	if state == nil {
-		return false
-	}
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	return state.disconnected
+	disconnected, _ := ctx.Value(clientDisconnectKey{}).(*atomic.Bool)
+	return disconnected != nil && disconnected.Load()
 }
 
 // ServerDrainDone returns a channel closed when the server's graceful drain
@@ -200,42 +173,23 @@ func (a *Admission) Wrap(next http.Handler) http.Handler {
 			lifeCtx, stopDeadline = context.WithDeadlineCause(base, deadline, context.DeadlineExceeded)
 		}
 		ctx, cancel := context.WithCancelCause(lifeCtx)
-		signal := newClientDisconnectState()
-		ctx = context.WithValue(ctx, clientDisconnectKey{}, signal)
+		disconnected := new(atomic.Bool)
+		ctx = context.WithValue(ctx, clientDisconnectKey{}, disconnected)
 		ctx = context.WithValue(ctx, serverDrainKey{}, (<-chan struct{})(lifetime.Done()))
 		stopDrain := context.AfterFunc(lifetime, func() { cancel(ErrDraining) })
 		if lifetime.Err() != nil {
 			cancel(ErrDraining)
 		}
-		stopClient := context.AfterFunc(parent, func() {
-			// Mark the explicit client-disconnect signal before cancelling the
-			// derived context so drain classification never observes a bare
-			// cancellation without knowing its source.
+		cancelFromClient := func() {
 			if parent.Err() == context.Canceled {
-				signal.mark()
+				disconnected.Store(true)
 			}
-			cause := context.Cause(parent)
-			if cause == nil {
-				cause = parent.Err()
-			}
-			if cause == nil {
-				cause = context.Canceled
-			}
-			cancel(cause)
-		})
+			cancel(context.Cause(parent))
+		}
+		stopClient := context.AfterFunc(parent, cancelFromClient)
 		if parent.Err() != nil {
 			stopClient()
-			if parent.Err() == context.Canceled {
-				signal.mark()
-			}
-			cause := context.Cause(parent)
-			if cause == nil {
-				cause = parent.Err()
-			}
-			if cause == nil {
-				cause = context.Canceled
-			}
-			cancel(cause)
+			cancelFromClient()
 		}
 		defer func() {
 			stopClient()

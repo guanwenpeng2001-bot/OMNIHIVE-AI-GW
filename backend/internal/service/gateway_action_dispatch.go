@@ -71,9 +71,7 @@ func (d *GatewayActionDispatch) Handler(action string) gin.HandlerFunc {
 			platform = pinUnresolvedCompositeGrokTarget(requestContext)
 		}
 		if platform == PlatformComposite && (action == "chat" || action == "responses" || action == "messages") && requestContext.GetBool("composite_model_unresolved") {
-			MarkOpsClientBusinessLimited(requestContext, OpsClientBusinessLimitedReasonLocalModelConfiguration)
-			gatewayerror.Write(requestContext, http.StatusNotFound, "model_not_found", "Model is not available for this API key")
-			requestContext.Abort()
+			rejectUnavailableGatewayModel(requestContext)
 			return
 		}
 		descriptor := domain.PlatformAction(domain.ActionIdentity{Platform: platform, HostedAccountType: RequiredRouteAccountType(requestContext.Request.Context())}, action)
@@ -365,6 +363,9 @@ func CompositeTargetPlatformMiddleware(resolver *CompositeRouteResolver) gin.Han
 					abortCompositeRouteResolution(c, apiKey.Group.ID, err)
 					return
 				}
+				if rejectCompositeAliasDenied(c, decision) {
+					return
+				}
 				if decision.Matched {
 					c.Request = c.Request.WithContext(WithCompositeRouteDecision(c.Request.Context(), decision))
 				}
@@ -395,6 +396,9 @@ func CompositeTargetPlatformMiddleware(resolver *CompositeRouteResolver) gin.Han
 			decision, err := resolver.Resolve(c.Request.Context(), apiKey.Group.ID, model, CompositeRouteEndpointForPath(c.Request.URL.Path))
 			if err != nil {
 				abortCompositeRouteResolution(c, apiKey.Group.ID, err)
+				return
+			}
+			if rejectCompositeAliasDenied(c, decision) {
 				return
 			}
 			if !decision.Matched {
@@ -430,6 +434,9 @@ func CompositeGeminiTargetPlatformMiddleware(resolver *CompositeRouteResolver) g
 					abortCompositeRouteResolution(c, apiKey.Group.ID, err)
 					return
 				}
+				if rejectCompositeAliasDenied(c, decision) {
+					return
+				}
 				if decision.Matched {
 					c.Request = c.Request.WithContext(WithCompositeRouteDecision(c.Request.Context(), decision))
 				}
@@ -437,6 +444,22 @@ func CompositeGeminiTargetPlatformMiddleware(resolver *CompositeRouteResolver) g
 		}
 		c.Next()
 	}
+}
+
+func rejectUnavailableGatewayModel(c *gin.Context) {
+	MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalModelConfiguration)
+	gatewayerror.Write(c, http.StatusNotFound, "model_not_found", "Model is not available for this API key")
+	c.Abort()
+}
+
+// A denied alias has a route. Stop it before unresolved traffic can take a
+// platform fallback intended for requests without one.
+func rejectCompositeAliasDenied(c *gin.Context, decision CompositeRouteDecision) bool {
+	if decision.RequestedAlias == "" || decision.Reason != compositeRouteModelUnavailable {
+		return false
+	}
+	rejectUnavailableGatewayModel(c)
+	return true
 }
 
 func requestCanceledDuringQuery(ctx context.Context, err error) bool {

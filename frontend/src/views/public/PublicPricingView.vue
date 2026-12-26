@@ -55,14 +55,12 @@ const {
   billingFilter,
   activeModalityPill,
   viewMode,
-  selectedActions,
   selectedProtocols,
-  selectedRegions,
-  selectedRetentions,
   vendors,
   vendorOptions,
   compareIds,
   compareSet,
+  compatibilityFilters,
   activeFilters,
   loadPersistedBrowserState,
   load,
@@ -75,7 +73,7 @@ const {
   setViewMode,
   submitSearch,
   resetFilters,
-  clearAllFiltersIncludingAvailability,
+  clearEmptyStateFilters,
   toggleCompare,
   clearCompare,
   compareLabel
@@ -360,30 +358,6 @@ function applyEstimatorPreset(preset: { inputM: number; outputM: number; runs: n
   estimatorInputMillions.value = preset.inputM
   estimatorOutputMillions.value = preset.outputM
   estimatorRunsPerMonth.value = preset.runs
-}
-
-function handleToggleFilter(
-  kind: 'modality' | 'protocol' | 'vendor' | 'region' | 'retention',
-  value: string
-): void {
-  toggleFilterByKey(kind, value)
-}
-
-function handleEmptyClearFilters(): void {
-  if (
-    query.value.trim() ||
-    billingFilter.value !== 'all' ||
-    activeModalityPill.value !== 'all' ||
-    vendors.value.length > 0 ||
-    selectedActions.value.length > 0 ||
-    selectedProtocols.value.length > 0 ||
-    selectedRegions.value.length > 0 ||
-    selectedRetentions.value.length > 0
-  ) {
-    resetFilters()
-    return
-  }
-  clearAllFiltersIncludingAvailability()
 }
 
 function handleShortcut(event: KeyboardEvent): void {
@@ -675,13 +649,14 @@ onBeforeUnmount(() => {
       :show-extended-filters="true"
       :show-governance-filters="false"
       :active-filters="activeFilters"
+      :compatibility-filters="compatibilityFilters"
       @update:query="query = $event"
       @update:sort="setSort"
       @update:view-mode="setViewMode"
       @select-availability="selectAvailabilityState"
       @select-billing="selectBillingFilter"
       @select-modality-pill="selectModalityPill"
-      @toggle-filter="handleToggleFilter"
+      @toggle-filter="toggleFilterByKey"
       @search="submitSearch"
       @reset="resetFilters"
     />
@@ -714,11 +689,11 @@ onBeforeUnmount(() => {
                   : 'Model pricing is currently being updated. Please check back shortly or contact us for details.')
         "
         :clear-filter-label="isZh ? '清除筛选' : 'Clear filters'"
-        @clear-filters="handleEmptyClearFilters"
+        @clear-filters="clearEmptyStateFilters"
       >
         <template v-if="availabilityState === 'live'" #actions>
           <div class="flex flex-wrap items-center justify-center gap-2 pt-1">
-            <Button variant="secondary" @click="handleEmptyClearFilters">
+            <Button variant="secondary" @click="clearEmptyStateFilters">
               {{ copy.filters.resetFilters }}
             </Button>
             <Button
