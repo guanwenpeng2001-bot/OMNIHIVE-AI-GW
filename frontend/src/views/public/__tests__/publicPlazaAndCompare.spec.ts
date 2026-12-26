@@ -98,6 +98,27 @@ afterEach(() => {
 })
 
 describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
+  it('shows a filtered empty state for a saved provider query', async () => {
+    apiGetMock.mockResolvedValue({ data: { items: [], next_cursor: null } })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/model-plaza', component: PublicModelsView }]
+    })
+    await router.push('/model-plaza?provider=openai')
+    const wrapper = mount(PublicModelsView, {
+      global: {
+        plugins: [router, createI18n({ legacy: false, locale: 'en', messages: { en: {} } })],
+        stubs: { SiteICPFooter: true, LocaleSwitcher: true }
+      }
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+    expect(wrapper.text()).toContain('No models match your filters')
+    await wrapper.get('[data-testid="filter-reset"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('No models available yet')
+  })
+
   it('auto-recalculates interactive scenario cost with debounce and omits internal telemetry metadata in PublicCompareView', async () => {
     apiGetMock.mockResolvedValueOnce({
       data: { items: sampleCatalogItems, next_cursor: null }
@@ -476,6 +497,9 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
           return state === params.availability_state
         })
       }
+      if (typeof params.connected === 'boolean') {
+        filtered = filtered.filter((item) => (item.route_state === 'eligible') === params.connected)
+      }
       if (Array.isArray(params.modality) && params.modality.length > 0) {
         filtered = filtered.filter((item) =>
           (params.modality as string[]).some((mod) => matchesModalityFilter(item, mod as any))
@@ -533,11 +557,11 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     expect(wrapper.find('[data-testid="modality-badge-embedding"]').exists()).toBe(true)
     expect(modalityLabel('3d')).toBe('3D')
 
-    // Toggling Connected only filters to live models while keeping Connected badge visible in table & cards
+    // Toggling Connected only requests connected models and keeps badges visible in table & cards
     await onlyConnectedToggle.trigger('click')
     await flushPromises()
     expect(onlyConnectedToggle.attributes('aria-pressed')).toBe('true')
-    expect(router.currentRoute.value.query.availability_state).toBe('live')
+    expect(router.currentRoute.value.query.connected).toBe('true')
     expect(apiGetMock).toHaveBeenLastCalledWith(
       '/api/v2/public/models',
       expect.objectContaining({
@@ -661,10 +685,12 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     const pricingItems = [
       {
         ...sampleCatalogItems[0],
+        connected: true,
         availability_state: 'live'
       },
       {
         id: 'm_catalog_ref_1',
+        connected: false,
         provider: 'openai',
         model: 'gpt-image-1',
         display_name: 'GPT Image 1',
@@ -681,13 +707,24 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
             output_rate: { currency: 'USD', amount: '40', per: '1000000', unit: 'output_token' }
           }
         }
+      },
+      {
+        id: 'm_connected_unpublished',
+        provider: 'openai',
+        model: 'connected-unpublished',
+        display_name: 'Connected Unpublished',
+        connected: true,
+        availability_state: 'catalog_only',
+        price_state: 'priced'
       }
     ]
     apiGetMock.mockImplementation(async (_url: string, config?: { params?: Record<string, unknown> }) => {
       const avail = config?.params?.availability_state
-      const items = avail
-        ? pricingItems.filter((item) => item.availability_state === avail)
-        : pricingItems
+      const connected = config?.params?.connected
+      const items = pricingItems.filter((item) =>
+        (!avail || item.availability_state === avail) &&
+        (typeof connected !== 'boolean' || item.connected === connected)
+      )
       return { data: { items, next_cursor: null } }
     })
 
@@ -713,6 +750,11 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     expect(onlyConnectedToggle.attributes('aria-pressed')).toBe('true')
     expect(wrapper.get('[data-testid="pricing-availability-badge-live"]').text()).toContain('Available')
     expect(wrapper.text()).not.toContain('GPT Image 1')
+    expect(wrapper.text()).not.toContain('Connected Unpublished')
+    expect(apiGetMock).toHaveBeenLastCalledWith(
+      '/api/v2/public/models',
+      expect.objectContaining({ params: expect.objectContaining({ availability_state: 'live' }) })
+    )
 
     await onlyConnectedToggle.trigger('click')
     await flushPromises()
@@ -731,6 +773,7 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     await flushPromises()
     expect(onlyConnectedToggle.attributes('aria-pressed')).toBe('true')
     expect(router.currentRoute.value.query.availability_state).toBeUndefined()
+    expect(router.currentRoute.value.query.connected).toBeUndefined()
     expect(apiGetMock).toHaveBeenLastCalledWith(
       '/api/v2/public/models',
       expect.objectContaining({
@@ -738,7 +781,53 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
       })
     )
     expect(wrapper.text()).toContain('Gemini 3.8 Flash')
+    expect(wrapper.text()).not.toContain('Connected Unpublished')
     expect(wrapper.text()).not.toContain('GPT Image 1')
+  })
+
+  it('clears a legacy pricing bookmark from the empty state without changing the live default', async () => {
+    apiGetMock.mockImplementation(async (_url: string, config?: { params?: Record<string, unknown> }) => ({
+      data: {
+        items: config?.params?.provider ? [] : [{ ...sampleCatalogItems[0], connected: true, availability_state: 'live' }],
+        next_cursor: null
+      }
+    }))
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/pricing', component: PublicPricingView }]
+    })
+    await router.push('/pricing?provider=openai&billing=priced&utm_source=docs')
+    await router.isReady()
+    const wrapper = mount(PublicPricingView, {
+      global: {
+        plugins: [router, createI18n({ legacy: false, locale: 'en', messages: { en: {} } })],
+        stubs: { SiteICPFooter: true, LocaleSwitcher: true }
+      }
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    expect(apiGetMock).toHaveBeenLastCalledWith('/api/v2/public/models', expect.objectContaining({
+      params: expect.objectContaining({ provider: ['openai'], billing: 'priced', availability_state: 'live' })
+    }))
+    expect(wrapper.get('[data-testid="filter-compatibility-summary"]').text()).toContain('openai')
+    expect(wrapper.get('[data-testid="filter-compatibility-summary"]').text()).toContain('priced')
+    const emptyActions = wrapper.get('[data-testid="pricing-empty-view-catalog-only"]').element.parentElement!
+    const clearButton = wrapper.findAll('button').find((button) => button.element === emptyActions.querySelector('button'))
+    expect(clearButton).toBeTruthy()
+    await clearButton!.trigger('click')
+    await flushPromises()
+
+    expect(apiGetMock).toHaveBeenLastCalledWith('/api/v2/public/models', expect.objectContaining({
+      params: expect.objectContaining({ availability_state: 'live' })
+    }))
+    const params = apiGetMock.mock.lastCall?.[1]?.params
+    expect(params?.provider).toBeUndefined()
+    expect(params?.billing).toBeUndefined()
+    expect(router.currentRoute.value.query).toMatchObject({ utm_source: 'docs' })
+    expect(router.currentRoute.value.query.provider).toBeUndefined()
+    expect(router.currentRoute.value.query.billing).toBeUndefined()
+    expect(wrapper.text()).toContain('Gemini 3.8 Flash')
   })
 
   it('omits public requires_scope badge, provides 3-action empty state on live filter, and separates varies vs error in Compare/Plaza', async () => {
@@ -875,6 +964,7 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     const items = [
       {
         id: 'm_be3_pub_1',
+        connected: true,
         provider: 'anthropic',
         model: 'claude-sonnet-4-5',
         display_name: 'Claude Sonnet 4.5',
@@ -894,6 +984,7 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
       },
       {
         id: 'm_be3_cat_1',
+        connected: false,
         provider: 'meta',
         model: 'llama-4-scout',
         display_name: 'Llama 4 Scout',
@@ -906,12 +997,14 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
         }
       }
     ]
-    apiGetMock.mockResolvedValue({
+    apiGetMock.mockImplementation(async (_url: string, config?: { params?: Record<string, unknown> }) => ({
       data: {
-        items,
+        items: typeof config?.params?.connected === 'boolean'
+          ? items.filter((item) => item.connected === config.params?.connected)
+          : items,
         next_cursor: null
       }
-    })
+    }))
 
     const router = createRouter({
       history: createMemoryHistory(),

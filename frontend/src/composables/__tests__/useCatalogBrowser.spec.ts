@@ -163,7 +163,7 @@ describe('useCatalogBrowser vendor filtering', () => {
     expect(plazaBrowser.availabilityState.value).toBe('live')
     expect(plazaBrowser.onlyConnected.value).toBe(true)
     expect(plazaBrowser.activeFilters.value).toBe(true)
-    expect(plazaRouter.currentRoute.value.query.availability_state).toBe('live')
+    expect(plazaRouter.currentRoute.value.query.connected).toBe('true')
     expect(listPublicModelsMock).toHaveBeenLastCalledWith(
       expect.objectContaining({ connected: true }),
       expect.any(Object)
@@ -205,11 +205,11 @@ describe('useCatalogBrowser vendor filtering', () => {
     expect(catalogOnlyBrowser.onlyConnected.value).toBe(false)
     expect(catalogOnlyBrowser.activeFilters.value).toBe(true)
     expect(listPublicModelsMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({ connected: false }),
+      expect.objectContaining({ connected: undefined, availability_state: 'catalog_only' }),
       expect.any(Object)
     )
 
-    // 3. Pricing defaultAvailability='live' starts connected-only and syncs ?availability_state=all when toggled off
+    // 3. Pricing defaults to availability_state=live and syncs ?availability_state=all when toggled off
     let pricingBrowser!: ReturnType<typeof useCatalogBrowser>
     const PricingHarness = defineComponent({
       setup() {
@@ -232,8 +232,12 @@ describe('useCatalogBrowser vendor filtering', () => {
     await flushPromises()
 
     expect(pricingBrowser.availabilityState.value).toBe('live')
-    expect(pricingBrowser.onlyConnected.value).toBe(true)
+    expect(pricingBrowser.onlyConnected.value).toBe(false)
     expect(pricingBrowser.activeFilters.value).toBe(false)
+    expect(listPublicModelsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ connected: undefined, availability_state: 'live' }),
+      expect.any(Object)
+    )
 
     pricingBrowser.setOnlyConnected(false)
     await flushPromises()
@@ -244,7 +248,7 @@ describe('useCatalogBrowser vendor filtering', () => {
     pricingBrowser.resetFilters()
     await flushPromises()
     expect(pricingBrowser.availabilityState.value).toBe('live')
-    expect(pricingBrowser.onlyConnected.value).toBe(true)
+    expect(pricingBrowser.onlyConnected.value).toBe(false)
     expect(pricingRouter.currentRoute.value.query.availability_state).toBeUndefined()
   })
 })

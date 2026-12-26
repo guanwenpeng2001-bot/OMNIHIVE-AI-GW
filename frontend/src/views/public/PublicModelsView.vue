@@ -72,7 +72,8 @@ const {
   setViewMode,
   submitSearch,
   resetFilters,
-  clearAllFiltersIncludingAvailability,
+  compatibilityFilters,
+  clearEmptyStateFilters,
   toggleFavorite,
   toggleCompare,
   clearCompare,
@@ -112,21 +113,7 @@ const hasAnyTtft = computed(() =>
 
 const tableColspan = computed(() => (hasAnyTtft.value ? 7 : 6))
 
-const hasNonAvailabilityFilter = computed(
-  () =>
-    Boolean(query.value.trim()) ||
-    billingFilter.value !== 'all' ||
-    activeModalityPill.value !== 'all' ||
-    vendors.value.length > 0 ||
-    selectedProtocols.value.length > 0 ||
-    selectedRegions.value.length > 0 ||
-    selectedRetentions.value.length > 0 ||
-    onlyFavorites.value
-)
-
-const isUnfilteredEmpty = computed(
-  () => availabilityState.value === 'all' && !hasNonAvailabilityFilter.value
-)
+const isUnfilteredEmpty = computed(() => !activeFilters.value)
 
 function plazaAvailabilityBadge(vm: CatalogModelVM): AvailabilityBadgeVM | null {
   if (typeof vm.raw.connected === 'boolean') {
@@ -170,21 +157,6 @@ function visibleProtocols(vm: CatalogModelVM, max: number): string[] {
     if (result.length >= max) break
   }
   return result
-}
-
-function handleToggleFilter(
-  kind: 'modality' | 'protocol' | 'vendor' | 'region' | 'retention',
-  value: string
-): void {
-  toggleFilterByKey(kind, value)
-}
-
-function handleEmptyClearFilters(): void {
-  if (hasNonAvailabilityFilter.value) {
-    resetFilters()
-    return
-  }
-  clearAllFiltersIncludingAvailability()
 }
 
 function handleGlobalShortcut(event: KeyboardEvent): void {
@@ -275,6 +247,7 @@ onBeforeUnmount(() => {
       :show-extended-filters="true"
       :show-governance-filters="true"
       :active-filters="activeFilters"
+      :compatibility-filters="compatibilityFilters"
       @update:query="query = $event"
       @update:sort="setSort"
       @update:view-mode="setViewMode"
@@ -282,7 +255,7 @@ onBeforeUnmount(() => {
       @select-availability="selectAvailabilityState"
       @select-billing="selectBillingFilter"
       @select-modality-pill="selectModalityPill"
-      @toggle-filter="handleToggleFilter"
+      @toggle-filter="toggleFilterByKey"
       @search="submitSearch"
       @reset="resetFilters"
     />
@@ -323,11 +296,11 @@ onBeforeUnmount(() => {
                     : 'Try clearing your filters or searching for another term.')
         "
         :clear-filter-label="isZh ? '清除筛选' : 'Clear filters'"
-        @clear-filters="handleEmptyClearFilters"
+        @clear-filters="clearEmptyStateFilters"
       >
         <template v-if="availabilityState === 'live' && !onlyFavorites" #actions>
           <div class="flex flex-wrap items-center justify-center gap-2 pt-1">
-            <Button variant="secondary" @click="handleEmptyClearFilters">
+            <Button variant="secondary" @click="clearEmptyStateFilters">
               {{ copy.filters.resetFilters }}
             </Button>
             <Button
