@@ -133,8 +133,8 @@ func TestIsOpenAICompatibleModelNotFound400(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := isOpenAICompatibleModelNotFound400([]byte(tt.body)); got != tt.want {
-				t.Fatalf("isOpenAICompatibleModelNotFound400() = %v, want %v", got, tt.want)
+			if got := IsOpenAICompatibleModelNotFound400([]byte(tt.body)); got != tt.want {
+				t.Fatalf("IsOpenAICompatibleModelNotFound400() = %v, want %v", got, tt.want)
 			}
 		})
 	}

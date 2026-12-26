@@ -139,9 +139,6 @@ func isOpenAITransientProcessingError(upstreamStatusCode int, upstreamMsg string
 		(!gjson.ValidBytes(upstreamBody) && isOpenAICapacityShedMessage(string(upstreamBody))) {
 		return true
 	}
-	if upstreamStatusCode != http.StatusBadRequest && upstreamStatusCode != http.StatusServiceUnavailable {
-		return false
-	}
 	if upstreamStatusCode != http.StatusBadRequest {
 		return false
 	}
@@ -285,17 +282,13 @@ func (s *OpenAIGatewayService) shouldFailoverOpenAIUpstreamResponse(account *Acc
 	// retry signal. Managed gateway instances always have an account repository;
 	// their handler can exclude this account and actually select another one.
 	if s != nil && s.accountRepo != nil && account != nil && account.IsOpenAICompatible() && statusCode == http.StatusBadRequest &&
-		isOpenAICompatibleModelNotFound400(upstreamBody) {
+		isOpenAICompatibleModelNotFoundBody(upstreamBody) {
 		return true
 	}
 	if s.shouldFailoverUpstreamError(statusCode) {
 		return true
 	}
 	return isOpenAITransientProcessingError(statusCode, upstreamMsg, upstreamBody)
-}
-
-func isOpenAICompatibleModelNotFound400(respBody []byte) bool {
-	return isOpenAICompatibleModelNotFoundBody(respBody)
 }
 
 func isOpenAICompatibleModelNotFoundBody(respBody []byte) bool {
@@ -317,7 +310,7 @@ func isOpenAICompatibleModelNotFoundBody(respBody []byte) bool {
 // IsOpenAICompatibleModelNotFound400 reports whether an OpenAI-compatible 400
 // is an account-specific missing-model response eligible for failover.
 func IsOpenAICompatibleModelNotFound400(respBody []byte) bool {
-	return isOpenAICompatibleModelNotFound400(respBody)
+	return isOpenAICompatibleModelNotFoundBody(respBody)
 }
 
 // OpenAIRequestBodyTooLargeClientMessage is the fixed downstream message used
