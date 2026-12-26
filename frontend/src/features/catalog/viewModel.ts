@@ -80,10 +80,14 @@ export interface CatalogModelVM {
   provider: string
   vendor: string
   vendorLabel: string
+  description: string
   catalogVersion: string | null
   observedAt: string | null
   contextTokens: string | null
+  contextKind: string
   contextDisplay: string
+  maxOutputTokens: string | null
+  maxOutputDisplay: string
   modalities: string[]
   displayModalities: string[]
   protocols: string[]
@@ -548,6 +552,13 @@ export function toCatalogModelVM(
     detail?.model_facts?.find((entry) => entry.state === 'fresh') ?? detail?.model_facts?.[0] ?? null
   const contextTokens =
     commonFact?.context_tokens ?? primaryModelFact?.context_tokens ?? summary.context_tokens ?? null
+  const contextKind = String(commonFact?.context_kind ?? summary.context_kind ?? '').trim()
+  const maxOutputTokens = String(
+    commonFact?.max_output_tokens ?? primaryModelFact?.max_output_tokens ?? summary.max_output_tokens ?? ''
+  ).trim() || null
+  const description = String(
+    commonFact?.description ?? primaryModelFact?.description ?? summary.description ?? ''
+  ).trim()
   const resolvedModalities = commonFact?.modalities?.length
     ? commonFact.modalities
     : primaryModelFact?.modalities?.length
@@ -564,10 +575,14 @@ export function toCatalogModelVM(
     provider: publicValue(summary.provider, ''),
     vendor: resolvedVendor,
     vendorLabel: formatVendorLabel(resolvedVendor, isZh, isZh ? '其他' : 'Other'),
+    description,
     catalogVersion: perspective === 'admin' ? (summary.catalog_version ?? null) : null,
     observedAt: perspective === 'admin' ? (summary.observed_at ?? null) : null,
     contextTokens,
+    contextKind,
     contextDisplay: formatContextTokens(contextTokens),
+    maxOutputTokens,
+    maxOutputDisplay: formatContextTokens(maxOutputTokens),
     modalities: resolvedModalities,
     displayModalities: extractDisplayModalities({
       modalities: resolvedModalities,

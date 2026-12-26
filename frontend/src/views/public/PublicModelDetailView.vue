@@ -530,7 +530,8 @@ const facts = computed<FactRow[]>(() => {
   const fact = primaryFact.value
   const consensus = commonFact.value
   const ctxTokens = consensus?.context_tokens ?? fact?.context_tokens ?? model.value?.context_tokens
-  const maxOutputTokens = consensus?.max_output_tokens ?? fact?.max_output_tokens
+  const maxOutputTokens =
+    consensus?.max_output_tokens ?? fact?.max_output_tokens ?? model.value?.max_output_tokens
   const rawModalities: string[] = consensus?.modalities?.length
     ? consensus.modalities
     : fact?.modalities?.length
@@ -559,14 +560,21 @@ const facts = computed<FactRow[]>(() => {
         : `${parsedCtx.toLocaleString()} tokens (${formatContextTokens(parsedCtx)})`
       : '—'
 
+  const contextIsInputLimit = modelVm.value?.contextKind === 'input'
   const rows: FactRow[] = [
     {
       key: 'context',
-      label: isZh.value ? '上下文长度' : 'Context window',
+      label: contextIsInputLimit
+        ? (isZh.value ? '最大输入' : 'Max input')
+        : (isZh.value ? '上下文长度' : 'Context window'),
       value: ctxDisplay,
-      tooltip: isZh.value
-        ? '单次请求支持的最大输入与输出总长度（按 Token 计算）。'
-        : 'Maximum total tokens (input + output) supported in a single request.'
+      tooltip: contextIsInputLimit
+        ? (isZh.value
+            ? '单次请求允许的最大输入 Token 数。'
+            : 'Maximum input tokens allowed in a single request.')
+        : (isZh.value
+            ? '单次请求支持的最大输入与输出总长度（按 Token 计算）。'
+            : 'Maximum total tokens (input + output) supported in a single request.')
     }
   ]
 
@@ -586,6 +594,15 @@ const facts = computed<FactRow[]>(() => {
       key: 'modalities',
       label: isZh.value ? '支持模态' : 'Modalities',
       value: formattedModalities.join(isZh.value ? '、' : ', ')
+    })
+  }
+
+  const provider = modelVm.value?.provider ?? ''
+  if (provider) {
+    rows.push({
+      key: 'provider',
+      label: isZh.value ? '供应商' : 'Provider',
+      value: provider
     })
   }
 
@@ -906,6 +923,13 @@ onBeforeUnmount(() => {
           <h1 class="max-w-full break-words [overflow-wrap:anywhere] text-3xl font-semibold tracking-tight text-oh-primary">
             {{ modelVm.displayName }}
           </h1>
+          <p
+            v-if="modelVm.description"
+            data-testid="detail-description"
+            class="max-w-[68ch] text-sm leading-relaxed text-oh-secondary"
+          >
+            {{ modelVm.description }}
+          </p>
           <p data-testid="detail-availability-summary" class="max-w-[68ch] text-sm text-oh-secondary">
             {{ modelVm.availability.summarySentence }}
           </p>

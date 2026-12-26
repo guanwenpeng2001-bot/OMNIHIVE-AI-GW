@@ -498,6 +498,8 @@ components:
       - pdf
       - modalities
       properties:
+        description:
+          type: string
         source:
           type: string
         maturity:
@@ -815,6 +817,8 @@ components:
       type: object
       required: [context_tokens, context_kind, max_output_tokens, embedding_dimensions, tools, vision, reasoning, prompt_caching, pdf, modalities]
       properties:
+        description:
+          type: string
         context_tokens:
           type: [string, 'null']
         context_kind:
@@ -881,6 +885,9 @@ components:
         vendor:
           type: string
           description: First-party model vendor slug used for display and browsing.
+        description:
+          type: string
+          description: Human-readable model description when a reviewed fact is available.
         connected:
           type: boolean
           description: A public model has a supported route. Account access and pricing are evaluated separately.
@@ -908,6 +915,18 @@ components:
           items:
             type: string
         context_tokens:
+          anyOf:
+          - type: string
+            pattern: ^(0|[1-9][0-9]*)$
+          - type: 'null'
+        context_kind:
+          type: string
+          enum:
+          - input
+          - total
+          - unspecified
+          - ''
+        max_output_tokens:
           anyOf:
           - type: string
             pattern: ^(0|[1-9][0-9]*)$

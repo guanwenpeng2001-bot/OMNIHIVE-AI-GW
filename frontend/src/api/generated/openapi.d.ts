@@ -3398,6 +3398,7 @@ export interface components {
             limitations: string[];
         };
         CatalogCommonFacts: {
+            description?: string;
             context_tokens: string | null;
             /** @enum {string} */
             context_kind: "input" | "total" | "unspecified" | "";
@@ -3540,6 +3541,7 @@ export interface components {
             deprecation: components["schemas"]["CatalogDeprecationNotice"] | null;
         };
         CatalogModelFacts: {
+            description?: string;
             source: string;
             /** @enum {string} */
             maturity: "unknown" | "stable" | "experimental" | "deprecated";
@@ -4671,6 +4673,8 @@ export interface components {
             provider: string;
             /** @description First-party model vendor slug used for display and browsing. */
             vendor: string;
+            /** @description Human-readable model description when a reviewed fact is available. */
+            description?: string;
             /** @description A public model has a supported route. Account access and pricing are evaluated separately. */
             connected?: boolean;
             /** @description Descriptive model tasks for browsing. These do not grant API access. */
@@ -4681,6 +4685,9 @@ export interface components {
             actions: string[];
             regions: string[];
             context_tokens: string | null;
+            /** @enum {string} */
+            context_kind?: "input" | "total" | "unspecified" | "";
+            max_output_tokens?: string | null;
             /**
              * @deprecated
              * @enum {string}

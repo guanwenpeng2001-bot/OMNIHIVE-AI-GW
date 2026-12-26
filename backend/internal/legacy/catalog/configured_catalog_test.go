@@ -71,6 +71,8 @@ func TestConfiguredCatalogSourceIncludesFullPlatformWithoutLiveAccounts(t *testi
 			for _, detail := range details {
 				require.True(t, want[detail.Model.Model])
 				require.Equal(t, service.PlatformOpenAI, detail.Model.Provider)
+				require.NotNil(t, detail.Model.Connected)
+				require.False(t, *detail.Model.Connected, "catalog-only inventory must not be marked connected")
 				require.Equal(t, "catalog_only", detail.Model.AvailabilityState)
 				require.Equal(t, "unpriced", detail.Model.PriceState)
 				require.Equal(t, "requires_scope", detail.Model.RouteState)
