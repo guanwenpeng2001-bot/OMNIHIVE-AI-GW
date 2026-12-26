@@ -3,7 +3,7 @@
 set -euo pipefail
 
 # macOS-only: apple-container.sh uses BSD stat -f and Apple plutil.
-# CI runs make test-shell on macos-15; skip on Linux/Windows so the rest of
+# CI runs make test-shell on macOS 15. Skip on Linux/Windows so the rest of
 # the shell suite (compose, caddy, github-token) can still run.
 if [[ "$(uname -s)" != "Darwin" ]]; then
     printf 'Skipping Apple container lifecycle tests (require macOS BSD stat and plutil).\n'
