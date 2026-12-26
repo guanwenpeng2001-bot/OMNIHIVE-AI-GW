@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -37,6 +39,62 @@ func (s *fixtureCatalog) Snapshot(_ context.Context, p catalog.Perspective, at t
 			DisplayName: "Fixture", Facts: catalog.ModelFacts{Evidence: catalog.Observation("approved_registry", "stable", time.Time{}, time.Time{}, at)}})
 	}
 	return catalog.Project(p, input, catalog.Window{}, at), nil
+}
+
+type blockingPublicCatalog struct {
+	calls   atomic.Int32
+	release chan struct{}
+}
+
+func (s *blockingPublicCatalog) Snapshot(ctx context.Context, p catalog.Perspective, at time.Time) (catalog.Snapshot, error) {
+	s.calls.Add(1)
+	select {
+	case <-ctx.Done():
+		return catalog.Snapshot{}, ctx.Err()
+	case <-s.release:
+		return (&fixtureCatalog{revision: "active"}).Snapshot(ctx, p, at)
+	}
+}
+
+func TestPublicModelListsShareOnlyInFlightInventory(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	synctest.Test(t, func(t *testing.T) {
+		source := &blockingPublicCatalog{release: make(chan struct{})}
+		r := gin.New()
+		r.Use(fixtureDefault)
+		Register(r.Group("/api/v2"), New(source, nil, &config.Config{}), nil, nil)
+		request := func(ctx context.Context, query string) *httptest.ResponseRecorder {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v2/public/models?"+query, nil)
+			go r.ServeHTTP(rec, req)
+			synctest.Wait()
+			return rec
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		first := request(ctx, "limit=100&sort=availability")
+		second := request(t.Context(), "provider=gemini&limit=1")
+		aborted, leave := context.WithCancel(t.Context())
+		third := request(aborted, "provider=openai")
+		leave()
+		synctest.Wait()
+		require.Equal(t, int32(1), source.calls.Load())
+		require.Equal(t, http.StatusServiceUnavailable, third.Code)
+
+		cancel()
+		synctest.Wait()
+		require.Equal(t, http.StatusServiceUnavailable, first.Code)
+		close(source.release)
+		synctest.Wait()
+		require.Equal(t, http.StatusOK, second.Code)
+		require.Contains(t, second.Body.String(), "sample-c")
+		require.NotContains(t, second.Body.String(), "sample-a")
+
+		before := source.calls.Load()
+		next := request(t.Context(), "provider=openai&limit=1")
+		require.Equal(t, before+1, source.calls.Load())
+		require.Equal(t, http.StatusOK, next.Code)
+		require.Contains(t, next.Body.String(), "sample-a")
+	})
 }
 
 func TestCatalogCursorBindsCurrentSnapshotAndFilters(t *testing.T) {
