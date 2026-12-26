@@ -4,6 +4,18 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.39 - 2026-12-26
+
+### Fixed
+
+- Gate Antigravity composite targets on the account's live CLI catalog, resolving bare Gemini 4 family names to their tiered wire id, so the vendor sync no longer emits targets for model IDs the daily endpoint does not serve (empty-stream 502s and repeated account temp-unscheduling).
+- Command Code 403 MODEL_NOT_IN_PLAN / UPGRADE_REQUIRED now fails over to the next composite target instead of returning 403 to the client.
+- Scope multi-instance startup concurrency cleanup to expired-heartbeat prefixes and preserve the shared wait key while waiters remain; pass the user's configured concurrency to realtime handlers instead of a hardcoded 1.
+
+### Added
+
+- Per-model descriptions in the model plaza (curated text for flagship families, a generated factual fallback for the rest).
+
 ## 0.3.38 - 2026-12-26
 
 ### Added
