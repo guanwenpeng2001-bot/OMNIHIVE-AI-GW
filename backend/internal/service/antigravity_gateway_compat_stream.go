@@ -270,7 +270,13 @@ func (s *antigravityCompatStreamSession) emitTextlessTokenLimit() bool {
 		}
 		s.pendingEvents[0].Message.Usage = usage
 		event.Usage = &usage
-		s.emitPendingEvents()
+		for j := range s.pendingEvents {
+			pending := &s.pendingEvents[j]
+			if pending.Type == "message_start" || pending == event || pending.Type == "message_stop" {
+				s.adapter.Emit(pending, s.writer)
+			}
+		}
+		s.pendingEvents = nil
 		return true
 	}
 	return false
@@ -417,7 +423,11 @@ func (s *AntigravityGatewayService) startAntigravityCompatScanner(
 			}
 		}
 		for scanner.Scan() {
-			if !send(antigravityCompatScanEvent{line: scanner.Text()}) {
+			line := scanner.Text()
+			if data, ok := strings.CutPrefix(strings.TrimSpace(line), "data:"); ok && strings.TrimSpace(data) == "[DONE]" {
+				return
+			}
+			if !send(antigravityCompatScanEvent{line: line}) {
 				return
 			}
 		}
