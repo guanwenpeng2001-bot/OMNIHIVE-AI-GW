@@ -4,10 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"io"
 	"strings"
-
-	"github.com/tidwall/gjson"
 )
 
 const maxConflictScanDepth = 256
@@ -31,103 +28,136 @@ var freeformJSONKeys = map[string]struct{}{
 	"additionalproperties": {}, "arguments": {}, "metadata": {},
 }
 
+type conflictScanScope uint8
+
+const (
+	otherScope conflictScanScope = iota
+	requestObject
+	messagesArray
+	messageObject
+	contentArray
+	contentBlock
+	toolInput
+)
+
+func (scope conflictScanScope) child(key string, delim json.Delim) conflictScanScope {
+	switch {
+	case scope == requestObject && key == "messages" && delim == '[':
+		return messagesArray
+	case scope == messagesArray && delim == '{':
+		return messageObject
+	case scope == messageObject && key == "content" && delim == '[':
+		return contentArray
+	case scope == contentArray && delim == '{':
+		return contentBlock
+	case scope == contentBlock && key == "input", scope == toolInput:
+		return toolInput
+	default:
+		return otherScope
+	}
+}
+
 type conflictScanFrame struct {
-	object      bool
-	foldKeys    bool
-	keys        map[string]struct{}
-	expectKey   bool
-	pendingFold bool
+	object   bool
+	foldKeys bool
+	keys     map[string]struct{}
+	scope    conflictScanScope
+}
+
+func (frame *conflictScanFrame) duplicateRoutingKey(lowerKey string) bool {
+	if _, sensitive := routingConflictKeys[lowerKey]; !sensitive {
+		return false
+	}
+	if _, seen := frame.keys[lowerKey]; seen {
+		return true
+	}
+	if frame.keys == nil {
+		frame.keys = make(map[string]struct{})
+	}
+	frame.keys[lowerKey] = struct{}{}
+	return false
 }
 
 // ValidateJSON rejects ambiguous routing fields before any model rewrite or
 // decoding can erase them. Routing-sensitive duplicates (model/session) are
-// detected across nested objects and arrays at any practical depth,
-// case-insensitively (matching Go JSON struct binding) and after JSON escape
-// decoding. Freeform schema/tool-argument subtrees are excluded because
-// arbitrary user keys are legitimate there.
+// detected across nested objects and arrays after JSON escape decoding.
+// Freeform schema and tool-argument subtrees can contain arbitrary user keys.
 func ValidateJSON(body []byte) error {
-	if !json.Valid(body) || !gjson.ParseBytes(body).IsObject() {
+	if !json.Valid(body) {
 		return errors.New("invalid JSON request body")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
 	first, err := decoder.Token()
-	if err != nil {
+	if err != nil || first != json.Delim('{') {
 		return errors.New("invalid JSON request body")
 	}
-	if delim, ok := first.(json.Delim); !ok || delim != '{' {
-		return errors.New("invalid JSON request body")
-	}
-	stack := []conflictScanFrame{{object: true, foldKeys: true, keys: make(map[string]struct{}), expectKey: true}}
-	for {
+
+	stack := []conflictScanFrame{{object: true, foldKeys: true, scope: requestObject}}
+	// The type can follow input, so keep the first argument and routing conflicts in the block.
+	var typeSeen, isToolUse bool
+	var inputConflict, blockConflict string
+	for len(stack) > 0 {
 		token, err := decoder.Token()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil || len(stack) == 0 {
+		if err != nil {
 			return errors.New("invalid JSON request body")
 		}
 		top := &stack[len(stack)-1]
-		if delim, ok := token.(json.Delim); ok {
-			switch delim {
-			case '{':
-				fold := top.foldKeys
-				if top.object {
-					if top.expectKey {
-						return errors.New("invalid JSON request body")
-					}
-					fold = top.pendingFold
-					top.expectKey = true
+		if token == json.Delim('}') || token == json.Delim(']') {
+			if top.scope == contentBlock {
+				if inputConflict != "" && !isToolUse {
+					return errors.New("duplicate routing field: " + inputConflict)
 				}
-				if len(stack) >= maxConflictScanDepth {
-					return errors.New("JSON request body nesting is too deep")
+				if blockConflict != "" {
+					return errors.New("duplicate routing field: " + blockConflict)
 				}
-				stack = append(stack, conflictScanFrame{object: true, foldKeys: fold, keys: map[string]struct{}{}, expectKey: true})
-			case '[':
-				fold := top.foldKeys
-				if top.object {
-					if top.expectKey {
-						return errors.New("invalid JSON request body")
-					}
-					fold = top.pendingFold
-					top.expectKey = true
-				}
-				if len(stack) >= maxConflictScanDepth {
-					return errors.New("JSON request body nesting is too deep")
-				}
-				stack = append(stack, conflictScanFrame{object: false, foldKeys: fold})
-			case '}', ']':
-				stack = stack[:len(stack)-1]
-				if len(stack) > 0 {
-					parent := &stack[len(stack)-1]
-					if parent.object {
-						parent.expectKey = true
-					}
-				}
+				typeSeen, isToolUse, inputConflict = false, false, ""
 			}
+			stack = stack[:len(stack)-1]
 			continue
 		}
+
+		key, fold := "", top.foldKeys
 		if top.object {
-			if top.expectKey {
-				key, ok := token.(string)
-				if !ok {
-					return errors.New("invalid JSON request body")
-				}
+			var ok bool
+			key, ok = token.(string)
+			if !ok {
+				return errors.New("invalid JSON request body")
+			}
+			if fold {
 				lowerKey := strings.ToLower(key)
-				if top.foldKeys {
-					if _, sensitive := routingConflictKeys[lowerKey]; sensitive {
-						if _, exists := top.keys[lowerKey]; exists {
-							return errors.New("duplicate routing field: " + key)
+				if top.duplicateRoutingKey(lowerKey) {
+					switch {
+					case top.scope == toolInput:
+						if inputConflict == "" {
+							inputConflict = key
 						}
-						top.keys[lowerKey] = struct{}{}
+					case inputConflict == "":
+						return errors.New("duplicate routing field: " + key)
+					case blockConflict == "":
+						blockConflict = key
 					}
 				}
 				_, freeform := freeformJSONKeys[lowerKey]
-				top.pendingFold = top.foldKeys && !freeform
-				top.expectKey = false
-				continue
+				fold = !freeform
 			}
-			top.expectKey = true
+			token, err = decoder.Token()
+			if err != nil {
+				return errors.New("invalid JSON request body")
+			}
+			if top.scope == contentBlock && strings.EqualFold(key, "type") {
+				isToolUse = !typeSeen && key == "type" && token == "tool_use"
+				typeSeen = true
+			}
+		}
+
+		if delim, ok := token.(json.Delim); ok {
+			if len(stack) >= maxConflictScanDepth {
+				return errors.New("JSON request body nesting is too deep")
+			}
+			stack = append(stack, conflictScanFrame{
+				object: delim == '{', foldKeys: fold, scope: top.scope.child(key, delim),
+			})
 		}
 	}
 	return nil
