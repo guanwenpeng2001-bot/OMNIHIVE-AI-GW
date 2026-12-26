@@ -47,18 +47,22 @@ func preserveVendorTargetOrder(current CompositeModelRoute, desired CompositeRou
 		desired.Enabled = false
 		targets = slices.Clone(current.Targets)
 	}
-	for i := range targets {
-		targets[i].Position = i
-	}
 	desired.Targets = targets
-	for _, t := range targets {
-		if t.Enabled {
-			desired.TargetPlatform, desired.UpstreamModel, desired.AccountType = t.TargetPlatform, t.UpstreamModel, t.AccountType
-			break
-		}
-	}
+	resetVendorRouteOrder(&desired)
 	desired.Priority = current.Priority
 	return desired
+}
+
+func resetVendorRouteOrder(r *CompositeRouteInput) {
+	foundPrimary := false
+	for i := range r.Targets {
+		target := &r.Targets[i]
+		target.Position = i
+		if target.Enabled && !foundPrimary {
+			r.TargetPlatform, r.UpstreamModel, r.AccountType = target.TargetPlatform, target.UpstreamModel, target.AccountType
+			foundPrimary = true
+		}
+	}
 }
 
 // Set the default order for new routes. The reconciliation step respects the
@@ -77,14 +81,6 @@ func relayFirstRoute(r CompositeRouteInput, native string) CompositeRouteInput {
 		}
 		return -1
 	})
-	for i := range r.Targets {
-		r.Targets[i].Position = i
-	}
-	for _, t := range r.Targets {
-		if t.Enabled {
-			r.TargetPlatform, r.AccountType, r.UpstreamModel = t.TargetPlatform, t.AccountType, t.UpstreamModel
-			break
-		}
-	}
+	resetVendorRouteOrder(&r)
 	return r
 }
