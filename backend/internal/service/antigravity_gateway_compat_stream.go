@@ -352,15 +352,15 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStream(
 		case <-c.Request.Context().Done():
 			return session.collectResult(true), nil
 		case event, open := <-events:
-			if event.err != nil && session.processor.HasFinishReason() {
+			if (!open || event.err != nil) && session.processor.HasFinishReason() {
 				return session.finish()
 			}
 			if !open {
-				if session.hasMeaningfulData() && !session.processor.HasFinishReason() {
-					writeAntigravityCompatStreamError(c, adapter, writer, "incomplete_stream")
-					return session.collectResult(false), io.ErrUnexpectedEOF
+				if !session.hasMeaningfulData() {
+					return nil, session.noContentError()
 				}
-				return session.finish()
+				writeAntigravityCompatStreamError(c, adapter, writer, "incomplete_stream")
+				return session.collectResult(false), io.ErrUnexpectedEOF
 			}
 			if event.err != nil {
 				return s.handleAntigravityCompatReadError(c, session, event.err, maxLineSize, prefix)

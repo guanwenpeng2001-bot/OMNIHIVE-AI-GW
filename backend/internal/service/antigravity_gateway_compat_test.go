@@ -880,6 +880,10 @@ func TestAntigravityCompatTextlessStreamTermination(t *testing.T) {
 			wire: `data: {"response":{"candidates":[{"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":8,"totalTokenCount":9}}}` + "\n\n",
 		},
 		{
+			name: "truncated grounding metadata without a candidate finish",
+			wire: `data: {"candidates":[{"groundingMetadata":{"webSearchQueries":["test query"]}}]}` + "\n\n",
+		},
+		{
 			name: "truncated finish after generated usage",
 			wire: `data: {"response":{"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":1}}}` + "\n\n" +
 				`data: {"response":{"candidates":[{"finishReason":"MAX_TOKENS"}`,
