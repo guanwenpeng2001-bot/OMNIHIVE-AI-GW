@@ -18,7 +18,7 @@ import (
 
 type antigravityCompatStreamAdapter interface {
 	Emit(*apicompat.AnthropicStreamEvent, *antigravityClientWriter)
-	Finalize(*antigravityClientWriter)
+	Finalize(*antigravityClientWriter, *ClaudeUsage)
 	WriteError(*antigravityClientWriter, string)
 }
 
@@ -45,8 +45,17 @@ func (a *antigravityChatStreamAdapter) Emit(event *apicompat.AnthropicStreamEven
 	}
 }
 
-func (a *antigravityChatStreamAdapter) Finalize(writer *antigravityClientWriter) {
-	for _, responseEvent := range apicompat.FinalizeAnthropicResponsesStream(a.anthropicState) {
+// Gemini can report cache and thought tokens after the candidate finish reason.
+func finalizeAntigravityResponse(state *apicompat.AnthropicEventToResponsesState, usage *ClaudeUsage) []apicompat.ResponsesStreamEvent {
+	state.InputTokens = usage.InputTokens
+	state.OutputTokens = usage.OutputTokens
+	state.CacheReadInputTokens = usage.CacheReadInputTokens
+	state.CacheCreationInputTokens = usage.CacheCreationInputTokens
+	return apicompat.FinalizeAnthropicResponsesStream(state)
+}
+
+func (a *antigravityChatStreamAdapter) Finalize(writer *antigravityClientWriter, usage *ClaudeUsage) {
+	for _, responseEvent := range finalizeAntigravityResponse(a.anthropicState, usage) {
 		a.emitResponseEvent(&responseEvent, writer)
 	}
 	for _, chunk := range apicompat.FinalizeResponsesChatStream(a.chatState) {
@@ -88,8 +97,8 @@ func (a *antigravityResponsesStreamAdapter) Emit(event *apicompat.AnthropicStrea
 	}
 }
 
-func (a *antigravityResponsesStreamAdapter) Finalize(writer *antigravityClientWriter) {
-	for _, responseEvent := range apicompat.FinalizeAnthropicResponsesStream(a.anthropicState) {
+func (a *antigravityResponsesStreamAdapter) Finalize(writer *antigravityClientWriter, usage *ClaudeUsage) {
+	for _, responseEvent := range finalizeAntigravityResponse(a.anthropicState, usage) {
 		a.emitResponseEvent(responseEvent, writer)
 	}
 }
@@ -181,7 +190,7 @@ func (s *antigravityCompatStreamSession) finish() (*antigravityStreamResult, err
 		return nil, s.noContentError()
 	}
 	s.consumeClaudeEvents(finalEvents)
-	s.adapter.Finalize(s.writer)
+	s.adapter.Finalize(s.writer, s.usage)
 	return s.result(s.writer.Disconnected()), nil
 }
 
@@ -214,6 +223,9 @@ func (s *antigravityCompatStreamSession) consumeClaudeEvents(data []byte) {
 }
 
 func (s *antigravityCompatStreamSession) consumeClaudeData(eventType, payload string) {
+	if s.sawStop {
+		return
+	}
 	var event apicompat.AnthropicStreamEvent
 	if json.Unmarshal([]byte(payload), &event) != nil {
 		return
@@ -227,7 +239,10 @@ func (s *antigravityCompatStreamSession) consumeClaudeData(eventType, payload st
 	if event.Message != nil {
 		mergeAnthropicUsage(s.usage, event.Message.Usage)
 	}
-	s.sawStop = s.sawStop || event.Type == "message_stop"
+	if event.Type == "message_stop" {
+		s.sawStop = true
+		return
+	}
 	s.emitOrBuffer(event)
 }
 
@@ -261,21 +276,8 @@ func (s *antigravityCompatStreamSession) emitTextlessTokenLimit() bool {
 			return false
 		}
 
-		// Gemini may send its final usage after the finish reason. Apply it to
-		// both frames so the adapters see the same counts, including zero uncached input.
-		usage := apicompat.AnthropicUsage{
-			InputTokens:          s.usage.InputTokens,
-			OutputTokens:         s.usage.OutputTokens,
-			CacheReadInputTokens: s.usage.CacheReadInputTokens,
-		}
-		s.pendingEvents[0].Message.Usage = usage
-		event.Usage = &usage
-		for j := range s.pendingEvents {
-			pending := &s.pendingEvents[j]
-			if pending.Type == "message_start" || pending == event || pending.Type == "message_stop" {
-				s.adapter.Emit(pending, s.writer)
-			}
-		}
+		s.adapter.Emit(&s.pendingEvents[0], s.writer)
+		s.adapter.Emit(event, s.writer)
 		s.pendingEvents = nil
 		return true
 	}
