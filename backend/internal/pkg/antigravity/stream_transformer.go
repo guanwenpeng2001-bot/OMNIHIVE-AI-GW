@@ -35,9 +35,10 @@ type StreamingProcessor struct {
 	groundingChunks   []GeminiGroundingChunk
 	usageMapHook      UsageMapHook
 
-	// 累计 usage
-	inputTokens       int
-	outputTokens      int
+	// Gemini reports cumulative counters, sometimes on separate frames.
+	promptTokens      int
+	candidateTokens   int
+	thoughtTokens     int
 	cacheReadTokens   int
 	imageOutputTokens int
 	hasContent        bool
@@ -73,6 +74,44 @@ func usageToMap(u ClaudeUsage) map[string]any {
 	return m
 }
 
+func (p *StreamingProcessor) updateUsage(usage *GeminiUsageMetadata) {
+	if usage.PromptTokenCount > 0 {
+		p.promptTokens = usage.PromptTokenCount
+	}
+	if usage.CachedContentTokenCount > 0 {
+		p.cacheReadTokens = usage.CachedContentTokenCount
+	}
+	if usage.CandidatesTokenCount > 0 {
+		p.candidateTokens = usage.CandidatesTokenCount
+	}
+	if usage.ThoughtsTokenCount > 0 {
+		p.thoughtTokens = usage.ThoughtsTokenCount
+	}
+	if images := usage.ImageOutputTokens(); images > 0 {
+		p.imageOutputTokens = images
+	}
+}
+
+func (p *StreamingProcessor) usage() ClaudeUsage {
+	// Gemini includes cache hits in the prompt. Claude reports them separately.
+	return ClaudeUsage{
+		InputTokens:          max(0, p.promptTokens-p.cacheReadTokens),
+		OutputTokens:         p.candidateTokens + p.thoughtTokens,
+		CacheReadInputTokens: p.cacheReadTokens,
+		ImageOutputTokens:    p.imageOutputTokens,
+	}
+}
+
+func (p *StreamingProcessor) eventUsage() any {
+	usage := p.usage()
+	if p.usageMapHook == nil {
+		return usage
+	}
+	mapped := usageToMap(usage)
+	p.usageMapHook(mapped)
+	return mapped
+}
+
 // ProcessLine 处理 SSE 行，返回 Claude SSE 事件
 func (p *StreamingProcessor) ProcessLine(line string) []byte {
 	line = strings.TrimSpace(line)
@@ -99,27 +138,13 @@ func (p *StreamingProcessor) ProcessLine(line string) []byte {
 	}
 
 	var result bytes.Buffer
+	if usage := geminiResp.UsageMetadata; usage != nil {
+		p.updateUsage(usage)
+	}
 
 	// 发送 message_start
 	if !p.messageStartSent {
 		_, _ = result.Write(p.emitMessageStart(geminiResp, wire.ResponseID))
-	}
-
-	// 更新 usage
-	// 注意：Gemini 的 promptTokenCount 包含 cachedContentTokenCount，
-	// 但 Claude 的 input_tokens 不包含 cache_read_input_tokens，需要减去
-	if usage := geminiResp.UsageMetadata; usage != nil {
-		// Streaming updates can omit dimensions already reported on earlier frames.
-		if usage.PromptTokenCount > 0 {
-			p.cacheReadTokens = usage.CachedContentTokenCount
-			p.inputTokens = usage.PromptTokenCount - p.cacheReadTokens
-		}
-		if output := usage.CandidatesTokenCount + usage.ThoughtsTokenCount; output > 0 {
-			p.outputTokens = output
-		}
-		if images := usage.ImageOutputTokens(); images > 0 {
-			p.imageOutputTokens = images
-		}
 	}
 
 	// 处理 parts
@@ -151,15 +176,10 @@ func (p *StreamingProcessor) ProcessLine(line string) []byte {
 // 若整个流未收到任何可解析的上游数据（messageStartSent == false），
 // 则不补发任何结束事件，防止客户端收到没有 message_start 的残缺流。
 func (p *StreamingProcessor) Finish() ([]byte, *ClaudeUsage) {
-	usage := &ClaudeUsage{
-		InputTokens:          p.inputTokens,
-		OutputTokens:         p.outputTokens,
-		CacheReadInputTokens: p.cacheReadTokens,
-		ImageOutputTokens:    p.imageOutputTokens,
-	}
+	usage := p.usage()
 
 	if !p.messageStartSent {
-		return nil, usage
+		return nil, &usage
 	}
 
 	var result bytes.Buffer
@@ -167,7 +187,7 @@ func (p *StreamingProcessor) Finish() ([]byte, *ClaudeUsage) {
 		_, _ = result.Write(p.emitFinish(""))
 	}
 
-	return result.Bytes(), usage
+	return result.Bytes(), &usage
 }
 
 // MessageStartSent 报告流中是否已发出过 message_start 事件（即是否收到过有效的上游数据）
@@ -186,27 +206,11 @@ func (p *StreamingProcessor) emitMessageStart(resp *GeminiResponse, responseID s
 		return nil
 	}
 
-	usage := ClaudeUsage{}
-	if metadata := resp.UsageMetadata; metadata != nil {
-		cached := metadata.CachedContentTokenCount
-		usage.InputTokens = metadata.PromptTokenCount - cached
-		usage.OutputTokens = metadata.CandidatesTokenCount + metadata.ThoughtsTokenCount
-		usage.CacheReadInputTokens = cached
-		usage.ImageOutputTokens = metadata.ImageOutputTokens()
-	}
-
 	if responseID == "" {
 		responseID = resp.ResponseID
 	}
 	if responseID == "" {
 		responseID = generateAnthropicMsgID()
-	}
-
-	var usageValue any = usage
-	if p.usageMapHook != nil {
-		usageMap := usageToMap(usage)
-		p.usageMapHook(usageMap)
-		usageValue = usageMap
 	}
 
 	message := map[string]any{
@@ -217,7 +221,7 @@ func (p *StreamingProcessor) emitMessageStart(resp *GeminiResponse, responseID s
 		"model":         p.originalModel,
 		"stop_reason":   nil,
 		"stop_sequence": nil,
-		"usage":         usageValue,
+		"usage":         p.eventUsage(),
 	}
 
 	event := map[string]any{
@@ -525,27 +529,13 @@ func (p *StreamingProcessor) emitFinish(finishReason string) []byte {
 		stopReason = "max_tokens"
 	}
 
-	usage := ClaudeUsage{
-		InputTokens:          p.inputTokens,
-		OutputTokens:         p.outputTokens,
-		CacheReadInputTokens: p.cacheReadTokens,
-		ImageOutputTokens:    p.imageOutputTokens,
-	}
-
-	var usageValue any = usage
-	if p.usageMapHook != nil {
-		usageMap := usageToMap(usage)
-		p.usageMapHook(usageMap)
-		usageValue = usageMap
-	}
-
 	deltaEvent := map[string]any{
 		"type": "message_delta",
 		"delta": map[string]any{
 			"stop_reason":   stopReason,
 			"stop_sequence": nil,
 		},
-		"usage": usageValue,
+		"usage": p.eventUsage(),
 	}
 
 	_, _ = result.Write(p.formatSSE("message_delta", deltaEvent))

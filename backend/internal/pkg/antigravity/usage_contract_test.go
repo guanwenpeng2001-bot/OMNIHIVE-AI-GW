@@ -37,4 +37,16 @@ func TestGeminiUsageMapping_NoCacheCreationTokens(t *testing.T) {
 		require.Equal(t, 30, usage.CacheReadInputTokens)
 		require.Zero(t, usage.CacheCreationInputTokens)
 	})
+
+	t.Run("cache reported before prompt", func(t *testing.T) {
+		p := NewStreamingProcessor("gemini-4-neon")
+		start := p.ProcessLine(`data: {"usageMetadata":{"cachedContentTokenCount":5}}`)
+		require.Contains(t, string(start), `"input_tokens":0`)
+		require.Contains(t, string(start), `"cache_read_input_tokens":5`)
+		p.ProcessLine(`data: {"usageMetadata":{"promptTokenCount":8}}`)
+		end, usage := p.Finish()
+		require.Contains(t, string(end), `"input_tokens":3`)
+		require.Equal(t, 3, usage.InputTokens)
+		require.Equal(t, 5, usage.CacheReadInputTokens)
+	})
 }

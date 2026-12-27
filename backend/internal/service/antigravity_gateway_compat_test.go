@@ -800,6 +800,21 @@ func TestAntigravityCompatTextlessStreamTermination(t *testing.T) {
 			cachedTokens: 8,
 		},
 		{
+			name: "late cache count without repeated prompt",
+			wire: `data: {"candidates":[{"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":1}}` + "\n\n" +
+				`data: {"usageMetadata":{"cachedContentTokenCount":5}}` + "\n\ndata: [DONE]\n\n",
+			outputTokens: 1,
+			cachedTokens: 5,
+		},
+		{
+			name: "split counters with a repeated prompt",
+			wire: `data: {"usageMetadata":{"cachedContentTokenCount":5,"thoughtsTokenCount":3}}` + "\n\n" +
+				`data: {"candidates":[{"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":1}}` + "\n\n" +
+				`data: {"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":1}}` + "\n\ndata: [DONE]\n\n",
+			outputTokens: 4,
+			cachedTokens: 5,
+		},
+		{
 			name:         "unwrapped generated tokens and thoughts",
 			wire:         `data: {"candidates":[{"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":1,"thoughtsTokenCount":2}}` + "\n\n",
 			outputTokens: 3,
