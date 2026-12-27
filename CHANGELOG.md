@@ -11,7 +11,7 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 - Report Antigravity output limits with the observed usage when Gemini finishes its token budget before returning text. Preserve retries for empty streams.
 - Keep the active pricing table in sync with downloaded prices when the cache directory contains an older read-only hash file.
 - Reduce duplicate work when the home page and model catalog load together. Reuse account details and channel selections within each catalog read.
-- Show which route supplies a model's displayed price and explain how API key groups and routing affect actual rates.
+- Identify the provider for public prices, including partial rates. Explain how API key groups and routing affect the actual rate.
 
 ## 0.3.40 - 2026-12-27
 

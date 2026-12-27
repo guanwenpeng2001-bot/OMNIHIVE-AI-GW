@@ -992,12 +992,12 @@ onBeforeUnmount(() => {
         <div class="space-y-1">
           <h2 class="text-sm font-semibold text-oh-primary">
             {{ isZh ? '调用价格' : 'Pricing' }}
-            <span v-if="modelVm.provider && modelVm.billing.isEstimatable" class="ml-2 font-normal text-oh-secondary">
-              {{ isZh ? '计价线路' : 'Route' }}
+          </h2>
+          <p v-if="modelVm.billing.hasSaleRates || modelVm.billing.isFree" class="text-xs text-oh-secondary">
+            <span v-if="modelVm.provider" class="mr-2">
+              {{ isZh ? '供应商' : 'Provider' }}
               <code class="break-all">{{ modelVm.provider }}</code>
             </span>
-          </h2>
-          <p v-if="modelVm.billing.isEstimatable" class="text-xs text-oh-secondary">
             {{ copy.billing.routeNote }}
           </p>
         </div>

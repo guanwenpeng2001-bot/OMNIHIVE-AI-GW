@@ -334,6 +334,37 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     expect(detailWrapper.text()).not.toContain('Unobserved')
   })
 
+  it('identifies the provider and key group dependency for a partial public rate', async () => {
+    apiGetMock.mockResolvedValue({
+      data: {
+        model: {
+          ...sampleCatalogItems[0],
+          billing: { state: 'partial', reason: 'required_dimension_missing' },
+          output_rate: null
+        }
+      }
+    })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/model-plaza/:id', component: PublicModelDetailView }]
+    })
+    await router.push(`/model-plaza/${MODEL_A_ID}`)
+    const detail = mount(PublicModelDetailView, {
+      global: {
+        plugins: [router, createI18n({ legacy: false, locale: 'en', messages: { en: {} } })],
+        stubs: { SiteICPFooter: true, LocaleSwitcher: true }
+      }
+    })
+    wrappers.push(detail)
+    await flushPromises()
+
+    const pricing = detail.get('[data-testid="detail-section-pricing"]').text()
+    expect(pricing).toContain('$0.075')
+    expect(pricing).toContain('Provider')
+    expect(pricing).toContain('openai')
+    expect(pricing).toContain('API key’s group')
+  })
+
   it('does not override backend unpriced quote with local estimate in PublicCompareView', async () => {
     apiGetMock.mockResolvedValueOnce({
       data: { items: sampleCatalogItems, next_cursor: null }
@@ -1345,6 +1376,7 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     expect(eyebrow.text()).not.toContain('workbuddy')
     expect(eyebrow.find('svg').exists()).toBe(true)
     const priceSection = detail.get('[data-testid="detail-section-pricing"]')
+    expect(priceSection.text()).toContain('供应商')
     expect(priceSection.text()).toContain('workbuddy')
     expect(priceSection.text()).toContain('API 密钥的分组')
 
