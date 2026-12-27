@@ -334,14 +334,25 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     expect(detailWrapper.text()).not.toContain('Unobserved')
   })
 
-  it('identifies the provider and key group dependency for a partial public rate', async () => {
+  it.each([
+    { label: 'partial token', state: 'partial', input: sampleCatalogItems[0].input_rate, extra: [], amount: '$0.075' },
+    {
+      label: 'per-request',
+      state: 'priced',
+      input: null,
+      extra: [{ kind: 'request', rate: { currency: 'USD', amount: '1.25', per: '1', unit: 'request' } }],
+      amount: '$1.25'
+    }
+  ])('identifies the provider and key group dependency for a $label rate', async ({ state, input, extra, amount }) => {
     apiGetMock.mockResolvedValue({
       data: {
         model: {
           ...sampleCatalogItems[0],
-          billing: { state: 'partial', reason: 'required_dimension_missing' },
+          billing: { state },
+          input_rate: input,
           output_rate: null
-        }
+        },
+        additional_rates: extra
       }
     })
     const router = createRouter({
@@ -359,7 +370,7 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     await flushPromises()
 
     const pricing = detail.get('[data-testid="detail-section-pricing"]').text()
-    expect(pricing).toContain('$0.075')
+    expect(pricing).toContain(amount)
     expect(pricing).toContain('Provider')
     expect(pricing).toContain('openai')
     expect(pricing).toContain('API key’s group')
