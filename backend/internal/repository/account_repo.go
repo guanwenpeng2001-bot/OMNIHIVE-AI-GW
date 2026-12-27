@@ -2642,6 +2642,37 @@ func (r *accountRepository) ListConfiguredModelCatalogAccountsForGroups(ctx cont
 	return r.queryCatalogAccounts(ctx, 0, nil, nil, true, true, groupIDs)
 }
 
+// ListPublicCatalogAccountMemberships reads active members for configured inventory, including paused accounts.
+func (r *accountRepository) ListPublicCatalogAccountMemberships(ctx context.Context, groupIDs []int64) ([]service.Account, error) {
+	if len(groupIDs) == 0 {
+		return []service.Account{}, nil
+	}
+	// Shadows require a live owner row in the workspace even when the owner has no requested membership.
+	rows, err := r.sql.QueryContext(ctx, `SELECT a.id, a.platform, a.type, a.status, a.workspace_id, membership.group_ids
+ FROM accounts a JOIN (
+  SELECT account_id, array_agg(group_id ORDER BY group_id) AS group_ids
+  FROM account_groups WHERE group_id = ANY($1::bigint[]) GROUP BY account_id
+ ) membership ON membership.account_id = a.id
+ WHERE `+workspacePredicate(ctx, "a.workspace_id")+` AND a.deleted_at IS NULL AND a.status = 'active'
+ AND (a.parent_account_id IS NULL OR EXISTS (
+  SELECT 1 FROM accounts parent WHERE parent.id = a.parent_account_id
+   AND parent.workspace_id = a.workspace_id AND parent.deleted_at IS NULL
+ )) ORDER BY a.id`, pq.Array(groupIDs))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	result := make([]service.Account, 0)
+	for rows.Next() {
+		var account service.Account
+		if err := rows.Scan(&account.ID, &account.Platform, &account.Type, &account.Status, &account.WorkspaceID, pq.Array(&account.GroupIDs)); err != nil {
+			return nil, err
+		}
+		result = append(result, account)
+	}
+	return result, rows.Err()
+}
+
 func (r *accountRepository) queryCatalogAccounts(ctx context.Context, id int64, groupID *int64, platforms []string, includeGrouped, configured bool, groupIDs ...[]int64) ([]service.Account, error) {
 	// Composite catalogs have no platform restriction. pq.Array encodes nil as
 	// SQL NULL, so normalize it to an empty array before applying the predicate.

@@ -40,7 +40,12 @@ type configuredCatalogAccountRepository interface {
 	ListConfiguredModelCatalogAccountsForGroups(context.Context, []int64) ([]Account, error)
 }
 
-func configuredCatalogAccounts(ctx context.Context, resolver *VisibleModelResolver, groups []Group) ([]Account, error) {
+// publicCatalogMembershipRepository projects account identity, status, workspace and GroupIDs.
+type publicCatalogMembershipRepository interface {
+	ListPublicCatalogAccountMemberships(context.Context, []int64) ([]Account, error)
+}
+
+func configuredCatalogAccounts(ctx context.Context, resolver *VisibleModelResolver, groups []Group, public bool) ([]Account, error) {
 	if resolver == nil || resolver.gateway == nil || len(groups) == 0 {
 		return nil, nil
 	}
@@ -50,6 +55,9 @@ func configuredCatalogAccounts(ctx context.Context, resolver *VisibleModelResolv
 	}
 	slices.Sort(ids)
 	repository := resolver.gateway.accountRepo
+	if reader, ok := repository.(publicCatalogMembershipRepository); public && ok {
+		return reader.ListPublicCatalogAccountMemberships(ctx, ids)
+	}
 	if reader, ok := repository.(configuredCatalogAccountRepository); ok {
 		return resolver.gateway.catalogReadAccounts(ctx, fmt.Sprintf("configured-groups:%v", ids), func() ([]Account, error) {
 			return reader.ListConfiguredModelCatalogAccountsForGroups(ctx, ids)
@@ -74,7 +82,7 @@ func configuredCatalogAccounts(ctx context.Context, resolver *VisibleModelResolv
 }
 
 func (s *ModelPlazaService) expandConfiguredCatalog(ctx context.Context, groups []Group, views []plazaChannelView, output map[int64]*PlazaGroup, selection *PlazaCatalogSelection, resolver *VisibleModelResolver, bindings map[int64]map[string][]PlazaCatalogBinding) error {
-	accounts, err := configuredCatalogAccounts(ctx, resolver, groups)
+	accounts, err := configuredCatalogAccounts(ctx, resolver, groups, selection == nil)
 	if err != nil {
 		return err
 	}

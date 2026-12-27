@@ -127,6 +127,35 @@ UPDATE accounts SET workspace_id = 2 WHERE id = 12;
 			require.Equal(t, tc.want, ids)
 		})
 	}
+
+	t.Run("public configured memberships", func(t *testing.T) {
+		_, err := db.ExecContext(ctx, `
+INSERT INTO accounts (id, platform, type, parent_account_id) VALUES
+ (14, 'openai', 'apikey', 9), (15, 'openai', 'apikey', 12), (16, 'openai', 'apikey', 99);
+INSERT INTO account_groups VALUES (14,42), (15,42), (16,42);
+UPDATE accounts SET credentials = '{"model_mapping":{"alias":"native"}}', extra = '{"upstream_model_metadata":{}}' WHERE id = 1;
+`)
+		require.NoError(t, err)
+		members, err := repo.ListPublicCatalogAccountMemberships(ctx, []int64{42, 25})
+		require.NoError(t, err)
+		ids := make([]int64, 0, len(members))
+		for _, member := range members {
+			ids = append(ids, member.ID)
+			require.Equal(t, "active", member.Status)
+			require.Equal(t, int64(1), member.WorkspaceID)
+			require.Nil(t, member.Credentials)
+			require.Nil(t, member.Extra)
+		}
+		require.Equal(t, []int64{1, 2, 3, 4, 5, 6, 7, 11}, ids)
+		require.Equal(t, "openai", members[0].Platform)
+		require.Equal(t, "apikey", members[0].Type)
+		require.Equal(t, []int64{25, 42}, members[0].GroupIDs)
+		require.Equal(t, []int64{42}, members[7].GroupIDs)
+
+		members, err = repo.ListPublicCatalogAccountMemberships(ctx, nil)
+		require.NoError(t, err)
+		require.Empty(t, members)
+	})
 }
 
 func TestModelCatalogBatchReadsSharedAccountOnce(tester *testing.T) {
