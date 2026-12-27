@@ -719,6 +719,42 @@ func TestAntigravityCompatUsageOnlyStreamTriggersFailover(t *testing.T) {
 	}
 }
 
+func TestAntigravityCompatUsageAfterVisibleFinish(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, endpoint := range []string{"chat", "responses"} {
+		t.Run(endpoint, func(t *testing.T) {
+			svc := newAntigravityCompatService(config.GatewayConfig{}, nil)
+			c, recorder := newAntigravityCompatContext(http.MethodPost, "/", nil)
+			wire := `data: {"candidates":[{"content":{"parts":[{"text":"hello"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":1}}` + "\n\n" +
+				`data: {"usageMetadata":{"promptTokenCount":8,"cachedContentTokenCount":8,"candidatesTokenCount":1,"thoughtsTokenCount":3}}` + "\n\ndata: [DONE]\n\n"
+			resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(wire))}
+			var result *antigravityStreamResult
+			var err error
+			if endpoint == "chat" {
+				result, err = svc.handleChatCompletionsStreamingFromAntigravity(c, resp, time.Now(), "gemini-4-neon", true)
+			} else {
+				result, err = svc.handleResponsesStreamingFromAntigravity(c, resp, time.Now(), "gemini-4-neon")
+			}
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			require.Equal(t, 0, result.usage.InputTokens)
+			require.Equal(t, 8, result.usage.CacheReadInputTokens)
+			require.Equal(t, 4, result.usage.OutputTokens)
+			body := recorder.Body.String()
+			require.Contains(t, body, "hello")
+			require.Equal(t, 1, strings.Count(body, `"total_tokens":12`))
+			require.Contains(t, body, `"cached_tokens":8`)
+			if endpoint == "chat" {
+				require.Equal(t, 1, strings.Count(body, "data: [DONE]"))
+				require.Contains(t, body, `"completion_tokens":4`)
+			} else {
+				require.Equal(t, 1, strings.Count(body, "event: response.completed"))
+				require.Contains(t, body, `"output_tokens":4`)
+			}
+		})
+	}
+}
+
 func TestAntigravityCompatTextlessStreamTermination(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	tests := []struct {
