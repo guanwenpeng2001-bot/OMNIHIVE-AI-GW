@@ -412,7 +412,9 @@ func TestPricingRemoteSyncSidecar(t *testing.T) {
 			status := svc.GetStatus()
 			assert.Equal(t, 1, status["model_count"])
 			assert.Equal(t, newHash[:8], status["local_hash"])
-			assert.True(t, status["last_updated"].(time.Time).After(oldTime))
+			updated, ok := status["last_updated"].(time.Time)
+			require.True(t, ok)
+			assert.True(t, updated.After(oldTime))
 			if tc.sidecarDir {
 				info, statErr := os.Stat(hashFile)
 				require.NoError(t, statErr)

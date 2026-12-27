@@ -16,9 +16,9 @@ const SnapshotTTL = 15 * time.Minute
 type Reader struct {
 	source       Acquisition
 	publications CatalogPublisher
-	publicReads  sync.Map // workspace ID -> chan struct{}
 
 	mu          sync.Mutex
+	publicReads map[int64]chan struct{}
 	lastVersion string
 	lastPublish time.Time
 }
@@ -27,31 +27,43 @@ type Reader struct {
 const publicationRefresh = time.Minute
 
 func NewReader(source Acquisition, publications CatalogPublisher) *Reader {
-	return &Reader{source: source, publications: publications}
+	return &Reader{source: source, publications: publications, publicReads: make(map[int64]chan struct{})}
 }
 
-// Bound full public projections per workspace. The source reuses immutable
-// group inventory while each caller reads fresh policy, tariffs and time.
+// Reuse immutable inventory without sharing prices across rate changes.
+func (r *Reader) beginPublicRead(ctx context.Context, workspace int64) error {
+	for ctx.Err() == nil {
+		r.mu.Lock()
+		done := r.publicReads[workspace]
+		if done == nil {
+			r.publicReads[workspace] = make(chan struct{})
+			r.mu.Unlock()
+			return nil
+		}
+		r.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-done:
+		}
+	}
+	return ctx.Err()
+}
+
+func (r *Reader) endPublicRead(workspace int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	close(r.publicReads[workspace])
+	delete(r.publicReads, workspace)
+}
+
 func (r *Reader) Snapshot(ctx context.Context, p Perspective, asOf time.Time) (Snapshot, error) {
 	if asOf.IsZero() && p.Workspace > 0 && p == (Perspective{Workspace: p.Workspace}) &&
 		!PublicViewerAuthenticated(ctx) && !OmitSalePrices(ctx) {
-		done := make(chan struct{})
-		for {
-			if err := ctx.Err(); err != nil {
-				return Snapshot{}, err
-			}
-			current, busy := r.publicReads.LoadOrStore(p.Workspace, done)
-			if !busy {
-				defer close(done)
-				defer r.publicReads.Delete(p.Workspace)
-				break
-			}
-			select {
-			case <-ctx.Done():
-				return Snapshot{}, ctx.Err()
-			case <-current.(chan struct{}):
-			}
+		if err := r.beginPublicRead(ctx, p.Workspace); err != nil {
+			return Snapshot{}, err
 		}
+		defer r.endPublicRead(p.Workspace)
 	}
 	now := time.Now().UTC()
 	current := asOf.IsZero()
