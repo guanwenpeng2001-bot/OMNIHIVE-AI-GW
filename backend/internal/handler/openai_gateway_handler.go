@@ -1600,6 +1600,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		}
 		if err != nil {
 			if writeGatewayAdmissionRequestError(c, err) {
+				submitMessagesUsage(result)
 				return
 			}
 			if result != nil && result.ImageCount > 0 {
