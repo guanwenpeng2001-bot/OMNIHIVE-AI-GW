@@ -219,7 +219,7 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 		service.SetOpsLatencyMs(c, service.OpsResponseLatencyMsKey, responseLatencyMs)
 
 		if err != nil {
-			if writeGatewayTPMRequestError(c, err) {
+			if writeGatewayAdmissionRequestError(c, err) {
 				return
 			}
 			var failoverErr *service.UpstreamFailoverError

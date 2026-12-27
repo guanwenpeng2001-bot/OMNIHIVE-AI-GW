@@ -185,7 +185,7 @@ func (h *GatewayHandler) OpenCodeGenerateContent(c *gin.Context) {
 			}
 			return
 		}
-		if writeGatewayTPMRequestError(c, forwardErr) {
+		if writeGatewayAdmissionRequestError(c, forwardErr) {
 			return
 		}
 		if result != nil && (result.UsageIncomplete || result.Usage.InputTokens > 0 || result.Usage.OutputTokens > 0) {

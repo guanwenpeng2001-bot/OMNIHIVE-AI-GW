@@ -979,6 +979,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			})
 		}
 		if err != nil {
+			if writeGatewayAdmissionRequestError(c, err) {
+				submitResponsesUsage(result)
+				return
+			}
 			if result != nil && result.ClientDisconnect {
 				failoverClientGone(c)
 				reqLog.Info("openai.client_disconnected",
@@ -1595,7 +1599,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			})
 		}
 		if err != nil {
-			if writeGatewayTPMRequestError(c, err) {
+			if writeGatewayAdmissionRequestError(c, err) {
 				return
 			}
 			if result != nil && result.ImageCount > 0 {

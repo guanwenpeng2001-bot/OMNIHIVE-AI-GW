@@ -608,7 +608,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			accountReleaseFunc()
 		}
 		if err != nil {
-			if writeGatewayTPMRequestError(c, err) {
+			if writeGatewayAdmissionRequestError(c, err) {
 				return
 			}
 			var failoverErr *service.UpstreamFailoverError

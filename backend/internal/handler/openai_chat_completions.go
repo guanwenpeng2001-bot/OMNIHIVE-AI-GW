@@ -407,7 +407,7 @@ func (h *OpenAIGatewayHandler) chatCompletions(c *gin.Context, native service.Qi
 					zap.Error(err),
 				)
 			} else {
-				if writeGatewayTPMRequestError(c, err) {
+				if writeGatewayAdmissionRequestError(c, err) {
 					return
 				}
 				var failoverErr *service.UpstreamFailoverError

@@ -383,7 +383,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			if compatibleResult != nil || result != nil && (result.UsageIncomplete || result.Usage.InputTokens > 0 || result.Usage.OutputTokens > 0 || result.Usage.CacheReadInputTokens > 0 || result.Usage.CacheCreationInputTokens > 0) {
 				recordUsage()
 			}
-			if writeGatewayTPMRequestError(c, err) {
+			if writeGatewayAdmissionRequestError(c, err) {
 				return
 			}
 			var failoverErr *service.UpstreamFailoverError
