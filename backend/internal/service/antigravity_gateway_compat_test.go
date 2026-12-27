@@ -721,37 +721,52 @@ func TestAntigravityCompatUsageOnlyStreamTriggersFailover(t *testing.T) {
 
 func TestAntigravityCompatUsageAfterVisibleFinish(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	wire := `data: {"candidates":[{"content":{"parts":[{"text":"hello"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":1}}` + "\n\n" +
+		`data: {"usageMetadata":{"promptTokenCount":8,"cachedContentTokenCount":8,"candidatesTokenCount":1,"thoughtsTokenCount":3}}` + "\n\n"
 	for _, endpoint := range []string{"chat", "responses"} {
-		t.Run(endpoint, func(t *testing.T) {
-			svc := newAntigravityCompatService(config.GatewayConfig{}, nil)
-			c, recorder := newAntigravityCompatContext(http.MethodPost, "/", nil)
-			wire := `data: {"candidates":[{"content":{"parts":[{"text":"hello"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":1}}` + "\n\n" +
-				`data: {"usageMetadata":{"promptTokenCount":8,"cachedContentTokenCount":8,"candidatesTokenCount":1,"thoughtsTokenCount":3}}` + "\n\ndata: [DONE]\n\n"
-			resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(wire))}
-			var result *antigravityStreamResult
-			var err error
-			if endpoint == "chat" {
-				result, err = svc.handleChatCompletionsStreamingFromAntigravity(c, resp, time.Now(), "gemini-4-neon", true)
-			} else {
-				result, err = svc.handleResponsesStreamingFromAntigravity(c, resp, time.Now(), "gemini-4-neon")
-			}
-			require.NoError(t, err)
-			require.NotNil(t, result)
-			require.Equal(t, 0, result.usage.InputTokens)
-			require.Equal(t, 8, result.usage.CacheReadInputTokens)
-			require.Equal(t, 4, result.usage.OutputTokens)
-			body := recorder.Body.String()
-			require.Contains(t, body, "hello")
-			require.Equal(t, 1, strings.Count(body, `"total_tokens":12`))
-			require.Contains(t, body, `"cached_tokens":8`)
-			if endpoint == "chat" {
-				require.Equal(t, 1, strings.Count(body, "data: [DONE]"))
-				require.Contains(t, body, `"completion_tokens":4`)
-			} else {
-				require.Equal(t, 1, strings.Count(body, "event: response.completed"))
-				require.Contains(t, body, `"output_tokens":4`)
-			}
-		})
+		for _, tail := range []string{"complete", "empty metadata", "read failure", "idle timeout"} {
+			t.Run(endpoint+"/"+tail, func(t *testing.T) {
+				svc := newAntigravityCompatService(config.GatewayConfig{StreamDataIntervalTimeout: 1}, nil)
+				c, recorder := newAntigravityCompatContext(http.MethodPost, "/", nil)
+				resp := &http.Response{StatusCode: http.StatusOK}
+				switch tail {
+				case "read failure":
+					resp.Body = &antigravityCompatErrorReader{data: []byte(wire), err: io.ErrUnexpectedEOF}
+				case "idle timeout":
+					reader, writer := io.Pipe()
+					t.Cleanup(func() { _ = writer.Close() })
+					go func() { _, _ = io.WriteString(writer, wire) }()
+					resp.Body = reader
+				case "empty metadata":
+					resp.Body = io.NopCloser(strings.NewReader(wire + `data: {"usageMetadata":{}}` + "\n\ndata: [DONE]\n\n"))
+				default:
+					resp.Body = io.NopCloser(strings.NewReader(wire + "data: [DONE]\n\n"))
+				}
+				var result *antigravityStreamResult
+				var err error
+				if endpoint == "chat" {
+					result, err = svc.handleChatCompletionsStreamingFromAntigravity(c, resp, time.Now(), "gemini-4-neon", true)
+				} else {
+					result, err = svc.handleResponsesStreamingFromAntigravity(c, resp, time.Now(), "gemini-4-neon")
+				}
+				require.NoError(t, err)
+				require.NotNil(t, result)
+				require.Equal(t, 0, result.usage.InputTokens)
+				require.Equal(t, 8, result.usage.CacheReadInputTokens)
+				require.Equal(t, 4, result.usage.OutputTokens)
+				body := recorder.Body.String()
+				require.Contains(t, body, "hello")
+				require.Equal(t, 1, strings.Count(body, `"total_tokens":12`))
+				require.Contains(t, body, `"cached_tokens":8`)
+				if endpoint == "chat" {
+					require.Equal(t, 1, strings.Count(body, "data: [DONE]"))
+					require.Contains(t, body, `"completion_tokens":4`)
+				} else {
+					require.Equal(t, 1, strings.Count(body, "event: response.completed"))
+					require.Contains(t, body, `"output_tokens":4`)
+				}
+			})
+		}
 	}
 }
 
