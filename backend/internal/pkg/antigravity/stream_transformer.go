@@ -108,12 +108,18 @@ func (p *StreamingProcessor) ProcessLine(line string) []byte {
 	// 更新 usage
 	// 注意：Gemini 的 promptTokenCount 包含 cachedContentTokenCount，
 	// 但 Claude 的 input_tokens 不包含 cache_read_input_tokens，需要减去
-	if geminiResp.UsageMetadata != nil {
-		cached := geminiResp.UsageMetadata.CachedContentTokenCount
-		p.inputTokens = geminiResp.UsageMetadata.PromptTokenCount - cached
-		p.outputTokens = geminiResp.UsageMetadata.CandidatesTokenCount + geminiResp.UsageMetadata.ThoughtsTokenCount
-		p.cacheReadTokens = cached
-		p.imageOutputTokens = geminiResp.UsageMetadata.ImageOutputTokens()
+	if usage := geminiResp.UsageMetadata; usage != nil {
+		// Streaming updates can omit dimensions already reported on earlier frames.
+		if usage.PromptTokenCount > 0 {
+			p.cacheReadTokens = usage.CachedContentTokenCount
+			p.inputTokens = usage.PromptTokenCount - p.cacheReadTokens
+		}
+		if output := usage.CandidatesTokenCount + usage.ThoughtsTokenCount; output > 0 {
+			p.outputTokens = output
+		}
+		if images := usage.ImageOutputTokens(); images > 0 {
+			p.imageOutputTokens = images
+		}
 	}
 
 	// 处理 parts

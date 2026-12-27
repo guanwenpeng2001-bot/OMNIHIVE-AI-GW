@@ -367,6 +367,9 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStream(
 		case <-c.Request.Context().Done():
 			return session.collectResult(true), nil
 		case event, open := <-events:
+			if event.err != nil && session.sawStop {
+				return session.finish()
+			}
 			if !open {
 				if session.hasMeaningfulData() && !session.sawStop {
 					writeAntigravityCompatStreamError(c, adapter, writer, "incomplete_stream")
@@ -384,6 +387,9 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStream(
 		case <-timeoutCh:
 			if writer.Disconnected() {
 				return session.collectResult(true), nil
+			}
+			if session.sawStop {
+				return session.finish()
 			}
 			if !session.hasMeaningfulData() {
 				return nil, session.noContentError()
