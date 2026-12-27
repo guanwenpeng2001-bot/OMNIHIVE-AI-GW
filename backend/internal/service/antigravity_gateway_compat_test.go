@@ -723,8 +723,8 @@ func TestAntigravityCompatUsageAfterVisibleFinish(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	wire := `data: {"candidates":[{"content":{"parts":[{"text":"hello"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":1}}` + "\n\n" +
 		`data: {"usageMetadata":{"promptTokenCount":8,"cachedContentTokenCount":8,"candidatesTokenCount":1,"thoughtsTokenCount":3}}` + "\n\n"
-	for _, endpoint := range []string{"chat", "responses"} {
-		for _, tail := range []string{"complete", "empty metadata", "read failure", "idle timeout"} {
+	for _, endpoint := range []string{"chat", "responses", "messages"} {
+		for _, tail := range []string{"complete", "empty metadata", "read failure", "idle timeout", "after done"} {
 			t.Run(endpoint+"/"+tail, func(t *testing.T) {
 				svc := newAntigravityCompatService(config.GatewayConfig{StreamDataIntervalTimeout: 1}, nil)
 				c, recorder := newAntigravityCompatContext(http.MethodPost, "/", nil)
@@ -739,23 +739,45 @@ func TestAntigravityCompatUsageAfterVisibleFinish(t *testing.T) {
 					resp.Body = reader
 				case "empty metadata":
 					resp.Body = io.NopCloser(strings.NewReader(wire + `data: {"usageMetadata":{}}` + "\n\ndata: [DONE]\n\n"))
+				case "after done":
+					resp.Body = io.NopCloser(strings.NewReader(wire + "data: [DONE]\n\n" +
+						`data: {"candidates":[{"content":{"parts":[{"text":"extra"}]},"finishReason":"STOP"}],"usageMetadata":{"candidatesTokenCount":99}}` + "\n\n"))
 				default:
 					resp.Body = io.NopCloser(strings.NewReader(wire + "data: [DONE]\n\n"))
 				}
 				var result *antigravityStreamResult
 				var err error
-				if endpoint == "chat" {
+				switch endpoint {
+				case "chat":
 					result, err = svc.handleChatCompletionsStreamingFromAntigravity(c, resp, time.Now(), "gemini-4-neon", true)
-				} else {
+				case "responses":
 					result, err = svc.handleResponsesStreamingFromAntigravity(c, resp, time.Now(), "gemini-4-neon")
+				case "messages":
+					result, err = svc.handleClaudeStreamingResponse(c, resp, time.Now(), "gemini-4-neon")
 				}
 				require.NoError(t, err)
 				require.NotNil(t, result)
+				require.False(t, result.usageIncomplete)
 				require.Equal(t, 0, result.usage.InputTokens)
 				require.Equal(t, 8, result.usage.CacheReadInputTokens)
 				require.Equal(t, 4, result.usage.OutputTokens)
 				body := recorder.Body.String()
 				require.Contains(t, body, "hello")
+				require.NotContains(t, body, "extra")
+				require.NotContains(t, body, "event: error")
+				if endpoint == "messages" {
+					require.Equal(t, 1, strings.Count(body, "event: message_delta"))
+					require.Equal(t, 1, strings.Count(body, "event: message_stop"))
+					_, terminal, ok := strings.Cut(body, "event: message_delta\ndata: ")
+					require.True(t, ok)
+					payload, _, _ := strings.Cut(terminal, "\n")
+					require.Equal(t, "end_turn", gjson.Get(payload, "delta.stop_reason").String())
+					require.True(t, gjson.Get(payload, "usage.input_tokens").Exists())
+					require.Zero(t, gjson.Get(payload, "usage.input_tokens").Int())
+					require.EqualValues(t, 8, gjson.Get(payload, "usage.cache_read_input_tokens").Int())
+					require.EqualValues(t, 4, gjson.Get(payload, "usage.output_tokens").Int())
+					return
+				}
 				require.Equal(t, 1, strings.Count(body, `"total_tokens":12`))
 				require.Contains(t, body, `"cached_tokens":8`)
 				if endpoint == "chat" {

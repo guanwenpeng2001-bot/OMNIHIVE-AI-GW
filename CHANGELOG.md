@@ -8,7 +8,7 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ### Fixed
 
-- Report Antigravity output limits with the observed usage when Gemini finishes its token budget before returning text. Preserve retries for empty streams.
+- Report Antigravity output limits with observed usage. Include late usage in Chat, Responses and Messages before the stream ends. Preserve retries for empty streams.
 - Keep the active pricing table in sync with downloaded prices when the cache directory contains an older read-only hash file.
 - Reduce duplicate work when the home page and model catalog load together. Reuse account details and channel selections within each catalog read.
 - Identify the provider for public prices, including partial rates. Explain how API key groups and routing affect the actual rate.

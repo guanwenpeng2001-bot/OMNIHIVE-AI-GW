@@ -27,6 +27,7 @@ type StreamingProcessor struct {
 	blockIndex        int
 	messageStartSent  bool
 	messageStopSent   bool
+	finishReason      string
 	usedTool          bool
 	pendingSignature  string
 	trailingSignature string
@@ -114,6 +115,9 @@ func (p *StreamingProcessor) eventUsage() any {
 
 // ProcessLine 处理 SSE 行，返回 Claude SSE 事件
 func (p *StreamingProcessor) ProcessLine(line string) []byte {
+	if p.messageStopSent {
+		return nil
+	}
 	line = strings.TrimSpace(line)
 	if line == "" || !strings.HasPrefix(line, "data:") {
 		return nil
@@ -141,6 +145,9 @@ func (p *StreamingProcessor) ProcessLine(line string) []byte {
 	if usage := geminiResp.UsageMetadata; usage != nil {
 		p.updateUsage(usage)
 	}
+	if p.HasFinishReason() {
+		return nil
+	}
 
 	// 发送 message_start
 	if !p.messageStartSent {
@@ -158,36 +165,29 @@ func (p *StreamingProcessor) ProcessLine(line string) []byte {
 		p.captureGrounding(geminiResp.Candidates[0].GroundingMetadata)
 	}
 
-	// 检查是否结束
 	if len(geminiResp.Candidates) > 0 {
-		finishReason := geminiResp.Candidates[0].FinishReason
-		if finishReason == "MALFORMED_FUNCTION_CALL" {
+		p.finishReason = geminiResp.Candidates[0].FinishReason
+		if p.finishReason == "MALFORMED_FUNCTION_CALL" {
 			log.Printf("[Antigravity] MALFORMED_FUNCTION_CALL detected in stream for model %s", p.originalModel)
-		}
-		if finishReason != "" {
-			_, _ = result.Write(p.emitFinish(finishReason))
 		}
 	}
 
 	return result.Bytes()
 }
 
-// Finish 结束处理，返回最终事件和用量。
-// 若整个流未收到任何可解析的上游数据（messageStartSent == false），
-// 则不补发任何结束事件，防止客户端收到没有 message_start 的残缺流。
+// HasFinishReason distinguishes a finished candidate from a truncated stream.
+func (p *StreamingProcessor) HasFinishReason() bool {
+	return p.finishReason != ""
+}
+
+// Finish emits the terminal usage once, after any trailing usage-only frames.
 func (p *StreamingProcessor) Finish() ([]byte, *ClaudeUsage) {
 	usage := p.usage()
-
-	if !p.messageStartSent {
+	if !p.messageStartSent || p.messageStopSent {
 		return nil, &usage
 	}
-
-	var result bytes.Buffer
-	if !p.messageStopSent {
-		_, _ = result.Write(p.emitFinish(""))
-	}
-
-	return result.Bytes(), &usage
+	p.messageStopSent = true
+	return p.emitFinish(), &usage
 }
 
 // MessageStartSent 报告流中是否已发出过 message_start 事件（即是否收到过有效的上游数据）
@@ -492,7 +492,7 @@ func (p *StreamingProcessor) emitEmptyThinkingWithSignature(signature string) []
 }
 
 // emitFinish 发送结束事件
-func (p *StreamingProcessor) emitFinish(finishReason string) []byte {
+func (p *StreamingProcessor) emitFinish() []byte {
 	var result bytes.Buffer
 
 	// 关闭最后一个块
@@ -525,7 +525,7 @@ func (p *StreamingProcessor) emitFinish(finishReason string) []byte {
 	stopReason := "end_turn"
 	if p.usedTool {
 		stopReason = "tool_use"
-	} else if finishReason == "MAX_TOKENS" {
+	} else if p.finishReason == "MAX_TOKENS" {
 		stopReason = "max_tokens"
 	}
 
@@ -540,13 +540,7 @@ func (p *StreamingProcessor) emitFinish(finishReason string) []byte {
 
 	_, _ = result.Write(p.formatSSE("message_delta", deltaEvent))
 
-	if !p.messageStopSent {
-		stopEvent := map[string]any{
-			"type": "message_stop",
-		}
-		_, _ = result.Write(p.formatSSE("message_stop", stopEvent))
-		p.messageStopSent = true
-	}
+	_, _ = result.Write(p.formatSSE("message_stop", map[string]any{"type": "message_stop"}))
 
 	return result.Bytes()
 }
