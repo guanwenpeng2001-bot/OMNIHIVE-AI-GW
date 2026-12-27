@@ -4,6 +4,13 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.43 - 2026-12-27
+
+### Fixed
+
+- Recheck composite requests against the public model and requested alias before each dispatch. Apply current exclusions to the selected target and final wire model, including after fallback.
+- Return a permission error when access is revoked before sending. Preserve a single terminal event for streams that already started and avoid retrying the denied request on another account.
+
 ## 0.3.42 - 2026-12-27
 
 ### Fixed
