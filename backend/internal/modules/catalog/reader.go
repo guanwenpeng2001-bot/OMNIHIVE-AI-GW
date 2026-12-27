@@ -30,7 +30,7 @@ func NewReader(source Acquisition, publications CatalogPublisher) *Reader {
 	return &Reader{source: source, publications: publications, publicReads: make(map[int64]chan struct{})}
 }
 
-// Reuse immutable inventory without sharing prices across rate changes.
+// Keep one anonymous projection per workspace active. Each waiter reads fresh rates.
 func (r *Reader) beginPublicRead(ctx context.Context, workspace int64) error {
 	for ctx.Err() == nil {
 		r.mu.Lock()
@@ -76,7 +76,13 @@ func (r *Reader) Snapshot(ctx context.Context, p Perspective, asOf time.Time) (S
 	if err != nil {
 		return Snapshot{}, err
 	}
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, err
+	}
 	out := Project(p, input, window, asOf)
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, err
+	}
 	if current && p.Public() && r.publications != nil && r.shouldPublish(out.Version, now) {
 		if err := r.publications.Publish(ctx, out, input.RegistryVersion, now); err != nil {
 			return Snapshot{}, err
@@ -399,6 +405,9 @@ func mergeEndpoints(values []Endpoint) []Endpoint {
 }
 
 func unique[T any](values []T) []T {
+	if len(values) < 2 {
+		return append([]T{}, values...)
+	}
 	byDigest := make(map[string]T, len(values))
 	keys := make([]string, 0, len(values))
 	for _, v := range values {

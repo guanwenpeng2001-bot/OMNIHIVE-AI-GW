@@ -33,7 +33,12 @@ func plazaOffer(channel *Channel, model SupportedModel, bindings []PlazaCatalogB
 // ListPublicCatalogGroups adds configured-platform inventory to the live plaza
 // offers. The v1 group/pricing view deliberately retains ListVisibleGroups.
 func (s *ModelPlazaService) ListPublicCatalogGroups(ctx context.Context) ([]PlazaGroup, error) {
-	return s.listGroups(ctx, plazaGroupVisibility(nil, false), nil, true)
+	return s.listGroups(ctx, plazaGroupVisibility(nil, false), nil, plazaCatalog)
+}
+
+// ListPublicCatalogOffers leaves display pricing to the caller's per-binding price book.
+func (s *ModelPlazaService) ListPublicCatalogOffers(ctx context.Context) ([]PlazaGroup, error) {
+	return s.listGroups(ctx, plazaGroupVisibility(nil, false), nil, plazaOffersOnly)
 }
 
 type configuredCatalogAccountRepository interface {
@@ -92,6 +97,9 @@ func (s *ModelPlazaService) expandConfiguredCatalog(ctx context.Context, groups 
 	}
 	now := catalogReadTime(ctx)
 	for _, group := range groups {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		pg := output[group.ID]
 		platforms := map[string]bool{}
 		accept := func(platform string) bool {

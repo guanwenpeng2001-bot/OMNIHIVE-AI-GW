@@ -218,15 +218,25 @@ func offerBilling(offers []Offer, public bool) (Billing, Price) {
 	var sale *Price
 	signature, missing := "", ""
 	unread, failed, conflict := false, false, false
-	offers = slices.Clone(offers)
-	slices.SortFunc(offers, func(a, b Offer) int {
-		return strings.Compare(Digest(a.Price), Digest(b.Price))
-	})
-	for _, o := range offers {
-		if !o.Eligible || !public && !o.Access {
-			continue
+	type rankedPrice struct {
+		price  *Price
+		digest string
+	}
+	prices := make([]rankedPrice, 0, len(offers))
+	for i := range offers {
+		offer := &offers[i]
+		if offer.Eligible && (public || offer.Access) {
+			prices = append(prices, rankedPrice{price: &offer.Price})
 		}
-		price := normalizedPrice(o.Price)
+	}
+	if len(prices) > 1 {
+		for i := range prices {
+			prices[i].digest = Digest(prices[i].price)
+		}
+		slices.SortFunc(prices, func(a, b rankedPrice) int { return strings.Compare(a.digest, b.digest) })
+	}
+	for _, item := range prices {
+		price := normalizedPrice(*item.price)
 		switch price.State {
 		case "error":
 			failed = true

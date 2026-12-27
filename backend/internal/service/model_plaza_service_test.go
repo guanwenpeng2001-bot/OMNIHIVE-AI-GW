@@ -454,6 +454,19 @@ func TestListGroups_TokenLadderFollowsGroupToggle(t *testing.T) {
 	require.Empty(t, offModel.Pricing.Intervals)
 	require.InDelta(t, 2.5e-6, *offModel.Pricing.InputPrice, 1e-15)
 
+	inventory, err := svc.ListPublicCatalogOffers(catalogFixtureContext())
+	require.NoError(t, err)
+	require.Len(t, inventory, 2)
+	for _, group := range inventory {
+		entry := catalogGroupModels([]PlazaGroup{group})[group.ID][PlazaModelIdentity{PlatformOpenAI, "gpt-5.4"}]
+		require.Nil(t, entry.Pricing)
+		require.Empty(t, entry.LongContextBasis)
+		require.Len(t, entry.CatalogOffers, 1)
+		require.EqualValues(t, 1, entry.CatalogOffers[0].ChannelID)
+		require.True(t, entry.CatalogOffers[0].Eligible)
+		require.Equal(t, group.ID, group.PricingGroup().ID)
+		require.Equal(t, group.LongContextPricingEnabled, group.PricingGroup().LongContextPricingEnabled)
+	}
 }
 
 func TestListGroups_GeminiCatalogLadderShownWholeRequest(t *testing.T) {

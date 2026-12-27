@@ -119,13 +119,13 @@ func NewModelPlazaService(
 //
 // 可见性过滤（专属分组）不在此层做，由 handler 按登录态裁剪。
 func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error) {
-	return s.listGroups(ctx, nil, nil, false)
+	return s.listGroups(ctx, nil, nil, plazaDisplay)
 }
 
 // ListVisibleGroups applies the freshly read user's group visibility before
 // loading accounts or computing prices. nil allowedGroups denotes anonymous.
 func (service *ModelPlazaService) ListVisibleGroups(ctx context.Context, allowedGroups map[int64]struct{}, restrictPublicGroups bool) ([]PlazaGroup, error) {
-	return service.listGroups(ctx, plazaGroupVisibility(allowedGroups, restrictPublicGroups), nil, false)
+	return service.listGroups(ctx, plazaGroupVisibility(allowedGroups, restrictPublicGroups), nil, plazaDisplay)
 }
 
 func plazaGroupVisibility(allowedGroups map[int64]struct{}, restrictPublicGroups bool) func(Group) bool {
@@ -155,7 +155,7 @@ type PlazaCatalogBinding struct {
 
 func (s *ModelPlazaService) ListProjectCatalogGroups(ctx context.Context, allowed map[int64]struct{}, restrict bool, selection PlazaCatalogSelection) ([]PlazaGroup, error) {
 	visible := plazaGroupVisibility(allowed, restrict)
-	return s.listGroups(ctx, func(g Group) bool { return selection.Groups[g.ID] && visible(g) }, &selection, true)
+	return s.listGroups(ctx, func(g Group) bool { return selection.Groups[g.ID] && visible(g) }, &selection, plazaCatalog)
 }
 
 func (s *ModelPlazaService) catalogResolver() *VisibleModelResolver {
@@ -165,7 +165,16 @@ func (s *ModelPlazaService) catalogResolver() *VisibleModelResolver {
 	return nil
 }
 
-func (s *ModelPlazaService) listGroups(ctx context.Context, permitted func(Group) bool, selection *PlazaCatalogSelection, fullCatalog bool) ([]PlazaGroup, error) {
+type plazaReadMode uint8
+
+const (
+	plazaDisplay plazaReadMode = iota
+	plazaCatalog
+	plazaOffersOnly
+)
+
+func (s *ModelPlazaService) listGroups(ctx context.Context, permitted func(Group) bool, selection *PlazaCatalogSelection, mode plazaReadMode) ([]PlazaGroup, error) {
+	fullCatalog := mode != plazaDisplay
 	visibility := s.catalogResolver()
 	ctx, panels, err := acquireCatalogPanels(ctx, visibility, s.channelRepo, s.groupRepo, permitted, selection)
 	if err != nil {
@@ -212,12 +221,18 @@ func (s *ModelPlazaService) listGroups(ctx context.Context, permitted func(Group
 	modelIdx := make(map[int64]map[catalog.ModelIdentity]int, len(groups))
 	views := make([]plazaChannelView, 0, len(channels))
 	for i := range channels {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		ch := &channels[i]
 		if ch.Status != StatusActive || (selection != nil && !selection.Channels[ch.ID]) {
 			continue
 		}
 		var view plazaChannelView
 		for _, gid := range ch.GroupIDs {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			pg, ok := byGroup[gid]
 			if !ok {
 				continue
@@ -236,13 +251,15 @@ func (s *ModelPlazaService) listGroups(ctx context.Context, permitted func(Group
 			}
 			supported := view.visibleModels(gid)
 			var configured map[catalog.ModelIdentity]*ChannelModelPricing
-			if fullCatalog {
+			if mode == plazaCatalog {
 				configured = make(map[catalog.ModelIdentity]*ChannelModelPricing, len(supported))
 				for _, model := range supported {
 					configured[catalog.NewModelIdentity(model.Platform, model.Name)] = model.Pricing
 				}
 			}
-			fillGlobalPricingFallback(s.pricingService, supported)
+			if mode != plazaOffersOnly {
+				fillGlobalPricingFallback(s.pricingService, supported)
+			}
 			for j := range supported {
 				m := supported[j]
 				if !panelModelVisible(ctx, groupEnt[gid], m.Name, visible) {
@@ -325,6 +342,9 @@ func (s *ModelPlazaService) listGroups(ctx context.Context, permitted func(Group
 
 	out := make([]PlazaGroup, 0, len(order))
 	for _, gid := range order {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		pg := byGroup[gid]
 		if len(pg.Models) == 0 {
 			continue
@@ -337,7 +357,9 @@ func (s *ModelPlazaService) listGroups(ctx context.Context, permitted func(Group
 		})
 		g := groupEnt[gid]
 		for j := range pg.Models {
-			if !pg.Models[j].CatalogOnly {
+			if mode == plazaOffersOnly {
+				pg.Models[j].Pricing = nil
+			} else if !pg.Models[j].CatalogOnly {
 				s.fillDisplayPricing(ctx, &pg.Models[j], g)
 			}
 			pg.Models[j].EligibilityUnknown = panels.incompleteGroups[gid] && pg.Models[j].CatalogOnly
