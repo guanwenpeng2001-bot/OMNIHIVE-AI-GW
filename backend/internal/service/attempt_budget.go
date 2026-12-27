@@ -800,7 +800,8 @@ func nonStreamDrainAttemptContext(ctx context.Context, drain *NonStreamDrain) (c
 }
 
 func IsAttemptAdmissionError(err error) bool {
-	return IsTPMAdmissionError(err) || errors.Is(err, ErrAttemptBudgetExhausted) || errors.Is(err, ErrResponseCommitted) || errors.Is(err, ErrAttemptOutcomeUnknown)
+	return IsTPMAdmissionError(err) || errors.Is(err, journal.ErrScope) ||
+		errors.Is(err, ErrAttemptBudgetExhausted) || errors.Is(err, ErrResponseCommitted) || errors.Is(err, ErrAttemptOutcomeUnknown)
 }
 
 func generationDo(upstream HTTPUpstream, req *http.Request, proxy string, id int64, concurrency int) (*http.Response, error) {

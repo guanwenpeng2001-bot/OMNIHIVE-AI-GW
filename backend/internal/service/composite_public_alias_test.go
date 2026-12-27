@@ -2,13 +2,118 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/config"
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/core/scope"
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/gateway/execution/journal"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/ctxkey"
 	"github.com/stretchr/testify/require"
 )
+
+type compositeDispatchJournal struct {
+	journal.Store
+	sends int
+}
+
+func (j *compositeDispatchJournal) Dispatch(_ context.Context, execution journal.AdmittedExecution, number int, accountID int64) (journal.Attempt, error) {
+	j.sends++
+	return journal.Attempt{RequestID: execution.RequestID, Number: number, AccountID: accountID}, nil
+}
+
+func TestCompositeDispatchRechecksPublicModel(t *testing.T) {
+	for _, endpoint := range []string{CompositeRouteEndpointChatCompletions, CompositeRouteEndpointResponses} {
+		t.Run(endpoint, func(t *testing.T) {
+			route := CompositeModelRoute{
+				GroupID: 9, PublicModel: "ergo-1.0", UpstreamModel: "amazon/ergo-1.0", TargetPlatform: PlatformCommandCode,
+				Enabled: true, MatchType: CompositeRouteMatchExact, Endpoint: endpoint,
+			}
+			resolver := NewCompositeRouteResolver(compositeRouteRepoStub{routes: []CompositeModelRoute{route}})
+			decision, err := resolver.Resolve(t.Context(), route.GroupID, route.PublicModel, endpoint)
+			require.NoError(t, err)
+			require.True(t, decision.Matched)
+			group := GroupModelAllowlist{Enabled: true, Models: []string{route.PublicModel}}
+			owner := scope.Authorized{WorkspaceID: 1, ProjectID: 2, KeyID: 3}
+			store := &compositeDispatchJournal{}
+			makePlan := func(ctx context.Context, groupID int64, model string) *GatewayRequestPlan {
+				_, p := captureGatewayRequestPlan(ctx, GatewayRequestSpec{Protocol: endpoint, BillingGroupID: groupID, Model: model}, nil, nil, nil)
+				p.store = store
+				p.execution = journal.AdmittedExecution{RequestID: journal.NewID(), Scope: owner}
+				return p
+			}
+			fresh := journal.WithReauthorization(t.Context(), func(_ context.Context, frozen scope.Authorized, model string) error {
+				require.Equal(t, owner, frozen)
+				if !group.Allows(model) {
+					return journal.ErrScope
+				}
+				return nil
+			})
+			routed := WithCompositeRouteDecision(t.Context(), decision)
+			replaced := WithCompositeRouteDecision(routed, CompositeRouteDecision{
+				Matched: true, Source: CompositeRouteSourceDetector, GroupID: route.GroupID,
+				PublicModel: route.UpstreamModel, UpstreamModel: route.UpstreamModel,
+			})
+			for _, rejected := range []*GatewayRequestPlan{
+				makePlan(t.Context(), route.GroupID, route.UpstreamModel),
+				makePlan(routed, route.GroupID, "other-target"),
+				makePlan(routed, route.GroupID+1, route.UpstreamModel),
+				makePlan(replaced, route.GroupID, route.UpstreamModel),
+			} {
+				_, err = rejected.journalDispatch(fresh, 11, 1)
+				require.ErrorIs(t, err, journal.ErrScope)
+			}
+			require.Zero(t, store.sends)
+
+			plan := makePlan(routed, route.GroupID, route.UpstreamModel)
+			_, err = plan.journalDispatch(fresh, 11, 1)
+			require.NoError(t, err)
+			require.Equal(t, route.UpstreamModel, plan.Snapshot().Model)
+			_, err = plan.journalDispatch(fresh, 12, 2)
+			require.NoError(t, err)
+			group.Models = []string{"other"}
+			_, err = plan.journalDispatch(fresh, 13, 3)
+			require.ErrorIs(t, err, journal.ErrScope)
+			require.Equal(t, 2, store.sends)
+		})
+	}
+}
+
+func TestCompositeDispatchRechecksBothAliasSpellings(t *testing.T) {
+	route := aliasFixtureRoute()
+	resolver := NewCompositeRouteResolver(compositeRouteRepoStub{routes: []CompositeModelRoute{route}})
+	const name = "DeepSeek/DeepSeek-V4.1-Flash"
+	decision, err := resolver.Resolve(t.Context(), route.GroupID, name, CompositeRouteEndpointChatCompletions)
+	require.NoError(t, err)
+	require.Equal(t, name, decision.RequestedAlias)
+	routed := WithCompositeRouteDecision(t.Context(), decision)
+	for _, revoked := range []string{"", name, route.PublicModel} {
+		_, plan := captureGatewayRequestPlan(routed, GatewayRequestSpec{BillingGroupID: route.GroupID, Model: decision.UpstreamModel}, nil, nil, nil)
+		store := &compositeDispatchJournal{}
+		plan.store = store
+		fresh := journal.WithReauthorization(t.Context(), func(_ context.Context, _ scope.Authorized, model string) error {
+			if model == revoked {
+				return journal.ErrScope
+			}
+			return nil
+		})
+		_, err := plan.journalDispatch(fresh, 11, 1)
+		if revoked == "" {
+			require.NoError(t, err)
+			require.Equal(t, 1, store.sends)
+		} else {
+			require.ErrorIs(t, err, journal.ErrScope)
+			require.Zero(t, store.sends)
+		}
+	}
+}
+
+func TestCompositeDispatchScopeDenialIsTerminal(t *testing.T) {
+	err := fmt.Errorf("dispatch: %w", journal.ErrScope)
+	require.True(t, IsAttemptAdmissionError(err))
+	require.False(t, IsAttemptAdmissionError(errors.New("upstream unavailable")))
+}
 
 func TestBuildCompositeRouteDecisionPreservesPublicAlias(t *testing.T) {
 	group := &Group{ID: 21, Platform: PlatformComposite}

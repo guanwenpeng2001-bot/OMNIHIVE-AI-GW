@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/ctxkey"
@@ -33,9 +34,34 @@ func ResolvedTargetPlatformFromContext(ctx context.Context) (string, bool) {
 	return platform, true
 }
 
+type compositeDispatchKey struct{}
+
+// The route rewrite precedes plan capture. Freeze names, not a pointer to the mutable route.
+type compositeDispatchIdentity struct {
+	groupID                 int64
+	public, upstream, alias string
+	declaredAliases         []string
+}
+
 func WithCompositeRouteDecision(ctx context.Context, decision CompositeRouteDecision) context.Context {
 	if ctx == nil || !decision.Matched {
 		return ctx
+	}
+	var access compositeDispatchIdentity
+	if decision.Source == CompositeRouteSourceExplicit && decision.Route != nil && decision.Route.Enabled &&
+		decision.GroupID > 0 && decision.Route.GroupID == decision.GroupID && decision.PublicModel != "" {
+		access = compositeDispatchIdentity{
+			groupID: decision.GroupID, public: decision.PublicModel,
+			upstream: decision.UpstreamModel, alias: decision.RequestedAlias,
+		}
+		if access.alias != "" {
+			access.declaredAliases = slices.Clone(decision.Route.Aliases)
+		}
+	}
+	// A new resolution supersedes any authorization identity inherited from a
+	// previous route. Attempt selection keeps the identity in the captured plan.
+	if decision.Source != "" || decision.Route != nil {
+		ctx = context.WithValue(ctx, compositeDispatchKey{}, access)
 	}
 	if decision.Route != nil && len(decision.Route.Aliases) > 0 {
 		requested := decision.RequestedAlias

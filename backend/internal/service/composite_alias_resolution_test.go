@@ -140,6 +140,56 @@ func TestCompositeAliasFamilyValidation(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestCompositeDispatchHonorsRefreshedExclusions(t *testing.T) {
+	route := aliasFixtureRoute()
+	route.Targets[0].UpstreamModel = "provider-deployment"
+	declared := route.Aliases[0]
+	requested := strings.ToUpper(declared)
+	resolver := NewCompositeRouteResolver(compositeRouteRepoStub{routes: []CompositeModelRoute{route}})
+	decision, err := resolver.Resolve(t.Context(), route.GroupID, requested, CompositeRouteEndpointResponses)
+	require.NoError(t, err)
+	require.Equal(t, requested, decision.RequestedAlias)
+	ctx := WithCompositeRouteDecision(t.Context(), decision)
+	ctx, plan := captureGatewayRequestPlan(ctx, GatewayRequestSpec{BillingGroupID: route.GroupID, Model: decision.UpstreamModel}, nil, nil, nil)
+	require.Equal(t, "provider-deployment", plan.Snapshot().Model)
+	decision.Route.Aliases[0] = "changed-after-admission"
+
+	policy := identity.EffectiveKeyModels{Ceiling: []string{route.PublicModel, requested}}
+	snapshot := ModelAccessSnapshot{
+		ProjectKeyPlatform: PlatformComposite, RestrictedKey: true, KeyRestriction: &policy,
+		KeyGroup: GroupModelAllowlist{Enabled: true, Models: []string{route.PublicModel, requested}},
+	}
+	require.True(t, snapshot.AllowsDispatchModel(ctx, route.PublicModel))
+	require.True(t, snapshot.AllowsDispatchModel(ctx, requested))
+	require.False(t, snapshot.AllowsDispatchModel(ctx, decision.UpstreamModel))
+	for _, excluded := range []string{declared, requested, decision.UpstreamModel} {
+		for _, rule := range []string{excluded, catalog.StableID(PlatformComposite, excluded)} {
+			policy.Exclude = []string{rule}
+			require.False(t, snapshot.AllowsDispatchModel(ctx, requested), rule)
+		}
+	}
+	fallback := CompositeRouteTarget{TargetPlatform: PlatformOpenRouter, UpstreamModel: "another-deployment"}
+	selected := WithCompositeTargetSelectionContext(ctx, fallback)
+	for _, rule := range []string{fallback.UpstreamModel, catalog.StableID(PlatformComposite, fallback.UpstreamModel)} {
+		policy.Exclude = []string{rule}
+		require.True(t, snapshot.AllowsDispatchModel(ctx, requested))
+		require.False(t, snapshot.AllowsDispatchModel(selected, requested), rule)
+	}
+	for _, wire := range []context.Context{
+		withTPMWire(selected, []byte(`{"model":"mapped-deployment"}`), "/responses"),
+		withTPMWire(selected, nil, "/v1beta/models/mapped-deployment:generateContent"),
+		withNativeLaneModel(selected, &Account{ID: 23, Platform: PlatformGemini}, "mapped-deployment"),
+	} {
+		policy.Exclude = []string{catalog.StableID(PlatformComposite, "mapped-deployment")}
+		require.True(t, snapshot.AllowsDispatchModel(selected, requested))
+		require.False(t, snapshot.AllowsDispatchModel(wire, requested))
+	}
+	policy.Exclude = []string{requested + "-other"}
+	require.True(t, snapshot.AllowsDispatchModel(ctx, requested))
+	policy.Ceiling = []string{route.PublicModel}
+	require.False(t, snapshot.AllowsDispatchModel(ctx, requested))
+}
+
 func TestCompositeAliasKeyExclusions(t *testing.T) {
 	route := aliasFixtureRoute()
 	alias := route.Aliases[0]
