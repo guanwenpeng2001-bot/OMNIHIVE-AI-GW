@@ -415,7 +415,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 				(result.Usage.InputTokens > 0 || result.Usage.OutputTokens > 0 || result.Usage.CacheReadInputTokens > 0 || result.Usage.CacheCreationInputTokens > 0)) {
 				submitUsage()
 			}
-			if writeGatewayTPMRequestError(c, err) {
+			if writeGatewayAdmissionRequestError(c, err) {
 				return
 			}
 			var failoverErr *service.UpstreamFailoverError

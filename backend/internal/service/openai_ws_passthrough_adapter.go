@@ -15,6 +15,7 @@ import (
 
 	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/gateway/execution/journal"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/logger"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/openai"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/requestmodel"
@@ -1223,7 +1224,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	firstWriteErr := relayUpstreamFrameConn.WriteFrame(firstWriteCtx, coderws.MessageText, firstClientMessage)
 	cancelFirstWrite()
 	if firstWriteErr != nil {
-		if pendingWSTurn(ctx) {
+		if pendingWSTurn(ctx) && !errors.Is(firstWriteErr, journal.ErrScope) {
 			interruptGeneration(ctx, account.ID, false)
 			return &UpstreamFailoverError{StatusCode: http.StatusBadGateway, Cause: firstWriteErr}
 		}
@@ -1470,7 +1471,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	// Model selection is checked before WriteFrame sends any bytes. The relay
 	// has already opened its turn bookkeeping at that point, but no upstream
 	// attempt exists to observe or bill when this check rejects the frame.
-	modelRejectedBeforeSend := relayExit != nil && errors.Is(relayExit.Err, ErrAccountModelUnsupported) && checkedUpstream.sentResponseCreates.Load() == completedTurns.Load()
+	noOutstandingTurn := checkedUpstream.sentResponseCreates.Load() == completedTurns.Load()
+	modelRejectedBeforeSend := noOutstandingTurn && relayExit != nil && errors.Is(relayExit.Err, ErrAccountModelUnsupported)
+	scopeDeniedBeforeSend := noOutstandingTurn && relayExit != nil && errors.Is(relayExit.Err, journal.ErrScope)
 	// Relay canceled and closed the upstream before joining its reader.
 	interruptedSend := relayExit != nil && relayExit.Stage == "read_upstream" && !relayExit.Graceful && pendingWSTurn(ctx)
 	var timeoutErr *openAIWSPassthroughFirstOutputTimeoutError
@@ -1480,7 +1483,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	if interruptedSend {
 		interruptGeneration(ctx, account.ID, silentTimeout)
 	}
-	if interrupted := relayResult.InterruptedTurn; interrupted != nil && !undelivered && !modelRejectedBeforeSend && hooks != nil && hooks.AfterTurn != nil {
+	if interrupted := relayResult.InterruptedTurn; interrupted != nil && !undelivered && !modelRejectedBeforeSend && !scopeDeniedBeforeSend && hooks != nil && hooks.AfterTurn != nil {
 		turnNo := int(completedTurns.Load()) + 1
 		turnRequestModel, turnUpstreamModel := usageMeta.turnModels(interrupted.RequestModel)
 		turnErr := context.Cause(ctx)
@@ -1654,7 +1657,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		relayErr,
 		relayExit.WroteDownstream,
 	)
-	if (relayResult.InterruptedTurn == nil || undelivered) && hooks != nil && hooks.AfterTurn != nil {
+	if (relayResult.InterruptedTurn == nil || undelivered || scopeDeniedBeforeSend) && hooks != nil && hooks.AfterTurn != nil {
 		if hooks.TurnStarted != nil {
 			hooks.TurnStarted(turnCount+1, time.Now().Add(-result.Duration))
 		}

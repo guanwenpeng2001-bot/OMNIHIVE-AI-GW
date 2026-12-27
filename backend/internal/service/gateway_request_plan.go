@@ -74,6 +74,7 @@ type GatewayRequestPlan struct {
 	abandoned        map[int64]bool
 	registrySnapshot *ModelRegistrySnapshot
 	spec             GatewayRequestSpec
+	compositeAccess  compositeDispatchIdentity
 	forwarding       *gatewayForwardingSettingsResult
 	channels         *ChannelService
 	channelSnapshot  *channelCache
@@ -573,6 +574,9 @@ func (p *GatewayRequestPlan) acknowledgeReceipt(receipt *UsageSettlementReceipt)
 // map under the pricing lock; the captured map and capability snapshot remain
 // immutable across reloads. No locks or background updater are copied.
 func captureGatewayRequestPlan(ctx context.Context, spec GatewayRequestSpec, settings *SettingService, billing *BillingService, channels *ChannelService) (context.Context, *GatewayRequestPlan) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if existing := GatewayRequestPlanFromContext(ctx); existing != nil {
 		return ctx, existing
 	}
@@ -592,6 +596,11 @@ func captureGatewayRequestPlan(ctx context.Context, spec GatewayRequestSpec, set
 		}
 	}
 	p := NewGatewayRequestPlan(spec)
+	if names, ok := ctx.Value(compositeDispatchKey{}).(compositeDispatchIdentity); ok &&
+		names.groupID == spec.BillingGroupID && spec.Model != "" &&
+		(spec.Model == names.upstream || spec.Model == names.public || spec.Model == names.alias) {
+		p.compositeAccess = names
+	}
 	ConfigureAttemptBudget(ctx, spec.MaxAccountSwitches)
 	p.budget = AttemptBudgetFromContext(ctx)
 	if p.budget != nil {
@@ -718,6 +727,22 @@ func (p *GatewayRequestPlan) logJournalError(err error) {
 	}
 }
 
+// Re-check the same public identities that passed ingress on every dispatch.
+// The execution model remains the adapter's input for routing and billing.
+func (p *GatewayRequestPlan) reauthorize(ctx context.Context, frozen scope.Authorized) error {
+	names := p.compositeAccess
+	if names.public == "" {
+		return journal.Authorize(ctx, frozen, p.spec.Model)
+	}
+	if err := journal.Authorize(ctx, frozen, names.public); err != nil {
+		return err
+	}
+	if names.alias != "" && names.alias != names.public {
+		return journal.Authorize(ctx, frozen, names.alias)
+	}
+	return nil
+}
+
 func (p *GatewayRequestPlan) journalDispatch(ctx context.Context, accountID int64, number int) (journal.Attempt, error) {
 	if p == nil || p.store == nil {
 		return journal.Attempt{}, nil
@@ -734,7 +759,7 @@ func (p *GatewayRequestPlan) journalDispatch(ctx context.Context, accountID int6
 	if err := p.admitPublicModelLane(ctx, accountID); err != nil {
 		return journal.Attempt{}, err
 	}
-	if err := journal.Authorize(ctx, p.execution.Scope, p.spec.Model); err != nil {
+	if err := p.reauthorize(ctx, p.execution.Scope); err != nil {
 		p.logJournalError(err)
 		return journal.Attempt{}, err
 	}

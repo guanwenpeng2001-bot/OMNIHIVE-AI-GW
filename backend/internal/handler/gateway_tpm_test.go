@@ -31,7 +31,7 @@ func TestGatewayTPM_GroupExhaustionCannotFailoverAway(t *testing.T) {
 	response := httptest.NewRecorder()
 	request, _ := gin.CreateTestContext(response)
 	request.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
-	require.True(t, writeGatewayTPMRequestError(request, &service.TPMLimitExceeded{Scope: service.TPMScopeGroup, ResetAt: time.Now().Add(time.Minute)}))
+	require.True(t, writeGatewayAdmissionRequestError(request, &service.TPMLimitExceeded{Scope: service.TPMScopeGroup, ResetAt: time.Now().Add(time.Minute)}))
 	require.Equal(t, 429, response.Code)
 }
 

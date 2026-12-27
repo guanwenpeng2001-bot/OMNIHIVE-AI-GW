@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -189,6 +190,18 @@ func (s *GatewayService) handleUpstreamTransportError(ctx context.Context, c *gi
 		StatusCode:   http.StatusBadGateway,
 		ResponseBody: gatewayTransportFailoverBody,
 	}
+}
+
+// Converted Chat and Responses requests can be replayed after a local
+// rejection only when its classification explicitly permits failover.
+func (s *GatewayService) handleConvertedPostError(ctx context.Context, c *gin.Context, account *Account, req *http.Request, err error) error {
+	classified := s.handleUpstreamTransportError(ctx, c, account, err, OpsUpstreamErrorEvent{
+		UpstreamURL: safeUpstreamURL(req.URL.String()),
+	})
+	if IsAttemptAdmissionError(err) || errors.Is(err, ErrAccountModelUnsupported) {
+		return classified
+	}
+	return fmt.Errorf("upstream POST failed (acceptance unknown): %s", sanitizeUpstreamErrorMessage(err.Error()))
 }
 
 // tempUnscheduleTransportError marks an account temporarily unschedulable

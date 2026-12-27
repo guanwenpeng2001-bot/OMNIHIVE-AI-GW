@@ -253,8 +253,7 @@ func authenticateKey(c *gin.Context, secret string, keys *service.APIKeyService,
 				if !loaded || snapshot.RestrictedKey != project {
 					return journal.ErrScope
 				}
-				match := identity.NativeModelMatch(snapshot.ProjectKeyPlatform, model)
-				if model != "" && !snapshot.AllowsKeyModel(model, match, match) {
+				if model != "" && !snapshot.AllowsDispatchModel(fresh, model) {
 					return journal.ErrScope
 				}
 				return nil

@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,7 +13,42 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/gateway/execution/journal"
+	"github.com/stretchr/testify/require"
 )
+
+func TestBoundedPostPreservesDispatchDenial(t *testing.T) {
+	for _, path := range []string{"raw", "chat", "responses"} {
+		t.Run(path, func(t *testing.T) {
+			c := newTransportErrorTestGin(t)
+			upstream := &httpUpstreamRecorder{err: fmt.Errorf("dispatch: %w", journal.ErrScope)}
+			account := rawChatCompletionsTestAccount()
+			account.Platform = PlatformAnthropic
+			svc := &GatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+			var err error
+			switch path {
+			case "raw":
+				account.Platform = PlatformCommandCode
+				openAI := &OpenAIGatewayService{cfg: svc.cfg, httpUpstream: upstream}
+				ctx, received, cancel := boundedStreamContext(t.Context(), time.Second)
+				defer cancel()
+				_, err = openAI.sendCCUpstreamRequest(ctx, c, account, "https://upstream.example/v1/chat/completions",
+					[]byte(`{"model":"amazon/ergo-1.0"}`), true, "fixture", "", "")
+				received()
+			case "chat":
+				_, err = svc.ForwardAsChatCompletions(t.Context(), c, account,
+					[]byte(`{"model":"claude-sonnet-4-6","messages":[{"role":"user","content":"hello"}]}`), nil)
+			case "responses":
+				_, err = svc.ForwardAsResponses(t.Context(), c, account,
+					[]byte(`{"model":"claude-sonnet-4-6","input":"hello"}`), nil)
+			}
+			require.ErrorIs(t, err, journal.ErrScope)
+			require.False(t, c.Writer.Written())
+			_, recorded := c.Get(OpsUpstreamErrorsKey)
+			require.False(t, recorded)
+		})
+	}
+}
 
 type transportTempUnschedRepoStub struct {
 	AccountRepository

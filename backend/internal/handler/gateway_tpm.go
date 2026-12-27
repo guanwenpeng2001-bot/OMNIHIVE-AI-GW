@@ -10,6 +10,7 @@ import (
 
 	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/gateway/execution/journal"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/gatewayerror"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/service"
 )
@@ -30,7 +31,16 @@ func writeGatewayTPMWSError(ctx context.Context, conn *coderws.Conn, err error) 
 	_ = conn.Write(writeCtx, coderws.MessageText, payload)
 }
 
-func writeGatewayTPMRequestError(c *gin.Context, err error) bool {
+func writeGatewayAdmissionRequestError(c *gin.Context, err error) bool {
+	if errors.Is(err, journal.ErrScope) {
+		if service.StopOpenAICompactSSEKeepaliveCommitted(c) || streamTransportCommitted(c) {
+			service.MarkOpsStreamError(c, "permission_error", "Access denied", http.StatusForbidden)
+			writeGatewayStreamTerminal(c, http.StatusForbidden, "permission_error", "", "Access denied")
+		} else if !c.Writer.Written() {
+			emitGatewayTerminal(c, func() { gatewayerror.Write(c, http.StatusForbidden, "permission_error", "Access denied") })
+		}
+		return true
+	}
 	var exceeded *service.TPMLimitExceeded
 	if errors.As(err, &exceeded) && exceeded.Scope == service.TPMScopeAccount {
 		return false

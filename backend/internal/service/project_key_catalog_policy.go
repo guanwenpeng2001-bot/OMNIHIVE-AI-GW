@@ -79,6 +79,38 @@ func (s ModelAccessSnapshot) AllowsKeyModel(model string, matches, excludes func
 	return model != "" && s.KeyGroup.Allows(model) && s.keyModels().AllowsWithExclusions(matches, excludes)
 }
 
+// AllowsDispatchModel checks the refreshed key policy, including exclusions
+// on the selected wire name and the declared spelling of a composite alias.
+func (s ModelAccessSnapshot) AllowsDispatchModel(ctx context.Context, model string) bool {
+	match := identity.NativeModelMatch(s.ProjectKeyPlatform, model)
+	if !s.AllowsKeyModel(model, match, match) {
+		return false
+	}
+	plan := GatewayRequestPlanFromContext(ctx)
+	if plan == nil || plan.compositeAccess.public == "" || (len(s.KeyExclude) == 0 && len(s.keyModels().Exclude) == 0) {
+		return true
+	}
+	names := plan.compositeAccess
+	if names.alias != "" && s.excludesCompositeAlias(names.alias, names.declaredAliases) {
+		return false
+	}
+	selected, ok := ResolvedUpstreamModelFromContext(ctx)
+	if !ok {
+		selected = names.upstream
+	}
+	if selected != "" && s.excludesKeyModel(identity.NativeModelMatch(s.ProjectKeyPlatform, selected)) {
+		return false
+	}
+	// Account and channel mappings can change the serialized model again.
+	native, _ := ctx.Value(nativeLaneKey{}).(nativeLaneModel)
+	final := native.model
+	if final == "" {
+		wire, _ := ctx.Value(tpmWireKey{}).(tpmWireRequest)
+		final = strings.TrimSpace(wire.modelName())
+	}
+	return final == "" || final == selected || !s.excludesKeyModel(identity.NativeModelMatch(s.ProjectKeyPlatform, final))
+}
+
 func (s ModelAccessSnapshot) DeniesAllKeyModels() bool {
 	return s.keyModels().DeniesAll()
 }

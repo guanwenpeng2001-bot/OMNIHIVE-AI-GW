@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/core/scope"
-	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/gateway/execution/journal"
 	grants "github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/modules/extensions/actions"
 	v2 "github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/pkg/pluginapi/v2"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/pkg/pluginapi/v2/actions"
@@ -123,7 +122,7 @@ func (m *PluginManager) actionTransfer(req *http.Request, account *Account) (act
 		g.Version != r.extension.manifest.Version || g.ArchiveDigest != r.extension.archiveDigest {
 		return 0, false
 	}
-	if err := journal.Authorize(child, frozen, plan.spec.Model); err != nil {
+	if err := plan.reauthorize(child, frozen); err != nil {
 		return 0, false
 	}
 	child = context.WithValue(child, actionAdmissionKey{}, actionAdmission{r, g})

@@ -185,11 +185,11 @@ func (h *GatewayHandler) OpenCodeGenerateContent(c *gin.Context) {
 			}
 			return
 		}
-		if writeGatewayTPMRequestError(c, forwardErr) {
-			return
-		}
 		if result != nil && (result.UsageIncomplete || result.Usage.InputTokens > 0 || result.Usage.OutputTokens > 0) {
 			h.recordOpenCodeGoogleUsage(c, reqLog, apiKey, subject, subscription, account, result, body, callerModel, pricingAt, channelMapping, action)
+		}
+		if writeGatewayAdmissionRequestError(c, forwardErr) {
+			return
 		}
 		var failoverErr *service.UpstreamFailoverError
 		if errors.As(forwardErr, &failoverErr) && c.Writer.Size() == writerSizeBeforeForward {

@@ -113,6 +113,21 @@ func withTPMWire(ctx context.Context, body []byte, path string) context.Context 
 	return context.WithValue(ctx, tpmWireKey{}, tpmWireRequest{body: body, path: path})
 }
 
+func (wire tpmWireRequest) modelName() string {
+	if model := gjson.GetBytes(wire.body, "model").String(); model != "" {
+		return model
+	}
+	if _, part, ok := strings.Cut(wire.path, "/models/"); ok {
+		model, _, _ := strings.Cut(part, ":")
+		return model
+	}
+	if _, part, ok := strings.Cut(wire.path, "/model/"); ok {
+		model, _, _ := strings.Cut(part, "/invoke")
+		return model
+	}
+	return ""
+}
+
 // Use the reviewed model's ENTIRE accepted input capacity, not a heuristic
 // tokenizer. It includes provider templates, system/tools and conversion extras.
 // This intentionally over-reserves small prompts. Unknown model limits, remote
@@ -126,13 +141,7 @@ func (p *GatewayRequestPlan) estimateTPMWire(ctx context.Context, accountID int6
 	if err != nil || account == nil {
 		return TPMEstimate{}
 	}
-	model := gjson.GetBytes(wire.body, "model").String()
-	if model == "" && strings.Contains(wire.path, "/models/") {
-		model = strings.Split(strings.Split(wire.path, "/models/")[1], ":")[0]
-	}
-	if model == "" && strings.Contains(wire.path, "/model/") {
-		model = strings.Split(strings.SplitN(wire.path, "/model/", 2)[1], "/invoke")[0]
-	}
+	model := wire.modelName()
 	if model == "" {
 		return TPMEstimate{}
 	}

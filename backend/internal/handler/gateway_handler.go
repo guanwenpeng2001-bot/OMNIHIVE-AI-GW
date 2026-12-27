@@ -519,7 +519,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				accountReleaseFunc()
 			}
 			if err != nil {
-				if writeGatewayTPMRequestError(c, err) {
+				if writeGatewayAdmissionRequestError(c, err) {
 					return
 				}
 				var failoverErr *service.UpstreamFailoverError
@@ -1073,6 +1073,13 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			}
 
 			if err != nil {
+				if writeGatewayAdmissionRequestError(c, err) {
+					if result != nil || compatibleResult != nil {
+						submitForwardUsage(result)
+						upstreamServedSession = true
+					}
+					return
+				}
 				// Beta policy block: return 400 immediately, no failover
 				var betaBlockedErr *service.BetaBlockedError
 				if errors.As(err, &betaBlockedErr) {

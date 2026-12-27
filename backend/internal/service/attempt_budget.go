@@ -700,8 +700,8 @@ func generationHTTP(request *http.Request, accountID int64, send func(*http.Requ
 		controller := attempt.New(0)
 		reviewCtx := context.WithoutCancel(ctx)
 		attempt.Record(reviewCtx, DecideAttempt(reviewCtx, &controller, attempt.Failure{AccountID: accountID}))
-		if plan.settlement != nil && plan.Record() {
-			plan.persistUnresolvedUsage(reviewCtx, false)
+		if record != nil && plan.settlement != nil && plan.Record() {
+			plan.persistUnresolvedUsage(reviewCtx, accountID, false)
 		}
 	} else {
 		finish(status, sendErr)
@@ -800,7 +800,8 @@ func nonStreamDrainAttemptContext(ctx context.Context, drain *NonStreamDrain) (c
 }
 
 func IsAttemptAdmissionError(err error) bool {
-	return IsTPMAdmissionError(err) || errors.Is(err, ErrAttemptBudgetExhausted) || errors.Is(err, ErrResponseCommitted) || errors.Is(err, ErrAttemptOutcomeUnknown)
+	return IsTPMAdmissionError(err) || errors.Is(err, journal.ErrScope) ||
+		errors.Is(err, ErrAttemptBudgetExhausted) || errors.Is(err, ErrResponseCommitted) || errors.Is(err, ErrAttemptOutcomeUnknown)
 }
 
 func generationDo(upstream HTTPUpstream, req *http.Request, proxy string, id int64, concurrency int) (*http.Response, error) {

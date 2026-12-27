@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"testing"
 
 	coderws "github.com/coder/websocket"
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/gateway/execution/journal"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/service"
 	"github.com/stretchr/testify/require"
 )
@@ -146,4 +149,25 @@ func TestOpenAIWSIngressEndedByClient_MatchesCloseCodeReportedInLog(t *testing.T
 			}
 		})
 	}
+}
+
+func TestOpenAIWSDispatchScopeDenialClose(t *testing.T) {
+	denial := fmt.Errorf("synthetic dispatch detail: %w", journal.ErrScope)
+	var statuses []coderws.StatusCode
+	var reasons []string
+	closeClient := func(status coderws.StatusCode, reason string) error {
+		statuses = append(statuses, status)
+		reasons = append(reasons, reason)
+		return nil
+	}
+
+	err := &service.UpstreamFailoverError{StatusCode: http.StatusBadGateway, Cause: denial}
+	require.True(t, closeOpenAIWSDispatchScopeDenial(err, closeClient))
+	require.Equal(t, []coderws.StatusCode{coderws.StatusPolicyViolation}, statuses)
+	require.Equal(t, []string{"Access denied"}, reasons)
+
+	require.False(t, closeOpenAIWSDispatchScopeDenial(io.ErrUnexpectedEOF, closeClient))
+	require.False(t, closeOpenAIWSDispatchScopeDenial(&service.UpstreamFailoverError{StatusCode: http.StatusTooManyRequests}, closeClient))
+	require.False(t, closeOpenAIWSDispatchScopeDenial(coderws.CloseError{Code: coderws.StatusPolicyViolation}, closeClient))
+	require.Len(t, statuses, 1)
 }
