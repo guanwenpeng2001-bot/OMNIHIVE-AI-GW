@@ -177,7 +177,7 @@ func (s *ModelPlazaService) expandConfiguredCatalog(ctx context.Context, groups 
 		if group.Platform == PlatformComposite && resolver != nil && resolver.gateway != nil {
 			routeResolver := resolver.gateway.compositeResolver
 			if routeResolver != nil && routeResolver.repo != nil {
-				routes, err := routeResolver.repo.ListByGroup(ctx, group.ID, true)
+				routes, err := catalogGroupRoutes(ctx, routeResolver.repo, group.ID, true)
 				if err != nil {
 					return err
 				}

@@ -131,6 +131,29 @@ type catalogGroupSnapshotKey struct{}
 type catalogGroupSnapshot struct {
 	accounts map[int64][]Account
 	groups   map[int64]*Group
+	routes   map[int64][]CompositeModelRoute
+}
+
+type catalogRouteBatchReader interface {
+	ListByGroups(context.Context, []int64, bool) ([]CompositeModelRoute, error)
+}
+
+func catalogGroupRoutes(ctx context.Context, repo CompositeModelRouteRepository, groupID int64, includeDisabled bool) ([]CompositeModelRoute, error) {
+	batch, ok := ctx.Value(catalogGroupSnapshotKey{}).(*catalogGroupSnapshot)
+	if !ok || batch.routes == nil || batch.groups[groupID] == nil {
+		return repo.ListByGroup(ctx, groupID, includeDisabled)
+	}
+	all := batch.routes[groupID]
+	if includeDisabled {
+		return all, nil
+	}
+	enabled := make([]CompositeModelRoute, 0, len(all))
+	for _, route := range all {
+		if route.Enabled {
+			enabled = append(enabled, route)
+		}
+	}
+	return enabled, nil
 }
 
 // Only private evidence and its bounded computations are shared. Key policy,
@@ -270,11 +293,15 @@ func (resolver *VisibleModelResolver) preloadCatalogGroups(ctx context.Context, 
 		return ctx, nil
 	}
 	groupIDs := make([]int64, 0, len(groups))
+	var compositeIDs []int64
 	snapshot := &catalogGroupSnapshot{accounts: make(map[int64][]Account), groups: make(map[int64]*Group)}
 	for index := range groups {
 		group := &groups[index]
 		groupIDs = append(groupIDs, group.ID)
 		snapshot.groups[group.ID] = group
+		if group.Platform == PlatformComposite {
+			compositeIDs = append(compositeIDs, group.ID)
+		}
 	}
 	sort.Slice(groupIDs, func(first, second int) bool { return groupIDs[first] < groupIDs[second] })
 	accounts, err := resolver.gateway.catalogReadAccounts(ctx, fmt.Sprintf("groups:%v", groupIDs), func() ([]Account, error) {
@@ -299,6 +326,18 @@ func (resolver *VisibleModelResolver) preloadCatalogGroups(ctx context.Context, 
 				continue
 			}
 			snapshot.accounts[groupID] = append(snapshot.accounts[groupID], account)
+		}
+	}
+	if routing := resolver.gateway.compositeResolver; routing != nil && len(compositeIDs) > 0 {
+		if reader, ok := routing.repo.(catalogRouteBatchReader); ok {
+			routes, err := reader.ListByGroups(ctx, compositeIDs, true)
+			if err != nil {
+				return ctx, err
+			}
+			snapshot.routes = make(map[int64][]CompositeModelRoute, len(compositeIDs))
+			for _, route := range routes {
+				snapshot.routes[route.GroupID] = append(snapshot.routes[route.GroupID], route)
+			}
 		}
 	}
 	return context.WithValue(ctx, catalogGroupSnapshotKey{}, snapshot), nil

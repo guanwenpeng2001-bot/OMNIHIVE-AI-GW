@@ -321,8 +321,10 @@ func (r *VisibleModelResolver) resolveScoped(ctx context.Context, groupID *int64
 			// Do not publish it under an old user or routing-group authorization.
 			err = access.authorize(ctx, groupID, true)
 		}
+		// Both catalog panel callers validate the complete batch before returning it.
+		_, panelRead := ctx.Value(catalogGroupSnapshotKey{}).(*catalogGroupSnapshot)
 		validateErr := err
-		if validateErr == nil {
+		if validateErr == nil && !panelRead {
 			validateErr = r.validate(ctx)
 		}
 		if err := ctx.Err(); err != nil {
@@ -514,7 +516,7 @@ func (s *GatewayService) resolveVisibleModelIDs(ctx context.Context, groupID *in
 		}
 		resolver = &resolverCopy
 		if resolver.repo != nil {
-			routes, err := resolver.repo.ListByGroup(ctx, *groupID, false)
+			routes, err := catalogGroupRoutes(ctx, resolver.repo, *groupID, false)
 			if err != nil {
 				return []string{}, err
 			}

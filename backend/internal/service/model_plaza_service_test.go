@@ -5,11 +5,77 @@ package service
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/config"
 	"github.com/stretchr/testify/require"
 )
+
+type catalogBatchRouteRepo struct {
+	CompositeModelRouteRepository
+	requests [][]int64
+	change   func()
+}
+
+func (repo *catalogBatchRouteRepo) ListByGroup(ctx context.Context, id int64, includeDisabled bool) ([]CompositeModelRoute, error) {
+	return repo.ListByGroups(ctx, []int64{id}, includeDisabled)
+}
+
+func (repo *catalogBatchRouteRepo) ListByGroups(_ context.Context, ids []int64, includeDisabled bool) ([]CompositeModelRoute, error) {
+	repo.requests = append(repo.requests, slices.Clone(ids))
+	if repo.change != nil {
+		repo.change()
+	}
+	var routes []CompositeModelRoute
+	if slices.Contains(ids, 1) {
+		route := CompositeModelRoute{
+			GroupID: 1, PublicModel: "public", TargetPlatform: PlatformOpenAI, UpstreamModel: "deployment",
+			MatchType: CompositeRouteMatchExact, Enabled: true, Notes: vendorCatalogManagedRoute,
+		}
+		routes = append(routes, route)
+		if includeDisabled {
+			route.PublicModel, route.Enabled = "offline", false
+			routes = append(routes, route)
+		}
+	}
+	return routes, nil
+}
+
+func TestCatalogBatchRoutesRespectScopeAndGeneration(t *testing.T) {
+	account := catalogEvidenceAccount(11, PlatformOpenAI, "deployment")
+	account.GroupIDs = []int64{1, 2}
+	repo := &catalogBatchTestRepository{accounts: []Account{account}}
+	groups := []Group{{ID: 1, Platform: PlatformComposite}, {ID: 2, Platform: PlatformComposite, IsExclusive: true}}
+	for id := int64(3); id <= 10; id++ {
+		groups = append(groups, Group{ID: id, Platform: PlatformComposite})
+	}
+	gateway := catalogSnapshotTestGateway(repo, groups)
+	routes := &catalogBatchRouteRepo{}
+	gateway.compositeResolver = NewCompositeRouteResolver(routes)
+	channels := &visiblePolicyChannelRepo{channels: []Channel{plazaPricedChannel(7, "public", []int64{1, 2, 3}, PlatformOpenAI, "public", "offline")}}
+	service := NewChannelService(channels, gateway.groupRepo, nil, nil, nil)
+	service.visibleModels = &VisibleModelResolver{gateway: gateway}
+	plaza := NewModelPlazaService(channels, gateway.groupRepo, nil, nil, NewModelPricingResolver(service, nil))
+
+	views, err := plaza.ListPublicCatalogGroups(context.Background())
+	require.NoError(t, err)
+	models := catalogGroupModels(views)
+	require.NotContains(t, models, int64(2))
+	online := PlazaModelIdentity{Platform: PlatformOpenAI, Name: "public"}
+	offline := PlazaModelIdentity{Platform: PlatformOpenAI, Name: "offline"}
+	require.NotEmpty(t, models[1][online].CatalogBindings)
+	require.True(t, models[1][offline].CatalogOnly)
+	require.Empty(t, models[1][offline].CatalogBindings)
+	require.Empty(t, models[3][online].CatalogBindings)
+	require.Equal(t, [][]int64{{1, 3, 4, 5, 6, 7, 8, 9, 10}}, routes.requests)
+	require.LessOrEqual(t, repo.checks.Load(), int64(4))
+
+	routes.change = func() { repo.generation.Add(1) }
+	changed, err := plaza.ListPublicCatalogGroups(context.Background())
+	require.ErrorIs(t, err, ErrVisibleModelRevisionChanged)
+	require.Nil(t, changed)
+}
 
 // newPlazaService 构造 ListGroups 测试用的 ModelPlazaService（不接计费服务：展示定价原样透传）。
 func newPlazaService(channels []Channel, groups []Group, pricing *PricingService) *ModelPlazaService {

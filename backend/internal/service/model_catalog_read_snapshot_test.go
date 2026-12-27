@@ -19,6 +19,7 @@ type catalogBatchTestRepository struct {
 	AccountRepository
 	accounts    []Account
 	generation  atomic.Int64
+	checks      atomic.Int64
 	reads       atomic.Int64
 	parentReads atomic.Int64
 	requested   []int64
@@ -28,6 +29,7 @@ type catalogBatchTestRepository struct {
 }
 
 func (repository *catalogBatchTestRepository) ModelCatalogGeneration(context.Context, string) (int64, error) {
+	repository.checks.Add(1)
 	return repository.generation.Load(), nil
 }
 func (repository *catalogBatchTestRepository) ListModelCatalogAccountsForGroups(ctx context.Context, groups []int64) ([]Account, error) {
