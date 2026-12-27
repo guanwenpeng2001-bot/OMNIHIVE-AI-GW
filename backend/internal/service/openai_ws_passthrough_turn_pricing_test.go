@@ -275,8 +275,10 @@ func testPassthroughIngressFreezesSubsequentTurnBeforeRequestPolicy(t *testing.T
 		t.Fatal("second turn start was not reported")
 	}
 
-	_ = clientConn.CloseNow()
+	// Publish the cancellation before closing the peer so a normal client
+	// disconnect cannot finish the relay before it observes the cause.
 	cancelControl(context.Canceled)
+	_ = clientConn.CloseNow()
 	select {
 	case serverErrValue := <-serverErr:
 		require.ErrorIs(t, serverErrValue, context.Canceled)
