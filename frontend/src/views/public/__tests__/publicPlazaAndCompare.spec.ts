@@ -334,6 +334,48 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     expect(detailWrapper.text()).not.toContain('Unobserved')
   })
 
+  it.each([
+    { label: 'partial token', state: 'partial', input: sampleCatalogItems[0].input_rate, extra: [], amount: '$0.075' },
+    {
+      label: 'per-request',
+      state: 'priced',
+      input: null,
+      extra: [{ kind: 'request', rate: { currency: 'USD', amount: '1.25', per: '1', unit: 'request' } }],
+      amount: '$1.25'
+    }
+  ])('identifies the provider and key group dependency for a $label rate', async ({ state, input, extra, amount }) => {
+    apiGetMock.mockResolvedValue({
+      data: {
+        model: {
+          ...sampleCatalogItems[0],
+          billing: { state },
+          input_rate: input,
+          output_rate: null
+        },
+        additional_rates: extra
+      }
+    })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/model-plaza/:id', component: PublicModelDetailView }]
+    })
+    await router.push(`/model-plaza/${MODEL_A_ID}`)
+    const detail = mount(PublicModelDetailView, {
+      global: {
+        plugins: [router, createI18n({ legacy: false, locale: 'en', messages: { en: {} } })],
+        stubs: { SiteICPFooter: true, LocaleSwitcher: true }
+      }
+    })
+    wrappers.push(detail)
+    await flushPromises()
+
+    const pricing = detail.get('[data-testid="detail-section-pricing"]').text()
+    expect(pricing).toContain(amount)
+    expect(pricing).toContain('Provider')
+    expect(pricing).toContain('openai')
+    expect(pricing).toContain('API key’s group')
+  })
+
   it('does not override backend unpriced quote with local estimate in PublicCompareView', async () => {
     apiGetMock.mockResolvedValueOnce({
       data: { items: sampleCatalogItems, next_cursor: null }
@@ -1344,6 +1386,10 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     expect(eyebrow.text()).toContain('Anthropic')
     expect(eyebrow.text()).not.toContain('workbuddy')
     expect(eyebrow.find('svg').exists()).toBe(true)
+    const priceSection = detail.get('[data-testid="detail-section-pricing"]')
+    expect(priceSection.text()).toContain('供应商')
+    expect(priceSection.text()).toContain('workbuddy')
+    expect(priceSection.text()).toContain('API 密钥的分组')
 
     // 3. PublicCompareView: search matches vendor label/slug and compare row renders vendor
     await router.push(`/model-plaza/compare?ids=${MODEL_A_ID},${MODEL_B_ID}`)
@@ -1374,6 +1420,7 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     await flushPromises()
 
     expect(pricing.get('[data-testid="pricing-estimator-model-select"]').text()).toContain('GLM-5 (智谱 GLM)')
+    expect(pricing.get('[data-testid="pricing-estimator"]').text()).toContain('API 密钥的分组')
     expect(pricing.text()).not.toContain('workbuddy')
     expect(pricing.text()).not.toContain('openrouter')
     expect(pricing.findAll('[data-testid="pricing-vendor-label"] svg').length).toBe(2)

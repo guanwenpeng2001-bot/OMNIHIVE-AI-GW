@@ -18,7 +18,7 @@ import (
 
 type antigravityCompatStreamAdapter interface {
 	Emit(*apicompat.AnthropicStreamEvent, *antigravityClientWriter)
-	Finalize(*antigravityClientWriter)
+	Finalize(*antigravityClientWriter, *ClaudeUsage)
 	WriteError(*antigravityClientWriter, string)
 }
 
@@ -45,8 +45,17 @@ func (a *antigravityChatStreamAdapter) Emit(event *apicompat.AnthropicStreamEven
 	}
 }
 
-func (a *antigravityChatStreamAdapter) Finalize(writer *antigravityClientWriter) {
-	for _, responseEvent := range apicompat.FinalizeAnthropicResponsesStream(a.anthropicState) {
+// Gemini can report cache and thought tokens after the candidate finish reason.
+func finalizeAntigravityResponse(state *apicompat.AnthropicEventToResponsesState, usage *ClaudeUsage) []apicompat.ResponsesStreamEvent {
+	state.InputTokens = usage.InputTokens
+	state.OutputTokens = usage.OutputTokens
+	state.CacheReadInputTokens = usage.CacheReadInputTokens
+	state.CacheCreationInputTokens = usage.CacheCreationInputTokens
+	return apicompat.FinalizeAnthropicResponsesStream(state)
+}
+
+func (a *antigravityChatStreamAdapter) Finalize(writer *antigravityClientWriter, usage *ClaudeUsage) {
+	for _, responseEvent := range finalizeAntigravityResponse(a.anthropicState, usage) {
 		a.emitResponseEvent(&responseEvent, writer)
 	}
 	for _, chunk := range apicompat.FinalizeResponsesChatStream(a.chatState) {
@@ -88,8 +97,8 @@ func (a *antigravityResponsesStreamAdapter) Emit(event *apicompat.AnthropicStrea
 	}
 }
 
-func (a *antigravityResponsesStreamAdapter) Finalize(writer *antigravityClientWriter) {
-	for _, responseEvent := range apicompat.FinalizeAnthropicResponsesStream(a.anthropicState) {
+func (a *antigravityResponsesStreamAdapter) Finalize(writer *antigravityClientWriter, usage *ClaudeUsage) {
+	for _, responseEvent := range finalizeAntigravityResponse(a.anthropicState, usage) {
 		a.emitResponseEvent(responseEvent, writer)
 	}
 }
@@ -139,12 +148,10 @@ type antigravityCompatStreamSession struct {
 	adapter        antigravityCompatStreamAdapter
 	writer         *antigravityClientWriter
 	ctx            *gin.Context
-	usage          *ClaudeUsage
 	pendingEvents  []apicompat.AnthropicStreamEvent
 	firstTokenMs   *int
 	startTime      time.Time
 	meaningfulData bool
-	sawStop        bool
 }
 
 func newAntigravityCompatStreamSession(
@@ -157,7 +164,6 @@ func newAntigravityCompatStreamSession(
 		processor: antigravity.NewStreamingProcessor(model),
 		adapter:   adapter,
 		writer:    writer,
-		usage:     &ClaudeUsage{},
 		startTime: startTime,
 	}
 }
@@ -176,27 +182,26 @@ func (s *antigravityCompatStreamSession) hasMeaningfulData() bool {
 
 func (s *antigravityCompatStreamSession) finish() (*antigravityStreamResult, error) {
 	finalEvents, usage := s.processor.Finish()
-	mergeAntigravityCompatUsage(s.usage, usage)
 	s.consumeClaudeEvents(finalEvents)
-	if !s.hasMeaningfulData() && !s.writer.Disconnected() {
+	if !s.hasMeaningfulData() && !s.writer.Disconnected() && !s.emitTextlessTokenLimit(usage.OutputTokens) {
 		return nil, s.noContentError()
 	}
-	s.adapter.Finalize(s.writer)
-	return s.result(s.writer.Disconnected()), nil
+	finalUsage := antigravityStreamUsage(usage)
+	s.adapter.Finalize(s.writer, finalUsage)
+	return s.result(finalUsage, s.writer.Disconnected()), nil
 }
 
 func (s *antigravityCompatStreamSession) collectResult(clientDisconnect bool) *antigravityStreamResult {
 	_, usage := s.processor.Finish()
-	mergeAntigravityCompatUsage(s.usage, usage)
-	return s.result(clientDisconnect)
+	return s.result(antigravityStreamUsage(usage), clientDisconnect)
 }
 
-func (s *antigravityCompatStreamSession) result(clientDisconnect bool) *antigravityStreamResult {
+func (s *antigravityCompatStreamSession) result(usage *ClaudeUsage, clientDisconnect bool) *antigravityStreamResult {
 	return &antigravityStreamResult{
-		usage:            s.usage,
+		usage:            usage,
 		firstTokenMs:     s.firstTokenMs,
 		clientDisconnect: clientDisconnect,
-		usageIncomplete:  !s.sawStop,
+		usageIncomplete:  !s.processor.HasFinishReason(),
 	}
 }
 
@@ -221,13 +226,9 @@ func (s *antigravityCompatStreamSession) consumeClaudeData(eventType, payload st
 	if event.Type == "" {
 		event.Type = eventType
 	}
-	if event.Usage != nil {
-		mergeAnthropicUsage(s.usage, *event.Usage)
+	if event.Type == "message_stop" {
+		return
 	}
-	if event.Message != nil {
-		mergeAnthropicUsage(s.usage, event.Message.Usage)
-	}
-	s.sawStop = s.sawStop || event.Type == "message_stop"
 	s.emitOrBuffer(event)
 }
 
@@ -245,6 +246,31 @@ func (s *antigravityCompatStreamSession) emitOrBuffer(event apicompat.AnthropicS
 	s.meaningfulData = true
 	ms := int(time.Since(s.startTime).Milliseconds())
 	s.firstTokenMs = &ms
+	s.emitPendingEvents()
+}
+
+func (s *antigravityCompatStreamSession) emitTextlessTokenLimit(outputTokens int) bool {
+	if !s.processor.HasFinishReason() || outputTokens <= 0 {
+		return false
+	}
+	for i := range s.pendingEvents {
+		event := &s.pendingEvents[i]
+		if event.Type != "message_delta" {
+			continue
+		}
+		if event.Delta == nil || event.Delta.StopReason != "max_tokens" {
+			return false
+		}
+
+		s.adapter.Emit(&s.pendingEvents[0], s.writer)
+		s.adapter.Emit(event, s.writer)
+		s.pendingEvents = nil
+		return true
+	}
+	return false
+}
+
+func (s *antigravityCompatStreamSession) emitPendingEvents() {
 	for i := range s.pendingEvents {
 		s.adapter.Emit(&s.pendingEvents[i], s.writer)
 	}
@@ -271,15 +297,14 @@ func isMeaningfulAntigravityCompatEvent(event *apicompat.AnthropicStreamEvent) b
 	return false
 }
 
-func mergeAntigravityCompatUsage(dst *ClaudeUsage, src *antigravity.ClaudeUsage) {
-	if dst == nil || src == nil {
-		return
+func antigravityStreamUsage(src *antigravity.ClaudeUsage) *ClaudeUsage {
+	return &ClaudeUsage{
+		InputTokens:              src.InputTokens,
+		OutputTokens:             src.OutputTokens,
+		CacheCreationInputTokens: src.CacheCreationInputTokens,
+		CacheReadInputTokens:     src.CacheReadInputTokens,
+		ImageOutputTokens:        src.ImageOutputTokens,
 	}
-	dst.InputTokens = src.InputTokens
-	dst.OutputTokens = src.OutputTokens
-	dst.CacheCreationInputTokens = src.CacheCreationInputTokens
-	dst.CacheReadInputTokens = src.CacheReadInputTokens
-	dst.ImageOutputTokens = src.ImageOutputTokens
 }
 
 func (s *AntigravityGatewayService) handleAntigravityCompatStream(
@@ -313,7 +338,7 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStream(
 	if timeoutTimer != nil {
 		defer timeoutTimer.Stop()
 	}
-	keepaliveTicker, keepaliveCh := s.newAntigravityCompatKeepaliveTicker()
+	keepaliveTicker, keepaliveCh, _ := s.newAntigravityCompatKeepaliveTicker()
 	if keepaliveTicker != nil {
 		defer keepaliveTicker.Stop()
 	}
@@ -327,15 +352,15 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStream(
 		case <-c.Request.Context().Done():
 			return session.collectResult(true), nil
 		case event, open := <-events:
+			if (!open || event.err != nil) && session.processor.HasFinishReason() {
+				return session.finish()
+			}
 			if !open {
-				if !session.hasMeaningfulData() && !writer.Disconnected() {
+				if !session.hasMeaningfulData() {
 					return nil, session.noContentError()
 				}
-				if !session.sawStop {
-					writeAntigravityCompatStreamError(c, adapter, writer, "incomplete_stream")
-					return session.collectResult(false), io.ErrUnexpectedEOF
-				}
-				return session.finish()
+				writeAntigravityCompatStreamError(c, adapter, writer, "incomplete_stream")
+				return session.collectResult(false), io.ErrUnexpectedEOF
 			}
 			if event.err != nil {
 				return s.handleAntigravityCompatReadError(c, session, event.err, maxLineSize, prefix)
@@ -347,6 +372,9 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStream(
 		case <-timeoutCh:
 			if writer.Disconnected() {
 				return session.collectResult(true), nil
+			}
+			if session.processor.HasFinishReason() {
+				return session.finish()
 			}
 			if !session.hasMeaningfulData() {
 				return nil, session.noContentError()
@@ -388,7 +416,11 @@ func (s *AntigravityGatewayService) startAntigravityCompatScanner(
 			}
 		}
 		for scanner.Scan() {
-			if !send(antigravityCompatScanEvent{line: scanner.Text()}) {
+			line := scanner.Text()
+			if data, ok := strings.CutPrefix(strings.TrimSpace(line), "data:"); ok && strings.TrimSpace(data) == "[DONE]" {
+				return
+			}
+			if !send(antigravityCompatScanEvent{line: line}) {
 				return
 			}
 		}
@@ -406,16 +438,16 @@ func (s *AntigravityGatewayService) antigravityCompatStreamTimeout() time.Durati
 	return time.Duration(s.settingService.cfg.Gateway.StreamDataIntervalTimeout) * time.Second
 }
 
-func (s *AntigravityGatewayService) newAntigravityCompatKeepaliveTicker() (*time.Ticker, <-chan time.Time) {
+func (s *AntigravityGatewayService) newAntigravityCompatKeepaliveTicker() (*time.Ticker, <-chan time.Time, time.Duration) {
 	if s.settingService == nil || s.settingService.cfg == nil {
-		return nil, nil
+		return nil, nil, 0
 	}
 	interval := time.Duration(s.settingService.cfg.Gateway.StreamKeepaliveInterval) * time.Second
 	if interval <= 0 {
-		return nil, nil
+		return nil, nil, 0
 	}
 	ticker := time.NewTicker(interval)
-	return ticker, ticker.C
+	return ticker, ticker.C, interval
 }
 
 func newAntigravityCompatTimer(timeout time.Duration) (*time.Timer, <-chan time.Time) {

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -379,6 +380,8 @@ func (s *PricingService) checkAndUpdatePricing() error {
 		return nil
 	}
 
+	s.reconcileLocalPricingHash()
+
 	// 没有哈希URL时，基于文件年龄检查
 	info, err := os.Stat(pricingFile)
 	if err != nil {
@@ -396,6 +399,58 @@ func (s *PricingService) checkAndUpdatePricing() error {
 	}
 
 	return nil
+}
+
+func (s *PricingService) reconcileLocalPricingHash() {
+	hashFile := s.getHashFilePath()
+	info, err := os.Lstat(hashFile)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			logger.LegacyPrintf("service.pricing", "[WARN] [Pricing] Could not inspect pricing hash: %v", err)
+		}
+		return
+	}
+	if !info.Mode().IsRegular() {
+		return
+	}
+
+	s.mu.RLock()
+	localHash := s.localHash
+	s.mu.RUnlock()
+
+	if info.Size() <= sha256.Size*2+2 {
+		file, err := os.Open(hashFile)
+		if err != nil {
+			logger.LegacyPrintf("service.pricing", "[WARN] [Pricing] Could not read pricing hash: %v", err)
+			return
+		}
+		openedInfo, statErr := file.Stat()
+		if statErr != nil || !openedInfo.Mode().IsRegular() || !os.SameFile(info, openedInfo) {
+			_ = file.Close()
+			return
+		}
+		stored, readErr := io.ReadAll(io.LimitReader(file, sha256.Size*2+3))
+		_ = file.Close()
+		if readErr != nil {
+			logger.LegacyPrintf("service.pricing", "[WARN] [Pricing] Could not read pricing hash: %v", readErr)
+			return
+		}
+		if len(stored) <= sha256.Size*2+2 && strings.EqualFold(strings.TrimSpace(string(stored)), localHash) {
+			return
+		}
+	}
+
+	currentInfo, err := os.Lstat(hashFile)
+	if err != nil || !currentInfo.Mode().IsRegular() || !os.SameFile(info, currentInfo) {
+		return
+	}
+	s.savePricingHash(localHash)
+}
+
+func (s *PricingService) savePricingHash(hash string) {
+	if err := writePricingFileAtomically(s.getHashFilePath(), []byte(hash+"\n")); err != nil {
+		logger.LegacyPrintf("service.pricing", "[WARN] [Pricing] Could not save pricing hash: %v", err)
+	}
 }
 
 // syncWithRemote 与远程同步（基于哈希校验）
@@ -608,10 +663,7 @@ func (s *PricingService) downloadPricingData() error {
 	if remoteHash != "" {
 		syncHash = remoteHash
 	}
-	hashFile := s.getHashFilePath()
-	if err := os.WriteFile(hashFile, []byte(syncHash+"\n"), 0644); err != nil {
-		return fmt.Errorf("save pricing hash: %w", err)
-	}
+	s.savePricingHash(syncHash)
 
 	// 更新内存数据
 	s.mu.Lock()

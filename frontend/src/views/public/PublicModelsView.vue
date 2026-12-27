@@ -195,11 +195,8 @@ onBeforeUnmount(() => {
           {{ isZh ? '模型广场' : 'Models' }}
         </h1>
         <p class="mt-2 max-w-[68ch] text-sm text-oh-secondary">
-          {{
-            isZh
-              ? '浏览所有支持的 AI 模型，按能力、上下文长度与价格快速选型。'
-              : 'Browse supported AI models by capability, context window, and pricing.'
-          }}
+          {{ isZh ? '按能力、上下文长度与价格筛选模型。' : 'Filter models by capability, context window and price.' }}
+          {{ copy.billing.routeNote }}
         </p>
       </div>
       <div class="flex flex-wrap items-center gap-2">

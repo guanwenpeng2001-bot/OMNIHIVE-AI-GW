@@ -719,6 +719,259 @@ func TestAntigravityCompatUsageOnlyStreamTriggersFailover(t *testing.T) {
 	}
 }
 
+func TestAntigravityCompatUsageAfterVisibleFinish(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	wire := `data: {"candidates":[{"content":{"parts":[{"text":"hello"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":1}}` + "\n\n" +
+		`data: {"usageMetadata":{"promptTokenCount":8,"cachedContentTokenCount":8,"candidatesTokenCount":1,"thoughtsTokenCount":3}}` + "\n\n"
+	for _, endpoint := range []string{"chat", "responses", "messages"} {
+		for _, tail := range []string{"complete", "empty metadata", "read failure", "idle timeout", "after done"} {
+			t.Run(endpoint+"/"+tail, func(t *testing.T) {
+				svc := newAntigravityCompatService(config.GatewayConfig{StreamDataIntervalTimeout: 1}, nil)
+				c, recorder := newAntigravityCompatContext(http.MethodPost, "/", nil)
+				resp := &http.Response{StatusCode: http.StatusOK}
+				switch tail {
+				case "read failure":
+					resp.Body = &antigravityCompatErrorReader{data: []byte(wire), err: io.ErrUnexpectedEOF}
+				case "idle timeout":
+					reader, writer := io.Pipe()
+					t.Cleanup(func() { _ = writer.Close() })
+					go func() { _, _ = io.WriteString(writer, wire) }()
+					resp.Body = reader
+				case "empty metadata":
+					resp.Body = io.NopCloser(strings.NewReader(wire + `data: {"usageMetadata":{}}` + "\n\ndata: [DONE]\n\n"))
+				case "after done":
+					resp.Body = io.NopCloser(strings.NewReader(wire + "data: [DONE]\n\n" +
+						`data: {"candidates":[{"content":{"parts":[{"text":"extra"}]},"finishReason":"STOP"}],"usageMetadata":{"candidatesTokenCount":99}}` + "\n\n"))
+				default:
+					resp.Body = io.NopCloser(strings.NewReader(wire + "data: [DONE]\n\n"))
+				}
+				var result *antigravityStreamResult
+				var err error
+				switch endpoint {
+				case "chat":
+					result, err = svc.handleChatCompletionsStreamingFromAntigravity(c, resp, time.Now(), "gemini-4-neon", true)
+				case "responses":
+					result, err = svc.handleResponsesStreamingFromAntigravity(c, resp, time.Now(), "gemini-4-neon")
+				case "messages":
+					result, err = svc.handleClaudeStreamingResponse(c, resp, time.Now(), "gemini-4-neon")
+				}
+				require.NoError(t, err)
+				require.NotNil(t, result)
+				require.False(t, result.usageIncomplete)
+				require.Equal(t, 0, result.usage.InputTokens)
+				require.Equal(t, 8, result.usage.CacheReadInputTokens)
+				require.Equal(t, 4, result.usage.OutputTokens)
+				body := recorder.Body.String()
+				require.Contains(t, body, "hello")
+				require.NotContains(t, body, "extra")
+				require.NotContains(t, body, "event: error")
+				if endpoint == "messages" {
+					require.Equal(t, 1, strings.Count(body, "event: message_delta"))
+					require.Equal(t, 1, strings.Count(body, "event: message_stop"))
+					_, terminal, ok := strings.Cut(body, "event: message_delta\ndata: ")
+					require.True(t, ok)
+					payload, _, _ := strings.Cut(terminal, "\n")
+					require.Equal(t, "end_turn", gjson.Get(payload, "delta.stop_reason").String())
+					require.True(t, gjson.Get(payload, "usage.input_tokens").Exists())
+					require.Zero(t, gjson.Get(payload, "usage.input_tokens").Int())
+					require.EqualValues(t, 8, gjson.Get(payload, "usage.cache_read_input_tokens").Int())
+					require.EqualValues(t, 4, gjson.Get(payload, "usage.output_tokens").Int())
+					return
+				}
+				require.Equal(t, 1, strings.Count(body, `"total_tokens":12`))
+				require.Contains(t, body, `"cached_tokens":8`)
+				if endpoint == "chat" {
+					require.Equal(t, 1, strings.Count(body, "data: [DONE]"))
+					require.Contains(t, body, `"completion_tokens":4`)
+				} else {
+					require.Equal(t, 1, strings.Count(body, "event: response.completed"))
+					require.Contains(t, body, `"output_tokens":4`)
+				}
+			})
+		}
+	}
+}
+
+func TestAntigravityCompatTextlessStreamTermination(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	tests := []struct {
+		name         string
+		wire         string
+		outputTokens int
+		cachedTokens int
+		disconnect   bool
+	}{
+		{
+			name:         "wrapped generated tokens",
+			wire:         `data: {"response":{"candidates":[{"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":8,"cachedContentTokenCount":2,"candidatesTokenCount":1}}}` + "\n\n",
+			outputTokens: 1,
+			cachedTokens: 2,
+		},
+		{
+			name: "wrapped thoughts before finish",
+			wire: `data: {"response":{"usageMetadata":{"promptTokenCount":8,"thoughtsTokenCount":2}}}` + "\n\n" +
+				`data: {"response":{"candidates":[{"finishReason":"MAX_TOKENS"}]}}` + "\n\n",
+			outputTokens: 2,
+		},
+		{
+			name: "wrapped thoughts after finish",
+			wire: `data: {"response":{"usageMetadata":{"promptTokenCount":8}}}` + "\n\n" +
+				`data: {"response":{"candidates":[{"finishReason":"MAX_TOKENS"}]}}` + "\n\n" +
+				`data: {"response":{"usageMetadata":{"promptTokenCount":8,"cachedContentTokenCount":8,"thoughtsTokenCount":3}}}` + "\n\ndata: [DONE]\n\n",
+			outputTokens: 3,
+			cachedTokens: 8,
+		},
+		{
+			name: "late cache count without repeated prompt",
+			wire: `data: {"candidates":[{"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":1}}` + "\n\n" +
+				`data: {"usageMetadata":{"cachedContentTokenCount":5}}` + "\n\ndata: [DONE]\n\n",
+			outputTokens: 1,
+			cachedTokens: 5,
+		},
+		{
+			name: "split counters with a repeated prompt",
+			wire: `data: {"usageMetadata":{"cachedContentTokenCount":5,"thoughtsTokenCount":3}}` + "\n\n" +
+				`data: {"candidates":[{"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":1}}` + "\n\n" +
+				`data: {"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":1}}` + "\n\ndata: [DONE]\n\n",
+			outputTokens: 4,
+			cachedTokens: 5,
+		},
+		{
+			name:         "unwrapped generated tokens and thoughts",
+			wire:         `data: {"candidates":[{"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":1,"thoughtsTokenCount":2}}` + "\n\n",
+			outputTokens: 3,
+		},
+		{
+			name: "empty usage after done",
+			wire: `data: {"response":{"candidates":[{"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":8,"cachedContentTokenCount":2,"thoughtsTokenCount":3}}}` + "\n\ndata: [DONE]\n\n" +
+				`data: {"response":{"usageMetadata":{}}}` + "\n\n",
+			outputTokens: 3,
+			cachedTokens: 2,
+		},
+		{
+			name:         "signature-only thinking at token limit",
+			wire:         `data: {"response":{"candidates":[{"content":{"parts":[{"thought":true,"thoughtSignature":"compat_signature"}]},"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":8,"thoughtsTokenCount":3}}}` + "\n\ndata: [DONE]\n\n",
+			outputTokens: 3,
+		},
+		{
+			name: "generated usage after done",
+			wire: `data: {"response":{"candidates":[{"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":8}}}` + "\n\ndata: [DONE]\n\n" +
+				`data: {"response":{"usageMetadata":{"promptTokenCount":8,"thoughtsTokenCount":3}}}` + "\n\n",
+		},
+		{
+			name:         "client disconnect before terminal is written",
+			wire:         `data: {"response":{"candidates":[{"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":8,"thoughtsTokenCount":1}}}` + "\n\n",
+			outputTokens: 1,
+			disconnect:   true,
+		},
+		{
+			name: "empty",
+		},
+		{
+			name: "usage only with generated tokens",
+			wire: `data: {"response":{"usageMetadata":{"promptTokenCount":8,"thoughtsTokenCount":2}}}` + "\n\ndata: [DONE]\n\n",
+		},
+		{
+			name: "ordinary stop with generated tokens",
+			wire: `data: {"response":{"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":1}}}` + "\n\n",
+		},
+		{
+			name: "max tokens with only prompt and total counts",
+			wire: `data: {"response":{"candidates":[{"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":8,"totalTokenCount":9}}}` + "\n\n",
+		},
+		{
+			name: "truncated grounding metadata without a candidate finish",
+			wire: `data: {"candidates":[{"groundingMetadata":{"webSearchQueries":["test query"]}}]}` + "\n\n",
+		},
+		{
+			name: "truncated finish after generated usage",
+			wire: `data: {"response":{"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":1}}}` + "\n\n" +
+				`data: {"response":{"candidates":[{"finishReason":"MAX_TOKENS"}`,
+		},
+	}
+	for _, endpoint := range []string{"chat", "responses"} {
+		t.Run(endpoint, func(t *testing.T) {
+			for _, tt := range tests {
+				t.Run(tt.name, func(t *testing.T) {
+					svc := newAntigravityCompatService(config.GatewayConfig{}, nil)
+					c, recorder := newAntigravityCompatContext(http.MethodPost, "/", nil)
+					if tt.disconnect {
+						c.Writer = &antigravityFailingWriter{ResponseWriter: c.Writer, failAfter: 0}
+					}
+					resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(tt.wire))}
+					var result *antigravityStreamResult
+					var err error
+					if endpoint == "chat" {
+						result, err = svc.handleChatCompletionsStreamingFromAntigravity(c, resp, time.Now(), "model", true)
+					} else {
+						result, err = svc.handleResponsesStreamingFromAntigravity(c, resp, time.Now(), "model")
+					}
+					if tt.outputTokens == 0 {
+						var failoverErr *UpstreamFailoverError
+						require.ErrorAs(t, err, &failoverErr)
+						require.True(t, failoverErr.RetryableOnSameAccount)
+						require.Nil(t, result)
+						require.False(t, c.Writer.Written())
+						require.Empty(t, recorder.Header().Get("Content-Type"))
+						require.Empty(t, recorder.Body.String())
+						return
+					}
+
+					require.NoError(t, err, "explicit MAX_TOKENS with generated usage must reach the client")
+					require.NotNil(t, result)
+					require.False(t, result.usageIncomplete)
+					require.Equal(t, tt.disconnect, result.clientDisconnect)
+					require.Equal(t, 8-tt.cachedTokens, result.usage.InputTokens)
+					require.Equal(t, tt.cachedTokens, result.usage.CacheReadInputTokens)
+					require.Equal(t, tt.outputTokens, result.usage.OutputTokens)
+					if tt.disconnect {
+						require.Empty(t, recorder.Body.String())
+						return
+					}
+					require.Equal(t, http.StatusOK, recorder.Code)
+					require.True(t, c.Writer.Written())
+					require.Equal(t, "text/event-stream", recorder.Header().Get("Content-Type"))
+					requireAntigravityTextlessTerminal(t, endpoint, recorder.Body.String(), tt.outputTokens, tt.cachedTokens)
+				})
+			}
+		})
+	}
+}
+
+func requireAntigravityTextlessTerminal(t *testing.T, endpoint, body string, outputTokens, cachedTokens int) {
+	t.Helper()
+	frames := strings.Split(strings.TrimSpace(body), "\n\n")
+	var usage gjson.Result
+	inputKey, outputKey := "input_tokens", "output_tokens"
+	if endpoint == "chat" {
+		require.Len(t, frames, 4)
+		require.Equal(t, "data: [DONE]", frames[3])
+		start := gjson.Parse(strings.TrimPrefix(frames[0], "data: "))
+		finish := gjson.Parse(strings.TrimPrefix(frames[1], "data: "))
+		require.JSONEq(t, `{"role":"assistant"}`, start.Get("choices.0.delta").Raw)
+		require.JSONEq(t, `{"content":""}`, finish.Get("choices.0.delta").Raw)
+		require.Equal(t, "length", finish.Get("choices.0.finish_reason").String())
+		usageFrame := gjson.Parse(strings.TrimPrefix(frames[2], "data: "))
+		require.JSONEq(t, `[]`, usageFrame.Get("choices").Raw)
+		usage = usageFrame.Get("usage")
+		inputKey, outputKey = "prompt_tokens", "completion_tokens"
+	} else {
+		require.Len(t, frames, 2)
+		require.True(t, strings.HasPrefix(frames[0], "event: response.created\n"))
+		payload, ok := strings.CutPrefix(frames[1], "event: response.incomplete\ndata: ")
+		require.True(t, ok)
+		response := gjson.Get(payload, "response")
+		require.Equal(t, "incomplete", response.Get("status").String())
+		require.Equal(t, "max_output_tokens", response.Get("incomplete_details.reason").String())
+		require.JSONEq(t, `[]`, response.Get("output").Raw)
+		usage = response.Get("usage")
+	}
+	require.EqualValues(t, cachedTokens, usage.Get(inputKey+"_details.cached_tokens").Int())
+	require.EqualValues(t, 8, usage.Get(inputKey).Int())
+	require.EqualValues(t, outputTokens, usage.Get(outputKey).Int())
+	require.EqualValues(t, 8+outputTokens, usage.Get("total_tokens").Int())
+}
+
 func TestAntigravityCompatUsageOnlyNonStreamingTriggersFailover(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

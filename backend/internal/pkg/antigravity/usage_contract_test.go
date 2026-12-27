@@ -9,6 +9,27 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestStreamingProcessorTerminalUsage(t *testing.T) {
+	p := NewStreamingProcessor("gemini-4-neon")
+	content := p.ProcessLine(`data: {"candidates":[{"content":{"parts":[{"text":"hello"}]},"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":8}}`)
+	require.Contains(t, string(content), `"text":"hello"`)
+	require.NotContains(t, string(content), "event: message_stop")
+	require.True(t, p.HasFinishReason())
+	require.Empty(t, p.ProcessLine(`data: {"usageMetadata":{"thoughtsTokenCount":2,"cachedContentTokenCount":5}}`))
+	require.Empty(t, p.ProcessLine(`data: {"candidates":[{"content":{"parts":[{"text":"late"}]},"finishReason":"STOP"}]}`))
+
+	terminal, usage := p.Finish()
+	require.Contains(t, string(terminal), `"stop_reason":"max_tokens"`)
+	require.Contains(t, string(terminal), `"input_tokens":3`)
+	require.Contains(t, string(terminal), `"output_tokens":2`)
+	require.Contains(t, string(terminal), `"cache_read_input_tokens":5`)
+	require.Equal(t, 1, strings.Count(string(terminal), "event: message_stop"))
+	require.Empty(t, p.ProcessLine(`data: {"usageMetadata":{"candidatesTokenCount":99}}`))
+	repeated, same := p.Finish()
+	require.Empty(t, repeated)
+	require.Equal(t, usage, same)
+}
+
 // Gemini usageMetadata 只有 cachedContentTokenCount（缓存命中），没有缓存写入的 token 类别：
 // 两条转换路径产出的 Claude usage 中 cache_creation_input_tokens 恒为 0，缓存命中计入
 // cache_read_input_tokens 并从 input_tokens 中扣除。
@@ -36,5 +57,17 @@ func TestGeminiUsageMapping_NoCacheCreationTokens(t *testing.T) {
 		require.Equal(t, 70, usage.InputTokens)
 		require.Equal(t, 30, usage.CacheReadInputTokens)
 		require.Zero(t, usage.CacheCreationInputTokens)
+	})
+
+	t.Run("cache reported before prompt", func(t *testing.T) {
+		p := NewStreamingProcessor("gemini-4-neon")
+		start := p.ProcessLine(`data: {"usageMetadata":{"cachedContentTokenCount":5}}`)
+		require.Contains(t, string(start), `"input_tokens":0`)
+		require.Contains(t, string(start), `"cache_read_input_tokens":5`)
+		p.ProcessLine(`data: {"usageMetadata":{"promptTokenCount":8}}`)
+		end, usage := p.Finish()
+		require.Contains(t, string(end), `"input_tokens":3`)
+		require.Equal(t, 3, usage.InputTokens)
+		require.Equal(t, 5, usage.CacheReadInputTokens)
 	})
 }

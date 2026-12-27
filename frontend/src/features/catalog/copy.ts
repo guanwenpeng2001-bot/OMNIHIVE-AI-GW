@@ -19,6 +19,7 @@ export interface CatalogUiCopy {
   }
   billing: {
     perToken: string
+    routeNote: string
     tiered: string
     perRequest: string
     priced: string
@@ -115,6 +116,7 @@ const ZH_COPY: CatalogUiCopy = {
   },
   billing: {
     perToken: '按量计费',
+    routeNote: '实际单价取决于 API 密钥的分组和本次请求使用的线路。',
     tiered: '阶梯计价',
     perRequest: '按次计费',
     priced: '已定价',
@@ -208,6 +210,7 @@ const EN_COPY: CatalogUiCopy = {
   },
   billing: {
     perToken: 'Pay as you go',
+    routeNote: 'Your rate depends on your API key’s group and the route used for each request.',
     tiered: 'Tiered',
     perRequest: 'Per request',
     priced: 'Priced',

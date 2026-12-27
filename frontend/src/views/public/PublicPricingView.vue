@@ -483,6 +483,7 @@ onBeforeUnmount(() => {
           <h2 class="mt-1 text-base font-semibold text-oh-primary">
             {{ isZh ? '月度费用估算' : 'Monthly Cost Estimator' }}
           </h2>
+          <p class="mt-1 text-xs text-oh-secondary">{{ copy.billing.routeNote }}</p>
         </div>
         <div class="flex flex-wrap items-center gap-1.5">
           <span class="mr-1 font-mono text-[11px] text-oh-muted">

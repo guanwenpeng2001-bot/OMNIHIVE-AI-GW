@@ -2,7 +2,6 @@ package service
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -1179,194 +1178,86 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 	}
 
 	processor := antigravity.NewStreamingProcessor(originalModel)
-	var firstTokenMs *int
-	var sawStop bool
-	// 使用 Scanner 并限制单行大小，避免 ReadString 无上限导致 OOM
-	scanner := bufio.NewScanner(resp.Body)
-	maxLineSize := defaultMaxLineSize
-	if s.settingService.cfg != nil && s.settingService.cfg.Gateway.MaxLineSize > 0 {
-		maxLineSize = s.settingService.cfg.Gateway.MaxLineSize
-	}
-	scanBuf := getSSEScannerBuf64K()
-	scanner.Buffer(scanBuf[:0], maxLineSize)
-
-	// 辅助函数：转换 antigravity.ClaudeUsage 到 service.ClaudeUsage
-	convertUsage := func(agUsage *antigravity.ClaudeUsage) *ClaudeUsage {
-		if agUsage == nil {
-			return &ClaudeUsage{}
-		}
-		return &ClaudeUsage{
-			InputTokens:              agUsage.InputTokens,
-			OutputTokens:             agUsage.OutputTokens,
-			CacheCreationInputTokens: agUsage.CacheCreationInputTokens,
-			CacheReadInputTokens:     agUsage.CacheReadInputTokens,
-			ImageOutputTokens:        agUsage.ImageOutputTokens,
-		}
-	}
-
-	type scanEvent struct {
-		line string
-		err  error
-	}
-	// 独立 goroutine 读取上游，避免读取阻塞影响超时处理
-	events := make(chan scanEvent, 16)
-	done := make(chan struct{})
-	sendEvent := func(ev scanEvent) bool {
-		select {
-		case events <- ev:
-			return true
-		case <-done:
-			return false
-		}
-	}
-	var lastReadAt int64
-	atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
-	go func(scanBuf *sseScannerBuf64K) {
-		defer putSSEScannerBuf64K(scanBuf)
-		defer close(events)
-		for scanner.Scan() {
-			atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
-			if !sendEvent(scanEvent{line: scanner.Text()}) {
-				return
-			}
-		}
-		if err := scanner.Err(); err != nil {
-			_ = sendEvent(scanEvent{err: err})
-		}
-	}(scanBuf)
-	defer close(done)
-
-	streamInterval := time.Duration(0)
-	if s.settingService.cfg != nil && s.settingService.cfg.Gateway.StreamDataIntervalTimeout > 0 {
-		streamInterval = time.Duration(s.settingService.cfg.Gateway.StreamDataIntervalTimeout) * time.Second
-	}
-	var intervalTicker *time.Ticker
-	if streamInterval > 0 {
-		intervalTicker = time.NewTicker(streamInterval)
-		defer intervalTicker.Stop()
-	}
-	var intervalCh <-chan time.Time
-	if intervalTicker != nil {
-		intervalCh = intervalTicker.C
-	}
-
-	// 下游 keepalive：防止代理/Cloudflare Tunnel 因连接空闲而断开
-	keepaliveInterval := time.Duration(0)
-	if s.settingService.cfg != nil && s.settingService.cfg.Gateway.StreamKeepaliveInterval > 0 {
-		keepaliveInterval = time.Duration(s.settingService.cfg.Gateway.StreamKeepaliveInterval) * time.Second
-	}
-	var keepaliveTicker *time.Ticker
-	if keepaliveInterval > 0 {
-		keepaliveTicker = time.NewTicker(keepaliveInterval)
-		defer keepaliveTicker.Stop()
-	}
-	var keepaliveCh <-chan time.Time
-	if keepaliveTicker != nil {
-		keepaliveCh = keepaliveTicker.C
-	}
-	lastDataAt := time.Now()
-
 	cw := newAntigravityClientWriter(c.Writer, flusher, "antigravity claude")
-
-	// 仅发送一次错误事件，避免多次写入导致协议混乱
-	errorEventSent := false
-	sendErrorEvent := func(reason string) {
-		if errorEventSent || cw.Disconnected() {
-			return
-		}
-		errorEventSent = true
-		_, _ = fmt.Fprintf(c.Writer, "event: error\ndata: {\"error\":\"%s\"}\n\n", reason)
-		flusher.Flush()
-	}
-
-	// finishUsage 是获取 processor 最终 usage 的辅助函数
-	finishUsage := func() *ClaudeUsage {
-		_, agUsage := processor.Finish()
-		return convertUsage(agUsage)
-	}
-
+	events, stopScanner, maxLineSize := s.startAntigravityCompatScanner(resp.Body)
+	defer stopScanner()
 	defer func() { _ = resp.Body.Close() }()
+
+	timeout := s.antigravityCompatStreamTimeout()
+	timer, timeoutCh := newAntigravityCompatTimer(timeout)
+	if timer != nil {
+		defer timer.Stop()
+	}
+	keepalive, keepaliveCh, keepaliveInterval := s.newAntigravityCompatKeepaliveTicker()
+	if keepalive != nil {
+		defer keepalive.Stop()
+	}
+
+	var firstTokenMs *int
+	lastDataAt := time.Now()
+	result := func(disconnected bool) *antigravityStreamResult {
+		terminal, usage := processor.Finish()
+		if processor.HasFinishReason() && !disconnected {
+			cw.Write(terminal)
+		}
+		return &antigravityStreamResult{
+			usage:            antigravityStreamUsage(usage),
+			firstTokenMs:     firstTokenMs,
+			clientDisconnect: disconnected || cw.Disconnected(),
+			usageIncomplete:  !processor.HasFinishReason(),
+		}
+	}
+	fail := func(reason string, err error) (*antigravityStreamResult, error) {
+		cw.Fprintf("event: error\ndata: {\"error\":%q}\n\n", reason)
+		return result(false), err
+	}
+
 	for {
 		if cw.Disconnected() || c.Request.Context().Err() != nil {
-			return &antigravityStreamResult{usage: finishUsage(), firstTokenMs: firstTokenMs, usageIncomplete: !sawStop, clientDisconnect: true}, nil
+			return result(true), nil
 		}
 		select {
 		case <-c.Request.Context().Done():
-			return &antigravityStreamResult{usage: finishUsage(), firstTokenMs: firstTokenMs, usageIncomplete: !sawStop, clientDisconnect: true}, nil
-		case ev, ok := <-events:
-			if !ok {
-				if processor.MessageStartSent() && !sawStop {
-					sendErrorEvent("incomplete_stream")
-					return &antigravityStreamResult{usage: finishUsage(), firstTokenMs: firstTokenMs, usageIncomplete: true}, io.ErrUnexpectedEOF
+			return result(true), nil
+		case ev, open := <-events:
+			if !open || ev.err != nil {
+				if processor.HasFinishReason() {
+					return result(false), nil
 				}
-				// 上游完成，发送结束事件
-				finalEvents, agUsage := processor.Finish()
-				if len(finalEvents) > 0 {
-					cw.Write(finalEvents)
-				} else if !processor.MessageStartSent() && !cw.Disconnected() {
-					// 整个流未收到任何可解析的上游数据（全部 SSE 行均无法被 JSON 解析），
-					// 触发 failover 在同账号重试，避免向客户端发出缺少 message_start 的残缺流
-					logger.LegacyPrintf("service.antigravity_gateway", "[antigravity-Claude-Stream] empty stream response (no valid events parsed), triggering failover")
-					return nil, &UpstreamFailoverError{
-						StatusCode:             http.StatusBadGateway,
-						ResponseBody:           []byte(`{"error":"empty stream response from upstream"}`),
-						RetryableOnSameAccount: true,
+				if !open {
+					if !processor.MessageStartSent() {
+						return nil, antigravityCompatEmptyStreamError()
 					}
+					return fail("incomplete_stream", io.ErrUnexpectedEOF)
 				}
-				return &antigravityStreamResult{usage: convertUsage(agUsage), firstTokenMs: firstTokenMs, usageIncomplete: !sawStop, clientDisconnect: cw.Disconnected()}, nil
-			}
-			if ev.err != nil {
 				if disconnect, handled := handleStreamReadError(ev.err, cw.Disconnected(), "antigravity claude"); handled {
-					return &antigravityStreamResult{usage: finishUsage(), firstTokenMs: firstTokenMs, usageIncomplete: !sawStop, clientDisconnect: disconnect}, nil
+					return result(disconnect), nil
 				}
 				if errors.Is(ev.err, bufio.ErrTooLong) {
 					logger.LegacyPrintf("service.antigravity_gateway", "SSE line too long (antigravity): max_size=%d error=%v", maxLineSize, ev.err)
-					sendErrorEvent("response_too_large")
-					return &antigravityStreamResult{usage: finishUsage(), firstTokenMs: firstTokenMs, usageIncomplete: true}, ev.err
+					return fail("response_too_large", ev.err)
 				}
-				sendErrorEvent("stream_read_error")
-				return &antigravityStreamResult{usage: finishUsage(), firstTokenMs: firstTokenMs, usageIncomplete: true}, ev.err
+				return fail("stream_read_error", ev.err)
 			}
 
+			resetAntigravityCompatTimer(timer, timeout)
 			lastDataAt = time.Now()
 			s.observeAntigravityGeminiSSELine(c, ev.line)
-
-			// 处理 SSE 行，转换为 Claude 格式
-			claudeEvents := processor.ProcessLine(strings.TrimRight(ev.line, "\r\n"))
-			if len(claudeEvents) > 0 {
+			if data := processor.ProcessLine(ev.line); len(data) > 0 {
 				if firstTokenMs == nil {
 					ms := int(time.Since(startTime).Milliseconds())
 					firstTokenMs = &ms
 				}
-				sawStop = sawStop || bytes.Contains(claudeEvents, []byte("event: message_stop\n"))
-				cw.Write(claudeEvents)
+				cw.Write(data)
 			}
-
-		case <-intervalCh:
-			lastRead := time.Unix(0, atomic.LoadInt64(&lastReadAt))
-			if time.Since(lastRead) < streamInterval {
-				continue
+		case <-timeoutCh:
+			if processor.HasFinishReason() {
+				return result(false), nil
 			}
-			if cw.Disconnected() {
-				logger.LegacyPrintf("service.antigravity_gateway", "Upstream timeout after client disconnect (antigravity claude), returning collected usage")
-				return &antigravityStreamResult{usage: finishUsage(), firstTokenMs: firstTokenMs, usageIncomplete: !sawStop, clientDisconnect: true}, nil
-			}
-			logger.LegacyPrintf("service.antigravity_gateway", "Stream data interval timeout (antigravity)")
-			sendErrorEvent("stream_timeout")
-			return &antigravityStreamResult{usage: finishUsage(), firstTokenMs: firstTokenMs, usageIncomplete: true}, fmt.Errorf("stream data interval timeout")
-
-		case <-keepaliveCh:
-			if cw.Disconnected() {
-				continue
-			}
-			if time.Since(lastDataAt) < keepaliveInterval {
-				continue
-			}
-			// SSE ping 事件：Anthropic 原生格式，客户端会正确处理，
-			// 同时保持连接活跃防止 Cloudflare Tunnel 等代理断开
-			if !cw.Fprintf("event: ping\ndata: {\"type\": \"ping\"}\n\n") {
-				logger.LegacyPrintf("service.antigravity_gateway", "Client disconnected during keepalive ping (antigravity claude), canceling upstream and preserving observed usage")
-				continue
+			return fail("stream_timeout", fmt.Errorf("stream data interval timeout"))
+		case tick := <-keepaliveCh:
+			if !tick.Before(lastDataAt.Add(keepaliveInterval)) {
+				cw.Fprintf("event: ping\ndata: {\"type\": \"ping\"}\n\n")
 			}
 		}
 	}

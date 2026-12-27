@@ -166,6 +166,10 @@ const visibleAliases = computed(() =>
     .filter(Boolean)
 )
 
+const hasAdditionalRates = computed(() =>
+  Boolean(detail.value?.additional_rates?.length || detail.value?.time_bands?.length)
+)
+
 const displayBillingReason = computed(() => {
   const billing = modelVm.value?.billing
   if (!billing?.reasonLabel) return null
@@ -989,9 +993,18 @@ onBeforeUnmount(() => {
 
       <!-- 2. Pricing Section -->
       <section data-testid="detail-section-pricing" class="space-y-4 py-6">
-        <h2 class="text-sm font-semibold text-oh-primary">
-          {{ isZh ? '调用价格' : 'Pricing' }}
-        </h2>
+        <div class="space-y-1">
+          <h2 class="text-sm font-semibold text-oh-primary">
+            {{ isZh ? '调用价格' : 'Pricing' }}
+          </h2>
+          <p v-if="modelVm.billing.hasSaleRates || modelVm.billing.isFree || hasAdditionalRates" class="text-xs text-oh-secondary">
+            <span v-if="modelVm.provider" class="mr-2">
+              {{ isZh ? '供应商' : 'Provider' }}
+              <code class="break-all">{{ modelVm.provider }}</code>
+            </span>
+            {{ copy.billing.routeNote }}
+          </p>
+        </div>
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div class="flex min-w-0 flex-wrap items-start justify-between gap-4 rounded-oh-md border border-oh-default bg-oh-surface p-4">
             <div class="min-w-0">
@@ -1026,7 +1039,7 @@ onBeforeUnmount(() => {
             />
           </div>
         </div>
-        <div v-if="detail?.additional_rates?.length || detail?.time_bands?.length" class="rounded-oh-md border border-oh-default bg-oh-surface">
+        <div v-if="detail && hasAdditionalRates" class="rounded-oh-md border border-oh-default bg-oh-surface">
           <div class="border-b border-oh-subtle px-4 py-2.5">
             <h3 class="text-xs font-semibold text-oh-secondary">
               {{ isZh ? '缓存与附加费率' : 'Caching & Additional Rates' }}

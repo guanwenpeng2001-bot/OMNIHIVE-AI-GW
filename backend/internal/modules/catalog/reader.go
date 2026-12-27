@@ -18,6 +18,7 @@ type Reader struct {
 	publications CatalogPublisher
 
 	mu          sync.Mutex
+	publicReads map[int64]chan struct{}
 	lastVersion string
 	lastPublish time.Time
 }
@@ -26,10 +27,44 @@ type Reader struct {
 const publicationRefresh = time.Minute
 
 func NewReader(source Acquisition, publications CatalogPublisher) *Reader {
-	return &Reader{source: source, publications: publications}
+	return &Reader{source: source, publications: publications, publicReads: make(map[int64]chan struct{})}
+}
+
+// Reuse immutable inventory without sharing prices across rate changes.
+func (r *Reader) beginPublicRead(ctx context.Context, workspace int64) error {
+	for ctx.Err() == nil {
+		r.mu.Lock()
+		done := r.publicReads[workspace]
+		if done == nil {
+			r.publicReads[workspace] = make(chan struct{})
+			r.mu.Unlock()
+			return nil
+		}
+		r.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-done:
+		}
+	}
+	return ctx.Err()
+}
+
+func (r *Reader) endPublicRead(workspace int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	close(r.publicReads[workspace])
+	delete(r.publicReads, workspace)
 }
 
 func (r *Reader) Snapshot(ctx context.Context, p Perspective, asOf time.Time) (Snapshot, error) {
+	if asOf.IsZero() && p.Workspace > 0 && p == (Perspective{Workspace: p.Workspace}) &&
+		!PublicViewerAuthenticated(ctx) && !OmitSalePrices(ctx) {
+		if err := r.beginPublicRead(ctx, p.Workspace); err != nil {
+			return Snapshot{}, err
+		}
+		defer r.endPublicRead(p.Workspace)
+	}
 	now := time.Now().UTC()
 	current := asOf.IsZero()
 	if current {

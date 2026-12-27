@@ -73,7 +73,7 @@ func configuredCatalogAccounts(ctx context.Context, resolver *VisibleModelResolv
 	return nil, nil
 }
 
-func (s *ModelPlazaService) expandConfiguredCatalog(ctx context.Context, groups []Group, channels []Channel, output map[int64]*PlazaGroup, selection *PlazaCatalogSelection, resolver *VisibleModelResolver, bindings map[int64]map[string][]PlazaCatalogBinding) error {
+func (s *ModelPlazaService) expandConfiguredCatalog(ctx context.Context, groups []Group, views []plazaChannelView, output map[int64]*PlazaGroup, selection *PlazaCatalogSelection, resolver *VisibleModelResolver, bindings map[int64]map[string][]PlazaCatalogBinding) error {
 	accounts, err := configuredCatalogAccounts(ctx, resolver, groups)
 	if err != nil {
 		return err
@@ -96,6 +96,10 @@ func (s *ModelPlazaService) expandConfiguredCatalog(ctx context.Context, groups 
 			}
 		}
 		configure(group.Platform)
+		var allowName func(string) bool
+		if group.Platform == PlatformComposite && group.ModelAllowlistEnabled() {
+			allowName = group.ModelAllowlist.compileForCatalog()
+		}
 		seen := map[PlazaModelIdentity]int{}
 		for i, model := range pg.Models {
 			seen[PlazaModelIdentity{Platform: model.Platform, Name: model.Name}] = i
@@ -105,7 +109,7 @@ func (s *ModelPlazaService) expandConfiguredCatalog(ctx context.Context, groups 
 			if !accept(platform) || model == "" || strings.TrimSpace(model) != model || strings.ContainsAny(model, "*?") {
 				return nil
 			}
-			if group.Platform == PlatformComposite && group.ModelAllowlist.Enabled && !group.ModelAllowlist.Allows(model) {
+			if allowName != nil && !allowName(model) {
 				return nil
 			}
 			if selection != nil && selection.SelectedKey && !visibleModelPolicyAllows(ctx, model) {
@@ -119,8 +123,9 @@ func (s *ModelPlazaService) expandConfiguredCatalog(ctx context.Context, groups 
 			return &pg.Models[len(pg.Models)-1]
 		}
 		var publishedChannel *Channel
-		for _, channel := range channels {
-			if channel.Status != StatusActive || !slices.Contains(channel.GroupIDs, group.ID) || (selection != nil && !selection.Channels[channel.ID]) {
+		for _, view := range views {
+			channel := view.channel
+			if !slices.Contains(channel.GroupIDs, group.ID) {
 				continue
 			}
 			for platform := range channel.ModelMapping {
@@ -130,14 +135,13 @@ func (s *ModelPlazaService) expandConfiguredCatalog(ctx context.Context, groups 
 				configure(price.Platform)
 			}
 			// An operator-published name remains listed during a quota outage.
-			channel.normalizeBillingModelSource()
 			if _, requiresConfirmation := channel.FeaturesConfig[PlazaConfirmationConfigKey]; !requiresConfirmation {
-				publishedChannel = &channel
+				publishedChannel = channel
 			}
-			for _, model := range PlazaVisibleModels(&channel, group.ID) {
+			for _, model := range view.visibleModels(group.ID) {
 				configure(model.Platform)
 				if entry := add(model.Platform, model.Name); entry != nil && !slices.ContainsFunc(entry.CatalogOffers, func(o PlazaCatalogOffer) bool { return o.ChannelID == channel.ID }) {
-					entry.CatalogOffers = append(entry.CatalogOffers, plazaOffer(&channel, model, nil, false))
+					entry.CatalogOffers = append(entry.CatalogOffers, plazaOffer(channel, model, nil, false))
 				}
 			}
 		}

@@ -3,7 +3,9 @@ package catalog
 import (
 	"context"
 	"encoding/json"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -25,6 +27,85 @@ type countingPublisher struct{ calls int }
 func (c *countingPublisher) Publish(context.Context, Snapshot, string, time.Time) error {
 	c.calls++
 	return nil
+}
+
+type changingPublication struct {
+	withdrawn  atomic.Bool
+	publishing chan struct{}
+	release    chan struct{}
+}
+
+type timedInventory struct {
+	read    chan struct{}
+	release chan struct{}
+	first   atomic.Bool
+}
+
+func (s *timedInventory) Load(_ context.Context, _ Perspective, _ Window, now time.Time) (Input, error) {
+	if s.first.CompareAndSwap(false, true) {
+		close(s.read)
+		<-s.release
+	}
+	return Input{Revision: now.Format("15:04")}, nil
+}
+
+func readPublicAsync(t *testing.T, reader *Reader) <-chan Snapshot {
+	t.Helper()
+	result := make(chan Snapshot, 1)
+	go func() {
+		snapshot, err := reader.Snapshot(t.Context(), Perspective{Workspace: 1}, time.Time{})
+		if err != nil {
+			t.Error(err)
+		}
+		result <- snapshot
+	}()
+	return result
+}
+
+func TestConcurrentPublicReadsRecheckTimeBasedPricing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source := &timedInventory{read: make(chan struct{}), release: make(chan struct{})}
+		reader := NewReader(source, nil)
+		first := readPublicAsync(t, reader)
+		<-source.read
+		time.Sleep(time.Minute)
+		later := readPublicAsync(t, reader)
+		synctest.Wait()
+		close(source.release)
+		initial, current := <-first, <-later
+		require.True(t, current.AsOf.After(initial.AsOf))
+		require.NotEqual(t, initial.Version, current.Version)
+	})
+}
+
+func (s *changingPublication) Load(context.Context, Perspective, Window, time.Time) (Input, error) {
+	if s.withdrawn.Load() {
+		return Input{Revision: "withdrawn"}, nil
+	}
+	return Input{Models: []Candidate{{Provider: "openai", Model: "old"}}}, nil
+}
+
+func (s *changingPublication) Publish(_ context.Context, snap Snapshot, _ string, _ time.Time) error {
+	if len(snap.Details) > 0 {
+		close(s.publishing)
+		<-s.release
+	}
+	return nil
+}
+
+func TestPublicSnapshotRefreshesDuringOlderPublication(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source := &changingPublication{publishing: make(chan struct{}), release: make(chan struct{})}
+		reader := NewReader(source, source)
+		first := readPublicAsync(t, reader)
+		<-source.publishing
+		source.withdrawn.Store(true)
+		next := readPublicAsync(t, reader)
+		synctest.Wait()
+		close(source.release)
+		require.Len(t, (<-first).Details, 1)
+		require.Empty(t, (<-next).Details)
+	})
 }
 
 func TestPublicSnapshotDoesNotRepublishUnchangedProjection(t *testing.T) {
