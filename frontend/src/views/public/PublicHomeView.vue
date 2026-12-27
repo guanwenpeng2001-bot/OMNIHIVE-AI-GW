@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import PublicShell from '@/components/layout/PublicShell.vue'
@@ -106,51 +106,73 @@ const steps = computed(() =>
     : ['Create an API key or connect your own provider key', 'Call any model with standard OpenAI, Anthropic, or Gemini SDKs', 'Monitor usage logs, latency, and costs in your dashboard']
 )
 
+const requests = new AbortController()
+const requestOptions = { signal: requests.signal }
+let catalogDeadline: number | undefined
+
+onBeforeUnmount(() => {
+  window.clearTimeout(catalogDeadline)
+  requests.abort()
+})
+
+async function loadCatalog() {
+  const page = await listPublicModels({ limit: 100, sort: 'availability' }, requestOptions).catch(() => null)
+  if (requests.signal.aborted) return
+
+  const items = page?.items ?? []
+  if (page) {
+    modelCountText.value = page.next_cursor ? `${items.length}+` : String(items.length)
+    const vendors = new Set(page.vendors ?? items.map(resolveCatalogModelVendor).filter(Boolean))
+    vendorCountText.value =
+      !page.vendors && page.next_cursor && vendors.size > 0 ? `${vendors.size}+` : String(vendors.size)
+  }
+  loadingCatalog.value = false
+
+  const live = (m: PublicModelSummary) => toCatalogModelVM(m).availability.state === 'live'
+  const text = (m: PublicModelSummary) => matchesModalityFilter(m, 'text')
+  const liveText = (m: PublicModelSummary) => live(m) && text(m)
+  const sample = items.find(liveText)
+  const fallback = items.find(live) ?? items.find(text)
+  const preferred = sample ?? fallback ?? items[0]
+  if (preferred?.model) sampleModelId.value = preferred.model
+
+  // Filtering precedes vendor collapse, so a partial page can hide the first eligible text model.
+  const complete = page?.next_cursor === null && sample && items.every((m) => {
+    if (m.availability_state === 'live') {
+      return m.connected === true && live(m) && (text(m) || m.capability_tags?.includes('text'))
+    }
+    return m.availability_state === 'catalog_only' && m.availability?.state !== 'live'
+  })
+  if (complete) return
+
+  const filtered = await listPublicModels(
+    { availability_state: 'live', modality: ['text'], limit: 10, sort: 'name' },
+    requestOptions
+  ).catch(() => null)
+  if (requests.signal.aborted || !filtered?.items?.length) return
+
+  const chosen = filtered.items.find(liveText) ?? sample ?? filtered.items.find(live) ??
+    fallback ?? filtered.items[0]
+  if (chosen?.model) sampleModelId.value = chosen.model
+}
+
 onMounted(() => {
   if (modelPlazaVisible.value) {
-    void Promise.allSettled([
-      listPublicModels({ limit: 100, sort: 'availability' }),
-      listPublicModels({ availability_state: 'live', modality: ['text'], limit: 10, sort: 'name' })
-    ])
-      .then(([catalogResult, liveTextResult]) => {
-        const catalogItems =
-          catalogResult.status === 'fulfilled' ? (catalogResult.value.items ?? []) : []
-        const liveTextItems =
-          liveTextResult.status === 'fulfilled' ? (liveTextResult.value.items ?? []) : []
-        const isLive = (m: PublicModelSummary) => toCatalogModelVM(m).availability.state === 'live'
-        const preferredLive =
-          liveTextItems.find(
-            (m) => isLive(m) && matchesModalityFilter(m, 'text')
-          ) ??
-          catalogItems.find(
-            (m) => isLive(m) && matchesModalityFilter(m, 'text')
-          ) ??
-          liveTextItems.find((m) => isLive(m)) ??
-          catalogItems.find((m) => isLive(m)) ??
-          catalogItems.find((m) => matchesModalityFilter(m, 'text')) ??
-          liveTextItems[0] ??
-          catalogItems[0]
-        if (preferredLive?.model) {
-          sampleModelId.value = preferredLive.model
-        }
-        if (catalogResult.status === 'fulfilled') {
-          const page = catalogResult.value
-          modelCountText.value = page.next_cursor ? `${catalogItems.length}+` : String(catalogItems.length)
-          const vendors = new Set(page.vendors ?? catalogItems.map(resolveCatalogModelVendor).filter(Boolean))
-          vendorCountText.value =
-            !page.vendors && page.next_cursor && vendors.size > 0 ? `${vendors.size}+` : String(vendors.size)
-        }
-      })
-      .finally(() => {
-        loadingCatalog.value = false
-      })
+    catalogDeadline = window.setTimeout(() => {
+      requests.abort()
+      loadingCatalog.value = false
+      loadingStatus.value = false
+    }, 30_000)
+    void loadCatalog().finally(() => window.clearTimeout(catalogDeadline))
   } else {
     loadingCatalog.value = false
   }
 
-  void getPublicStatus().then((response) => {
-    status.value = response
-  }).catch(() => {}).finally(() => { loadingStatus.value = false })
+  void getPublicStatus(undefined, requestOptions).then((response) => {
+    if (!requests.signal.aborted) status.value = response
+  }).catch(() => {}).finally(() => {
+    if (!requests.signal.aborted) loadingStatus.value = false
+  })
 })
 
 const ctaTarget = () => (authStore.isAuthenticated ? '/dashboard' : '/login')

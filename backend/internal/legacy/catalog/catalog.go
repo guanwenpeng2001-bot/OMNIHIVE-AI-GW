@@ -212,6 +212,9 @@ func (s *Source) load(ctx context.Context, p catalog.Perspective, window catalog
 	modelAt := make(map[string]int)
 	metricIDs := map[postgres.MetricKey]string{}
 	for _, group := range groups {
+		if err := ctx.Err(); err != nil {
+			return catalog.Input{}, err
+		}
 		var selectedNames map[string]string
 		if keyGroup > 0 {
 			selectedNames = eligibleCatalogNames(group.Models)

@@ -19,8 +19,15 @@ func NewCompositeModelRouteRepository(client *dbent.Client) service.CompositeMod
 }
 
 func (r *compositeModelRouteRepository) ListByGroup(ctx context.Context, groupID int64, includeDisabled bool) ([]service.CompositeModelRoute, error) {
+	return r.ListByGroups(ctx, []int64{groupID}, includeDisabled)
+}
+
+func (r *compositeModelRouteRepository) ListByGroups(ctx context.Context, groupIDs []int64, includeDisabled bool) ([]service.CompositeModelRoute, error) {
+	if len(groupIDs) == 0 {
+		return nil, nil
+	}
 	q := clientFromContext(ctx, r.client).CompositeModelRoute.Query().
-		Where(compositemodelroute.GroupIDEQ(groupID)).
+		Where(compositemodelroute.GroupIDIn(groupIDs...)).
 		Order(
 			dbent.Asc(compositemodelroute.FieldPriority),
 			dbent.Asc(compositemodelroute.FieldID),

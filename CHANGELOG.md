@@ -4,6 +4,14 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.42 - 2026-12-27
+
+### Fixed
+
+- Stop loading the home catalog when visitors leave the page. Reuse complete summaries for the sample request and fetch missing details only when needed.
+- Load composite model routes in one batch for visible groups. Skip account metadata when listing public memberships and avoid calculating display prices before the price book applies current rates.
+- Skip publication when a catalog read is canceled. Keep authorization, current pricing and the final catalog revision check on each read.
+
 ## 0.3.41 - 2026-12-27
 
 ### Fixed

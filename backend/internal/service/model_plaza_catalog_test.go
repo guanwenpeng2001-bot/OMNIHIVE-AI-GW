@@ -102,11 +102,66 @@ func TestModelPlazaConfiguredPlatformInventory(t *testing.T) {
 
 type configuredPlazaAccounts struct {
 	*visiblePolicyAccountRepo
-	configured []Account
+	configured      []Account
+	configuredReads int
 }
 
 func (r *configuredPlazaAccounts) ListConfiguredModelCatalogAccountsForGroups(context.Context, []int64) ([]Account, error) {
+	r.configuredReads++
 	return r.configured, nil
+}
+
+type publicPlazaMemberships struct {
+	*configuredPlazaAccounts
+	read func(context.Context, []int64) ([]Account, error)
+}
+
+func (r *publicPlazaMemberships) ListPublicCatalogAccountMemberships(ctx context.Context, groupIDs []int64) ([]Account, error) {
+	return r.read(ctx, groupIDs)
+}
+
+func TestModelPlazaPublicConfiguredMemberships(t *testing.T) {
+	ctx := domain.WithWorkspaceScope(catalogFixtureContext(), 5)
+	account := catalogEvidenceAccount(7, PlatformGrok, "private-discovered")
+	account.WorkspaceID, account.GroupIDs, account.Schedulable = 5, []int64{10}, false
+	full := &configuredPlazaAccounts{visiblePolicyAccountRepo: &visiblePolicyAccountRepo{}, configured: []Account{account}}
+	membershipReads := 0
+	repository := &publicPlazaMemberships{configuredPlazaAccounts: full, read: func(ctx context.Context, ids []int64) ([]Account, error) {
+		membershipReads++
+		require.Equal(t, []int64{10, 20}, ids)
+		workspaceID, scoped := domain.WorkspaceScope(ctx)
+		require.True(t, scoped)
+		require.Equal(t, int64(5), workspaceID)
+		return []Account{
+			{ID: 7, Platform: PlatformGrok, Type: AccountTypeAPIKey, Status: StatusActive, WorkspaceID: 5, GroupIDs: []int64{10, 20}},
+			{ID: 8, Platform: PlatformGemini, Type: AccountTypeOAuth, Status: StatusActive, WorkspaceID: 5, GroupIDs: []int64{20}},
+			{ID: 9, Platform: PlatformAnthropic, Type: AccountTypeOAuth, Status: "disabled", WorkspaceID: 5, GroupIDs: []int64{20}},
+		}, nil
+	}}
+	plaza := newPlazaService(nil, []Group{
+		{ID: 20, Platform: PlatformComposite, AccountType: AccountTypeOAuth},
+		{ID: 10, Platform: PlatformComposite},
+		{ID: 30, Platform: PlatformComposite, IsExclusive: true},
+	}, nil)
+	plaza.resolver = &ModelPricingResolver{channelService: &ChannelService{visibleModels: &VisibleModelResolver{gateway: &GatewayService{accountRepo: repository}}}}
+
+	groups, err := plaza.ListPublicCatalogGroups(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, membershipReads)
+	require.Zero(t, full.configuredReads)
+	models := catalogGroupModels(groups)
+	require.Len(t, models, 2)
+	require.Len(t, models[10], 1)
+	require.True(t, models[10][PlazaModelIdentity{PlatformGrok, "video-only"}].CatalogOnly)
+	require.Len(t, models[20], 1)
+	require.True(t, models[20][PlazaModelIdentity{PlatformGemini, "embedding-only"}].CatalogOnly)
+
+	selection := PlazaCatalogSelection{Groups: map[int64]bool{10: true}, Accounts: map[int64]domain.ActionIdentity{7: {Platform: PlatformGrok}}}
+	groups, err = plaza.ListProjectCatalogGroups(ctx, nil, false, selection)
+	require.NoError(t, err)
+	require.Equal(t, 1, membershipReads)
+	require.Equal(t, 1, full.configuredReads)
+	require.Contains(t, catalogGroupModels(groups)[10], PlazaModelIdentity{PlatformGrok, "private-discovered"})
 }
 
 func TestModelPlazaCompositeConfiguredPlatformsAndProjectIsolation(t *testing.T) {

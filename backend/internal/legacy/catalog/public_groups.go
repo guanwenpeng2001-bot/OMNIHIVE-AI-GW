@@ -25,12 +25,16 @@ type publicGroupCache struct {
 }
 
 func (s *Source) cachedPublicGroups(ctx context.Context, p catalog.Perspective, registry, price, fallback string, now time.Time) ([]service.PlazaGroup, error) {
+	read := s.plaza.ListPublicCatalogGroups
+	if s.prices != nil {
+		read = s.plaza.ListPublicCatalogOffers
+	}
 	generation, tracked := service.CatalogReadGeneration(ctx)
 	if !tracked || !p.Public() || p.KeyID != 0 || p.Project != 0 || p.Actor != 0 {
-		return s.plaza.ListPublicCatalogGroups(ctx)
+		return read(ctx)
 	}
 	key := publicGroupKey{p.Workspace, generation, registry, price, fallback}
-	return s.publicGroups.load(ctx, key, now, s.plaza.ListPublicCatalogGroups)
+	return s.publicGroups.load(ctx, key, now, read)
 }
 
 func (c *publicGroupCache) load(ctx context.Context, key publicGroupKey, now time.Time, read func(context.Context) ([]service.PlazaGroup, error)) ([]service.PlazaGroup, error) {

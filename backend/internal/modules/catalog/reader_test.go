@@ -78,6 +78,27 @@ func TestConcurrentPublicReadsRecheckTimeBasedPricing(t *testing.T) {
 	})
 }
 
+func TestCanceledPublicReadSkipsProjectionAndReleasesNextReader(t *testing.T) {
+	source := &timedInventory{read: make(chan struct{}), release: make(chan struct{})}
+	pub := &countingPublisher{}
+	reader := NewReader(source, pub)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		_, err := reader.Snapshot(ctx, Perspective{Workspace: 1}, time.Time{})
+		done <- err
+	}()
+	<-source.read
+	cancel()
+	close(source.release)
+	require.ErrorIs(t, <-done, context.Canceled)
+	require.Zero(t, pub.calls)
+
+	_, err := reader.Snapshot(t.Context(), Perspective{Workspace: 1}, time.Time{})
+	require.NoError(t, err)
+	require.Equal(t, 1, pub.calls)
+}
+
 func (s *changingPublication) Load(context.Context, Perspective, Window, time.Time) (Input, error) {
 	if s.withdrawn.Load() {
 		return Input{Revision: "withdrawn"}, nil
