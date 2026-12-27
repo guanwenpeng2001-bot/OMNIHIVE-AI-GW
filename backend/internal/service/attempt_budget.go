@@ -700,8 +700,8 @@ func generationHTTP(request *http.Request, accountID int64, send func(*http.Requ
 		controller := attempt.New(0)
 		reviewCtx := context.WithoutCancel(ctx)
 		attempt.Record(reviewCtx, DecideAttempt(reviewCtx, &controller, attempt.Failure{AccountID: accountID}))
-		if plan.settlement != nil && plan.Record() {
-			plan.persistUnresolvedUsage(reviewCtx, false)
+		if record != nil && plan.settlement != nil && plan.Record() {
+			plan.persistUnresolvedUsage(reviewCtx, accountID, false)
 		}
 	} else {
 		finish(status, sendErr)

@@ -96,6 +96,87 @@ func TestGatewayDispatchScopeDenial(t *testing.T) {
 	}
 }
 
+func TestGatewayHeartbeatDispatchDenialUsage(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name             string
+		statuses         []int
+		protocolRejected bool
+		usageRecorded    bool
+		reviewAccount    int64
+	}{
+		{name: "http_rejected", statuses: []int{429}},
+		{name: "protocol_rejected", statuses: []int{200}, protocolRejected: true},
+		{name: "multiple_rejections", statuses: []int{429, 400}},
+		{name: "accepted", statuses: []int{200}, reviewAccount: 3},
+		{name: "ambiguous_http_failure", statuses: []int{503}, reviewAccount: 3},
+		{name: "earlier_ambiguous_send", statuses: []int{503, 429}, reviewAccount: 3},
+		{name: "last_accepted", statuses: []int{429, 200}, reviewAccount: 4},
+		{name: "partial_usage", statuses: []int{200}, usageRecorded: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(response)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			key := &service.APIKey{ID: 2, UserID: 1, WorkspaceID: 7}
+			owner := scope.Authorized{WorkspaceID: 7, ProjectID: 8, ActorID: 1, KeyID: 2, KeyOwnerID: 1, FundingUserID: 1, Version: 1}
+			store := &dispatchScopeJournal{}
+			ctx := journal.WithStore(scope.With(c.Request.Context(), owner), store)
+			ctx = journal.WithReauthorization(ctx, func(context.Context, scope.Authorized, string) error {
+				if store.revoked {
+					return journal.ErrScope
+				}
+				return nil
+			})
+			c.Request = c.Request.WithContext(ctx)
+			receipts := &interruptedStreamReceiptRepo{}
+			settlement := service.NewUsageSettlementService(receipts, nil, nil)
+			gateway := service.ProvideOpenAIGatewayService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, settlement)
+			handler := &OpenAIGatewayHandler{gatewayService: gateway}
+			finish, ok := beginResponsesExecution(c, gateway, key, "gpt-5", []byte(`{"stream":true}`), len(tc.statuses), handler.errorResponse)
+			require.True(t, ok)
+			ctx = c.Request.Context()
+			plan := service.GatewayRequestPlanFromContext(ctx)
+			store.revoked = false
+			for index, status := range tc.statuses {
+				observe, err := service.BeginGenerationAttempt(ctx, int64(index+3))
+				require.NoError(t, err)
+				observe(status, nil)
+			}
+			if tc.protocolRejected {
+				plan.MarkLastAttemptPreGenerationRejected()
+			}
+			if tc.usageRecorded {
+				require.True(t, claimGatewayUsage(ctx))
+			}
+
+			c.Header("Content-Type", "text/event-stream")
+			_, err := c.Writer.WriteString(": ping\n\n")
+			require.NoError(t, err)
+			c.Writer.Flush()
+			store.revoked = true
+			_, err = service.BeginGenerationAttempt(ctx, 5)
+			require.ErrorIs(t, err, journal.ErrScope)
+			require.True(t, writeGatewayAdmissionRequestError(c, err))
+			finish()
+
+			require.Equal(t, len(tc.statuses), store.dispatches)
+			require.Equal(t, http.StatusOK, response.Code)
+			require.Contains(t, response.Body.String(), "permission_denied")
+			require.True(t, plan.State().Finalized)
+			require.Equal(t, tc.usageRecorded || tc.reviewAccount != 0, plan.State().UsageClaimed)
+			if tc.reviewAccount == 0 {
+				require.Nil(t, receipts.receipt)
+				return
+			}
+			require.NotNil(t, receipts.receipt)
+			require.Equal(t, tc.reviewAccount, receipts.receipt.Usage.AccountID)
+			require.Equal(t, service.UsageSettlementNeedsReview, receipts.receipt.State)
+			require.Equal(t, "interrupted", receipts.receipt.CompletionState)
+		})
+	}
+}
+
 func TestGatewayDispatchScopeErrorWriter(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	denial := fmt.Errorf("private authorization detail: %w", journal.ErrScope)

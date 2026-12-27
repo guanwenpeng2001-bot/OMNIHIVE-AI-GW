@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync/atomic"
+
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/gateway/execution/attempt"
 )
 
 var usageRecordPanicTotal atomic.Uint64
@@ -56,15 +59,27 @@ func (p *GatewayRequestPlan) persistUsagePanic(ctx context.Context) {
 	if p.settlement == nil || p.State().ReceiptState != "" {
 		return
 	}
-	p.persistUnresolvedUsage(ctx, false)
+	if attempts := p.Attempts(); len(attempts) > 0 {
+		p.persistUnresolvedUsage(ctx, attempts[len(attempts)-1].AccountID, false)
+	}
 }
 
 // ReviewInterruptedStream records delivered SSE output even when the adapter returned no result.
 func (p *GatewayRequestPlan) ReviewInterruptedStream(ctx context.Context) {
-	if p == nil || p.settlement == nil || len(p.Attempts()) == 0 || !p.Record() {
+	if p == nil || p.settlement == nil || p.usage.Load() {
 		return
 	}
-	p.persistUnresolvedUsage(ctx, true)
+	// A terminal error can follow only heartbeats and rejected attempts.
+	// Attribute review to the last attempt that could have generated output.
+	for _, record := range slices.Backward(p.Attempts()) {
+		if generationAcceptance(record.Outcome, record.Status) == attempt.NotSent {
+			continue
+		}
+		if p.Record() {
+			p.persistUnresolvedUsage(ctx, record.AccountID, true)
+		}
+		return
+	}
 }
 
 // MarkLastAttemptPreGenerationRejected records that the most recent HTTP 200
@@ -95,16 +110,11 @@ func (p *GatewayRequestPlan) ReviewFailedGeneration(ctx context.Context) {
 	}
 	last := attempts[len(attempts)-1]
 	if last.Outcome == "transport_response" && last.Status >= 200 && last.Status < 300 && p.Record() {
-		p.persistUnresolvedUsage(ctx, false)
+		p.persistUnresolvedUsage(ctx, last.AccountID, false)
 	}
 }
 
-func (p *GatewayRequestPlan) persistUnresolvedUsage(ctx context.Context, stream bool) {
-	attempts := p.Attempts()
-	if len(attempts) == 0 {
-		return
-	}
-	accountID := attempts[len(attempts)-1].AccountID
+func (p *GatewayRequestPlan) persistUnresolvedUsage(ctx context.Context, accountID int64, stream bool) {
 	requestID := resolveUsageBillingRequestID(ctx, "")
 	receipt := &UsageSettlementReceipt{
 		Key:             UsageSettlementKey{RequestID: requestID, UserID: p.spec.UserID, APIKeyID: p.spec.APIKeyID},
