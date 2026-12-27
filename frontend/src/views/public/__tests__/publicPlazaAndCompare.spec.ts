@@ -1100,100 +1100,222 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     expect(wrapper.get('[data-testid="card-availability-badge-catalog_only"]').text()).toContain('未接入')
   })
 
-  it('prefers live chat-capable model for hero snippet in PublicHomeView', async () => {
-    apiGetMock.mockImplementation(async (url: string, config?: { params?: Record<string, unknown> }) => {
-      if (url === '/api/v2/public/status') {
-        return { data: { overall: 'operational', components: [] } }
-      }
-      if (config?.params?.availability_state === 'live') {
-        return {
-          data: {
-            items: [
-              {
-                id: 'm_live_img',
-                provider: 'openai',
-                model: 'openai/dall-e-3',
-                modalities: ['image'],
-                actions: ['image.generate'],
-                availability_state: 'live',
-                route_state: 'eligible',
-                price_state: 'priced'
-              },
-              {
-                id: 'm_live_chat',
-                provider: 'anthropic',
-                model: 'anthropic/claude-sonnet-4-5',
-                modalities: ['text'],
-                actions: ['text.chat'],
-                availability_state: 'live',
-                route_state: 'eligible',
-                price_state: 'priced'
-              }
-            ],
-            next_cursor: null
-          }
-        }
-      }
-      return {
-        data: {
-          items: [
-            {
-              id: 'm_catalog_first',
-              provider: 'amazon',
-              model: 'amazon/nova-2-lite-v1',
-              modalities: ['text'],
-              actions: ['text.chat'],
-              availability_state: 'catalog_only',
-              route_state: 'ineligible',
-              price_state: 'unpriced'
-            },
-            {
-              id: 'm_live_chat',
-              provider: 'anthropic',
-              model: 'anthropic/claude-sonnet-4-5',
-              modalities: ['text'],
-              actions: ['text.chat'],
-              availability_state: 'live',
-              route_state: 'eligible',
-              price_state: 'priced'
-            }
-          ],
-          next_cursor: null
-        }
-      }
-    })
+  const homeTextModel = (model: string, provider = 'anthropic') => ({
+    id: `m_${model}`,
+    provider,
+    vendor: provider,
+    model,
+    display_name: model,
+    connected: true,
+    modalities: ['text'],
+    actions: ['text.chat'],
+    availability_state: 'live',
+    route_state: 'eligible',
+    price_state: 'priced'
+  })
 
+  async function mountHome() {
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
         { path: '/', component: PublicHomeView },
-        { path: '/model-plaza', component: PublicModelsView },
-        { path: '/status', component: PublicModelsView },
-        { path: '/login', component: PublicModelsView },
-        { path: '/dashboard', component: PublicModelsView }
+        { path: '/:pathMatch(.*)*', component: { template: '<div />' } }
       ]
     })
     await router.push('/')
     await router.isReady()
     const i18n = createI18n({ legacy: false, locale: 'en', messages: { en: {} } })
     const wrapper = mount(PublicHomeView, {
-      global: {
-        plugins: [router, i18n],
-        stubs: { SiteICPFooter: true, LocaleSwitcher: true }
-      }
+      global: { plugins: [router, i18n], stubs: { SiteICPFooter: true, LocaleSwitcher: true } }
     })
     wrappers.push(wrapper)
-    await flushPromises()
+    return wrapper
+  }
 
-    expect(apiGetMock).toHaveBeenCalledWith(
-      '/api/v2/public/models',
-      expect.objectContaining({
-        params: expect.objectContaining({ availability_state: 'live', limit: 10, sort: 'name' })
-      })
-    )
-    expect(wrapper.text()).toContain('anthropic/claude-sonnet-4-5')
-    expect(wrapper.text()).not.toContain('amazon/nova-2-lite-v1')
-    expect(wrapper.text()).not.toContain('openai/dall-e-3')
+  function homeModelCalls() {
+    return apiGetMock.mock.calls.filter(([url]) => url === '/api/v2/public/models')
+  }
+
+  it('reuses a safe summary sample and preserves counts, status, and loading', async () => {
+    let resolveCatalog!: (value: unknown) => void
+    let resolveStatus!: (value: unknown) => void
+    apiGetMock.mockImplementation((url: string) => new Promise((resolve) => {
+      if (url === '/api/v2/public/status') resolveStatus = resolve
+      else resolveCatalog = resolve
+    }))
+    const wrapper = await mountHome()
+    expect(wrapper.find('[aria-label="Loading model count"]').exists()).toBe(true)
+    expect(wrapper.find('[aria-label="Loading service status"]').exists()).toBe(true)
+    expect(homeModelCalls()).toHaveLength(1)
+    expect(homeModelCalls()[0][1]).toEqual(expect.objectContaining({
+      params: expect.objectContaining({ limit: 100, sort: 'availability' }),
+      signal: expect.any(AbortSignal)
+    }))
+
+    resolveCatalog({ data: {
+      items: [
+        homeTextModel('alpha'),
+        homeTextModel('beta', 'openai'),
+        { ...homeTextModel('catalog', 'meta'), connected: false, availability_state: 'catalog_only' }
+      ],
+      vendors: ['anthropic', 'openai', 'meta'],
+      next_cursor: null
+    } })
+    await flushPromises()
+    expect(homeModelCalls()).toHaveLength(1)
+    expect(wrapper.text()).toContain('"model":"alpha"')
+    expect(wrapper.find('[aria-label="Loading model count"]').exists()).toBe(false)
+    expect(wrapper.get('dt').element.nextElementSibling?.textContent?.trim()).toBe('3')
+    expect(wrapper.get('[data-testid="home-vendor-count"]').text()).toBe('3')
+    expect(wrapper.find('[aria-label="Loading service status"]').exists()).toBe(true)
+
+    resolveStatus({ data: { overall: 'operational', components: [] } })
+    await flushPromises()
+    expect(wrapper.find('[aria-label="Loading service status"]').exists()).toBe(false)
+  })
+
+  it.each([
+    {
+      name: 'the summary is paginated',
+      summary: { items: [homeTextModel('zeta'), homeTextModel('zulu', 'openai')], next_cursor: 'page-2' },
+      count: '2+', vendors: '2+'
+    },
+    {
+      name: 'the first page has no live text model',
+      summary: { items: [{ ...homeTextModel('catalog'), connected: false, availability_state: 'catalog_only' }], next_cursor: null },
+      count: '1', vendors: '1'
+    },
+    {
+      name: 'a non-text live card could hide a matching offer',
+      summary: { items: [homeTextModel('zeta'), { ...homeTextModel('zulu'), modalities: ['image'], actions: ['image.generate'] }], next_cursor: null },
+      count: '2', vendors: '1'
+    },
+    {
+      name: 'a live text card is not connected',
+      summary: { items: [{ ...homeTextModel('zeta'), connected: false }], next_cursor: null },
+      count: '1', vendors: '1'
+    },
+    {
+      name: 'an unavailable card precedes an eligible card',
+      summary: { items: [
+        { ...homeTextModel('alpha'), availability: { state: 'unavailable', publication: 'published', access: 'allowed' } },
+        homeTextModel('zeta')
+      ], next_cursor: null },
+      count: '2', vendors: '1'
+    }
+  ])('uses the filtered sample when $name', async ({ summary, count, vendors }) => {
+    apiGetMock.mockImplementation(async (url: string, config?: { params?: Record<string, unknown> }) => {
+      if (url === '/api/v2/public/status') return { data: { overall: 'operational', components: [] } }
+      if (config?.params?.availability_state === 'live') {
+        return { data: { items: [homeTextModel('filtered')], next_cursor: null } }
+      }
+      return { data: summary }
+    })
+    const wrapper = await mountHome()
+    await flushPromises()
+    expect(homeModelCalls()).toHaveLength(2)
+    expect(homeModelCalls()[1][1]).toEqual(expect.objectContaining({
+      params: expect.objectContaining({ availability_state: 'live', modality: ['text'], limit: 10, sort: 'name' }),
+      signal: expect.any(AbortSignal)
+    }))
+    expect(wrapper.text()).toContain('"model":"filtered"')
+    expect(wrapper.get('dt').element.nextElementSibling?.textContent?.trim()).toBe(count)
+    expect(wrapper.get('[data-testid="home-vendor-count"]').text()).toBe(vendors)
+    expect(wrapper.find('[aria-label="Loading model count"]').exists()).toBe(false)
+  })
+
+  it('keeps the complete vendor total without a plus on a paginated summary', async () => {
+    apiGetMock.mockImplementation(async (url: string, config?: { params?: Record<string, unknown> }) => {
+      if (url === '/api/v2/public/status') return { data: { overall: 'operational', components: [] } }
+      if (config?.params?.availability_state === 'live') return { data: { items: [homeTextModel('filtered')], next_cursor: null } }
+      return { data: { items: [homeTextModel('zeta')], vendors: ['anthropic', 'openai', 'meta'], next_cursor: 'page-2' } }
+    })
+    const wrapper = await mountHome()
+    await flushPromises()
+    expect(wrapper.get('dt').element.nextElementSibling?.textContent?.trim()).toBe('1+')
+    expect(wrapper.get('[data-testid="home-vendor-count"]').text()).toBe('3')
+  })
+
+  it('loads the filtered sample if the summary request fails', async () => {
+    apiGetMock.mockImplementation(async (url: string, config?: { params?: Record<string, unknown> }) => {
+      if (url === '/api/v2/public/status') return { data: { overall: 'operational', components: [] } }
+      if (config?.params?.availability_state === 'live') return { data: { items: [homeTextModel('filtered')], next_cursor: null } }
+      throw new Error('summary failed')
+    })
+    const wrapper = await mountHome()
+    await flushPromises()
+    expect(homeModelCalls()).toHaveLength(2)
+    expect(homeModelCalls()[1][1].signal).toBeInstanceOf(AbortSignal)
+    expect(wrapper.text()).toContain('"model":"filtered"')
+    expect(wrapper.get('dt').element.nextElementSibling?.textContent?.trim()).toBe('—')
+    expect(wrapper.get('[data-testid="home-vendor-count"]').text()).toBe('—')
+    expect(wrapper.find('[aria-label="Loading model count"]').exists()).toBe(false)
+  })
+
+  it('retains the summary sample when the filtered request fails', async () => {
+    apiGetMock.mockImplementation(async (url: string, config?: { params?: Record<string, unknown> }) => {
+      if (url === '/api/v2/public/status') return { data: { overall: 'operational', components: [] } }
+      if (config?.params?.availability_state === 'live') throw new Error('filtered failed')
+      return { data: { items: [homeTextModel('summary')], next_cursor: 'page-2' } }
+    })
+    const wrapper = await mountHome()
+    await flushPromises()
+    expect(homeModelCalls()).toHaveLength(2)
+    expect(wrapper.text()).toContain('"model":"summary"')
+    expect(wrapper.get('dt').element.nextElementSibling?.textContent?.trim()).toBe('1+')
+  })
+
+  it.each(['resolve', 'reject'])('aborts summary and status on unmount and makes no later request when they %s', async (outcome) => {
+    let settleCatalog!: (value: unknown) => void
+    apiGetMock.mockImplementation((url: string) => new Promise((resolve, reject) => {
+      if (url !== '/api/v2/public/status') settleCatalog = outcome === 'resolve' ? resolve : reject
+    }))
+    const wrapper = await mountHome()
+    const summary = homeModelCalls()[0][1].signal as AbortSignal
+    const status = apiGetMock.mock.calls.find(([url]) => url === '/api/v2/public/status')![1].signal as AbortSignal
+    expect(summary).toBeInstanceOf(AbortSignal)
+    expect(status).toBeInstanceOf(AbortSignal)
+    wrappers.splice(wrappers.indexOf(wrapper), 1)
+    wrapper.unmount()
+    expect(summary.aborted).toBe(true)
+    expect(status.aborted).toBe(true)
+    settleCatalog(outcome === 'resolve' ? { data: { items: [], next_cursor: null } } : new Error('late failure'))
+    await flushPromises()
+    expect(homeModelCalls()).toHaveLength(1)
+  })
+
+  it('aborts an in-flight filtered fallback when Home unmounts', async () => {
+    let resolveFallback!: (value: unknown) => void
+    apiGetMock.mockImplementation((url: string, config?: { params?: Record<string, unknown> }) => {
+      if (url === '/api/v2/public/status') return new Promise(() => {})
+      if (config?.params?.availability_state === 'live') return new Promise((resolve) => { resolveFallback = resolve })
+      return Promise.resolve({ data: { items: [], next_cursor: null } })
+    })
+    const wrapper = await mountHome()
+    await flushPromises()
+    expect(homeModelCalls()).toHaveLength(2)
+    const fallback = homeModelCalls()[1][1].signal as AbortSignal
+    expect(fallback).toBeInstanceOf(AbortSignal)
+    wrappers.splice(wrappers.indexOf(wrapper), 1)
+    wrapper.unmount()
+    expect(fallback.aborted).toBe(true)
+    resolveFallback({ data: { items: [homeTextModel('late')], next_cursor: null } })
+    await flushPromises()
+    expect(homeModelCalls()).toHaveLength(2)
+  })
+
+  it('skips catalog requests when the public plaza is disabled', async () => {
+    const settings = storeMock.cachedPublicSettings as typeof storeMock.cachedPublicSettings & { model_plaza_enabled?: boolean }
+    settings.model_plaza_enabled = false
+    try {
+      apiGetMock.mockResolvedValue({ data: { overall: 'operational', components: [] } })
+      const wrapper = await mountHome()
+      await flushPromises()
+      expect(homeModelCalls()).toHaveLength(0)
+      expect(wrapper.find('[aria-label="Loading model count"]').exists()).toBe(false)
+    } finally {
+      delete settings.model_plaza_enabled
+    }
   })
 
   it('formats 3d modality as 3D and hides partial pill counts when next_cursor is non-null', async () => {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import PublicShell from '@/components/layout/PublicShell.vue'
@@ -106,51 +106,68 @@ const steps = computed(() =>
     : ['Create an API key or connect your own provider key', 'Call any model with standard OpenAI, Anthropic, or Gemini SDKs', 'Monitor usage logs, latency, and costs in your dashboard']
 )
 
+const requests = new AbortController()
+onBeforeUnmount(() => requests.abort())
+
 onMounted(() => {
+  const requestOptions = { signal: requests.signal }
   if (modelPlazaVisible.value) {
-    void Promise.allSettled([
-      listPublicModels({ limit: 100, sort: 'availability' }),
-      listPublicModels({ availability_state: 'live', modality: ['text'], limit: 10, sort: 'name' })
-    ])
-      .then(([catalogResult, liveTextResult]) => {
-        const catalogItems =
-          catalogResult.status === 'fulfilled' ? (catalogResult.value.items ?? []) : []
-        const liveTextItems =
-          liveTextResult.status === 'fulfilled' ? (liveTextResult.value.items ?? []) : []
-        const isLive = (m: PublicModelSummary) => toCatalogModelVM(m).availability.state === 'live'
-        const preferredLive =
-          liveTextItems.find(
-            (m) => isLive(m) && matchesModalityFilter(m, 'text')
-          ) ??
-          catalogItems.find(
-            (m) => isLive(m) && matchesModalityFilter(m, 'text')
-          ) ??
-          liveTextItems.find((m) => isLive(m)) ??
-          catalogItems.find((m) => isLive(m)) ??
-          catalogItems.find((m) => matchesModalityFilter(m, 'text')) ??
-          liveTextItems[0] ??
-          catalogItems[0]
-        if (preferredLive?.model) {
-          sampleModelId.value = preferredLive.model
+    void (async () => {
+      const page = await listPublicModels({ limit: 100, sort: 'availability' }, requestOptions)
+        .catch(() => null)
+      if (requests.signal.aborted) return
+
+      const catalogItems = page?.items ?? []
+      const isLive = (m: PublicModelSummary) => toCatalogModelVM(m).availability.state === 'live'
+      const hasText = (m: PublicModelSummary) => matchesModalityFilter(m, 'text')
+      const summarySample = catalogItems.find((m) => isLive(m) && hasText(m))
+      // The server filters before collapsing vendor offers; a non-text live card may hide a text offer.
+      const canReuseSummary = page?.next_cursor === null && summarySample && catalogItems.every((m) => {
+        if (m.availability_state === 'live') {
+          return m.connected === true && isLive(m) && (hasText(m) || m.capability_tags?.includes('text'))
         }
-        if (catalogResult.status === 'fulfilled') {
-          const page = catalogResult.value
-          modelCountText.value = page.next_cursor ? `${catalogItems.length}+` : String(catalogItems.length)
-          const vendors = new Set(page.vendors ?? catalogItems.map(resolveCatalogModelVendor).filter(Boolean))
-          vendorCountText.value =
-            !page.vendors && page.next_cursor && vendors.size > 0 ? `${vendors.size}+` : String(vendors.size)
-        }
+        return m.availability_state === 'catalog_only' && m.availability?.state !== 'live'
       })
-      .finally(() => {
-        loadingCatalog.value = false
-      })
+
+      let liveTextItems: PublicModelSummary[] = []
+      if (!canReuseSummary) {
+        const liveTextPage = await listPublicModels(
+          { availability_state: 'live', modality: ['text'], limit: 10, sort: 'name' },
+          requestOptions
+        ).catch(() => null)
+        if (requests.signal.aborted) return
+        liveTextItems = liveTextPage?.items ?? []
+      }
+
+      const preferredLive =
+        liveTextItems.find((m) => isLive(m) && hasText(m)) ??
+        summarySample ??
+        liveTextItems.find((m) => isLive(m)) ??
+        catalogItems.find((m) => isLive(m)) ??
+        catalogItems.find((m) => hasText(m)) ??
+        liveTextItems[0] ??
+        catalogItems[0]
+      if (preferredLive?.model) {
+        sampleModelId.value = preferredLive.model
+      }
+      if (page) {
+        modelCountText.value = page.next_cursor ? `${catalogItems.length}+` : String(catalogItems.length)
+        const vendors = new Set(page.vendors ?? catalogItems.map(resolveCatalogModelVendor).filter(Boolean))
+        vendorCountText.value =
+          !page.vendors && page.next_cursor && vendors.size > 0 ? `${vendors.size}+` : String(vendors.size)
+      }
+    })().finally(() => {
+      if (!requests.signal.aborted) loadingCatalog.value = false
+    })
   } else {
     loadingCatalog.value = false
   }
 
-  void getPublicStatus().then((response) => {
-    status.value = response
-  }).catch(() => {}).finally(() => { loadingStatus.value = false })
+  void getPublicStatus(undefined, requestOptions).then((response) => {
+    if (!requests.signal.aborted) status.value = response
+  }).catch(() => {}).finally(() => {
+    if (!requests.signal.aborted) loadingStatus.value = false
+  })
 })
 
 const ctaTarget = () => (authStore.isAuthenticated ? '/dashboard' : '/login')
