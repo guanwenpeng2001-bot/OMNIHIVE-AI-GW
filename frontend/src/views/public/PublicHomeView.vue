@@ -107,58 +107,63 @@ const steps = computed(() =>
 )
 
 const requests = new AbortController()
-onBeforeUnmount(() => requests.abort())
+const requestOptions = { signal: requests.signal }
+let catalogDeadline: number | undefined
+
+onBeforeUnmount(() => {
+  window.clearTimeout(catalogDeadline)
+  requests.abort()
+})
+
+async function loadCatalog() {
+  const page = await listPublicModels({ limit: 100, sort: 'availability' }, requestOptions).catch(() => null)
+  if (requests.signal.aborted) return
+
+  const items = page?.items ?? []
+  if (page) {
+    modelCountText.value = page.next_cursor ? `${items.length}+` : String(items.length)
+    const vendors = new Set(page.vendors ?? items.map(resolveCatalogModelVendor).filter(Boolean))
+    vendorCountText.value =
+      !page.vendors && page.next_cursor && vendors.size > 0 ? `${vendors.size}+` : String(vendors.size)
+  }
+  loadingCatalog.value = false
+
+  const live = (m: PublicModelSummary) => toCatalogModelVM(m).availability.state === 'live'
+  const text = (m: PublicModelSummary) => matchesModalityFilter(m, 'text')
+  const liveText = (m: PublicModelSummary) => live(m) && text(m)
+  const sample = items.find(liveText)
+  const fallback = items.find(live) ?? items.find(text)
+  const preferred = sample ?? fallback ?? items[0]
+  if (preferred?.model) sampleModelId.value = preferred.model
+
+  // Filtering precedes vendor collapse, so a partial page can hide the first eligible text model.
+  const complete = page?.next_cursor === null && sample && items.every((m) => {
+    if (m.availability_state === 'live') {
+      return m.connected === true && live(m) && (text(m) || m.capability_tags?.includes('text'))
+    }
+    return m.availability_state === 'catalog_only' && m.availability?.state !== 'live'
+  })
+  if (complete) return
+
+  const filtered = await listPublicModels(
+    { availability_state: 'live', modality: ['text'], limit: 10, sort: 'name' },
+    requestOptions
+  ).catch(() => null)
+  if (requests.signal.aborted || !filtered?.items?.length) return
+
+  const chosen = filtered.items.find(liveText) ?? sample ?? filtered.items.find(live) ??
+    fallback ?? filtered.items[0]
+  if (chosen?.model) sampleModelId.value = chosen.model
+}
 
 onMounted(() => {
-  const requestOptions = { signal: requests.signal }
   if (modelPlazaVisible.value) {
-    void (async () => {
-      const page = await listPublicModels({ limit: 100, sort: 'availability' }, requestOptions)
-        .catch(() => null)
-      if (requests.signal.aborted) return
-
-      const catalogItems = page?.items ?? []
-      const isLive = (m: PublicModelSummary) => toCatalogModelVM(m).availability.state === 'live'
-      const hasText = (m: PublicModelSummary) => matchesModalityFilter(m, 'text')
-      const summarySample = catalogItems.find((m) => isLive(m) && hasText(m))
-      // The server filters before collapsing vendor offers; a non-text live card may hide a text offer.
-      const canReuseSummary = page?.next_cursor === null && summarySample && catalogItems.every((m) => {
-        if (m.availability_state === 'live') {
-          return m.connected === true && isLive(m) && (hasText(m) || m.capability_tags?.includes('text'))
-        }
-        return m.availability_state === 'catalog_only' && m.availability?.state !== 'live'
-      })
-
-      let liveTextItems: PublicModelSummary[] = []
-      if (!canReuseSummary) {
-        const liveTextPage = await listPublicModels(
-          { availability_state: 'live', modality: ['text'], limit: 10, sort: 'name' },
-          requestOptions
-        ).catch(() => null)
-        if (requests.signal.aborted) return
-        liveTextItems = liveTextPage?.items ?? []
-      }
-
-      const preferredLive =
-        liveTextItems.find((m) => isLive(m) && hasText(m)) ??
-        summarySample ??
-        liveTextItems.find((m) => isLive(m)) ??
-        catalogItems.find((m) => isLive(m)) ??
-        catalogItems.find((m) => hasText(m)) ??
-        liveTextItems[0] ??
-        catalogItems[0]
-      if (preferredLive?.model) {
-        sampleModelId.value = preferredLive.model
-      }
-      if (page) {
-        modelCountText.value = page.next_cursor ? `${catalogItems.length}+` : String(catalogItems.length)
-        const vendors = new Set(page.vendors ?? catalogItems.map(resolveCatalogModelVendor).filter(Boolean))
-        vendorCountText.value =
-          !page.vendors && page.next_cursor && vendors.size > 0 ? `${vendors.size}+` : String(vendors.size)
-      }
-    })().finally(() => {
-      if (!requests.signal.aborted) loadingCatalog.value = false
-    })
+    catalogDeadline = window.setTimeout(() => {
+      requests.abort()
+      loadingCatalog.value = false
+      loadingStatus.value = false
+    }, 30_000)
+    void loadCatalog().finally(() => window.clearTimeout(catalogDeadline))
   } else {
     loadingCatalog.value = false
   }

@@ -1284,6 +1284,31 @@ describe('PublicCompareView, PublicModelsView & PublicModelDetailView', () => {
     expect(homeModelCalls()).toHaveLength(1)
   })
 
+  it('shows the summary immediately and bounds the filtered sample by the original request deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      let resolveSummary!: (value: unknown) => void
+      apiGetMock.mockImplementation((url: string, config?: { params?: Record<string, unknown> }) => {
+        if (url === '/api/v2/public/status') return Promise.resolve({ data: { overall: 'operational', components: [] } })
+        if (config?.params?.availability_state === 'live') return new Promise(() => {})
+        return new Promise((resolve) => { resolveSummary = resolve })
+      })
+      const wrapper = await mountHome()
+      await vi.advanceTimersByTimeAsync(29_000)
+      resolveSummary({ data: { items: [homeTextModel('summary')], next_cursor: 'more' } })
+      await flushPromises()
+      expect(wrapper.get('[data-testid="home-vendor-count"]').text()).toBe('1+')
+      expect(wrapper.find('[aria-label="Loading model count"]').exists()).toBe(false)
+      expect(wrapper.text()).toContain('"model":"summary"')
+      const fallback = homeModelCalls()[1][1].signal as AbortSignal
+      expect(fallback.aborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(fallback.aborted).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('aborts an in-flight filtered fallback when Home unmounts', async () => {
     let resolveFallback!: (value: unknown) => void
     apiGetMock.mockImplementation((url: string, config?: { params?: Record<string, unknown> }) => {
