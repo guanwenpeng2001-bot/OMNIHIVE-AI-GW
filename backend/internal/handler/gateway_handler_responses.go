@@ -440,6 +440,7 @@ func (h *GatewayHandler) responsesErrorResponse(c *gin.Context, status int, code
 
 // handleResponsesFailoverExhausted writes a failover-exhausted error in Responses format.
 func (h *GatewayHandler) handleResponsesFailoverExhausted(c *gin.Context, lastErr *service.UpstreamFailoverError, streamStarted bool) {
+	service.SelectOpsFailover(c, lastErr)
 	if writeExhaustedGatewayTPM(c, lastErr, streamStarted) {
 		return
 	}

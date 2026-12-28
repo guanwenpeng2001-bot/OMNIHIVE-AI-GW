@@ -697,14 +697,14 @@ func TestShouldSkipFinalOpsFailureUsesOnlyFinalAttemptRule(t *testing.T) {
 		{UpstreamStatusCode: http.StatusBadGateway, Message: "hidden intermediate", SkipMonitoring: true},
 		{UpstreamStatusCode: http.StatusServiceUnavailable, Message: "visible final"},
 	})
-	require.False(t, shouldSkipFinalOpsFailure(c))
+	require.False(t, service.ShouldSkipOpsFailure(c))
 
 	c.Set(service.OpsUpstreamErrorsKey, []*service.OpsUpstreamErrorEvent{
 		{UpstreamStatusCode: http.StatusBadGateway, Message: "visible intermediate"},
 		nil,
 		{UpstreamStatusCode: http.StatusServiceUnavailable, Message: "hidden final", SkipMonitoring: true},
 	})
-	require.True(t, shouldSkipFinalOpsFailure(c))
+	require.True(t, service.ShouldSkipOpsFailure(c))
 }
 
 // MarkOpsStreamError 采用「首个标记生效」：后续的通用兜底帧不得覆盖根因错误。

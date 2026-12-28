@@ -1142,7 +1142,7 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 		}
 
 		// Skip logging if a passthrough rule with skip_monitoring=true matched.
-		if shouldSkipFinalOpsFailure(c) {
+		if service.ShouldSkipOpsFailure(c) {
 			service.RecordOpsSuppressedFailure(true)
 			return
 		}
@@ -1246,11 +1246,12 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 		}
 		applyOpsLatencyFieldsFromContext(c, entry)
 		applyOpsUpstreamFieldsFromContext(c, entry)
-		if parsed.StreamFailure {
+		selected := service.OpsFailureEvent(entry.UpstreamErrors)
+		if parsed.StreamFailure && (selected == nil || !selected.SelectedForResponse) {
 			if message := strings.TrimSpace(parsed.Message); message != "" {
 				entry.UpstreamErrorMessage = &message
 			}
-			if status >= 400 {
+			if status >= 400 && !selected.IsLocalAdmissionFailure() {
 				finalStatus := status
 				entry.UpstreamStatusCode = &finalStatus
 			}
@@ -1311,16 +1312,10 @@ func logOpsRecoveredUpstream(c *gin.Context, ops *service.OpsService, finalStatu
 	if entry.UpstreamStatusCode != nil {
 		lastStatus = *entry.UpstreamStatusCode
 	}
-	lastStage := ""
-	for i := len(entry.UpstreamErrors) - 1; i >= 0; i-- {
-		if event := entry.UpstreamErrors[i]; event != nil {
-			lastStage = event.Stage
-			if event.AccountID > 0 {
-				accountID := event.AccountID
-				entry.AccountID = &accountID
-			}
-			break
-		}
+	last := service.OpsFailureEvent(entry.UpstreamErrors)
+	if last != nil && last.AccountID > 0 {
+		accountID := last.AccountID
+		entry.AccountID = &accountID
 	}
 	if entry.AccountID == nil {
 		if accountID, ok := c.Get(opsAccountIDKey); ok {
@@ -1338,10 +1333,13 @@ func logOpsRecoveredUpstream(c *gin.Context, ops *service.OpsService, finalStatu
 	entry.IsCountTokens = isCountTokensRequest(c)
 	entry.CreatedAt = time.Now()
 	entry.ErrorMessage = "Recovered upstream error"
-	if opsLastErrorIsLocalBinding(entry.UpstreamErrors) {
-		entry.ErrorPhase, entry.ErrorSource, entry.ErrorOwner = "routing", "gateway", "platform"
-		entry.ErrorMessage = "Recovered local model binding rejection"
-	} else if lastStage == string(service.GatewayFailureStageAccountAuth) {
+	if last.IsLocalAdmissionFailure() {
+		entry.ErrorPhase, entry.IsBusinessLimited, entry.ErrorOwner, entry.ErrorSource = classifyOpsAdmission(last, finalStatus)
+		entry.ErrorMessage = "Recovered local admission rejection"
+		if last.Kind == string(service.ModelBindingRejectedReason) {
+			entry.ErrorMessage = "Recovered local model binding rejection"
+		}
+	} else if last != nil && last.Stage == string(service.GatewayFailureStageAccountAuth) {
 		entry.ErrorPhase = string(service.GatewayFailureStageAccountAuth)
 		entry.ErrorMessage = "Recovered account authentication failure"
 	} else if lastStatus > 0 {
@@ -1442,7 +1440,7 @@ func opsStreamErrorsAllRequestScoped(streamErrs []service.OpsStreamError) bool {
 
 func logOpsStreamErrorValue(c *gin.Context, ops *service.OpsService, wireStatus int, streamErr service.OpsStreamError) {
 	// 命中 skip_monitoring=true 透传规则的请求跳过落库，与其它分支一致。
-	if streamErr.SkipMonitoring || (streamErr.Turn == 0 && !streamErr.RequestScoped && shouldSkipFinalOpsFailure(c)) {
+	if streamErr.SkipMonitoring || (streamErr.Turn == 0 && !streamErr.RequestScoped && service.ShouldSkipOpsFailure(c)) {
 		service.RecordOpsSuppressedFailure(true)
 		return
 	}
@@ -1615,17 +1613,18 @@ func applyOpsStreamErrorSnapshot(entry *service.OpsInsertErrorLogInput, streamEr
 		entry.UpstreamErrorDetail = &detail
 	}
 	entry.UpstreamErrors = streamErr.UpstreamErrors
-	lastStage := ""
-	for i := len(streamErr.UpstreamErrors) - 1; i >= 0; i-- {
-		if streamErr.UpstreamErrors[i] != nil {
-			lastStage = streamErr.UpstreamErrors[i].Stage
-			break
-		}
+	last := service.OpsFailureEvent(streamErr.UpstreamErrors)
+	if last != nil && last.SelectedForResponse {
+		applyOpsUpstreamErrorEvents(entry, streamErr.UpstreamErrors)
 	}
-	if opsLastErrorIsLocalBinding(streamErr.UpstreamErrors) {
-		entry.ErrorPhase, entry.ErrorSource, entry.ErrorOwner = "routing", "gateway", "platform"
+	if last.IsLocalAdmissionFailure() {
+		status := streamErr.IntendedStatus
+		if status <= 0 {
+			status = entry.StatusCode
+		}
+		entry.ErrorPhase, entry.IsBusinessLimited, entry.ErrorOwner, entry.ErrorSource = classifyOpsAdmission(last, status)
 		entry.UpstreamStatusCode = nil
-	} else if lastStage == string(service.GatewayFailureStageAccountAuth) {
+	} else if last != nil && last.Stage == string(service.GatewayFailureStageAccountAuth) {
 		entry.ErrorPhase = string(service.GatewayFailureStageAccountAuth)
 		entry.ErrorOwner = "provider"
 		entry.ErrorSource = "gateway"
@@ -1636,27 +1635,6 @@ func applyOpsStreamErrorSnapshot(entry *service.OpsInsertErrorLogInput, streamEr
 		entry.ErrorSource = "upstream_http"
 		entry.IsBusinessLimited = false
 	}
-}
-
-func shouldSkipFinalOpsFailure(c *gin.Context) bool {
-	if c == nil {
-		return false
-	}
-	if v, ok := c.Get(service.OpsSkipPassthroughKey); ok {
-		if skip, _ := v.(bool); skip {
-			return true
-		}
-	}
-	if v, ok := c.Get(service.OpsUpstreamErrorsKey); ok {
-		if events, ok := v.([]*service.OpsUpstreamErrorEvent); ok {
-			for i := len(events) - 1; i >= 0; i-- {
-				if events[i] != nil {
-					return events[i].SkipMonitoring
-				}
-			}
-		}
-	}
-	return false
 }
 
 // isCountTokensRequest checks if the request is a count_tokens request
@@ -1726,17 +1704,15 @@ func applyOpsUpstreamFieldsFromContext(c *gin.Context, entry *service.OpsInsertE
 
 func applyOpsUpstreamErrorEvents(entry *service.OpsInsertErrorLogInput, events []*service.OpsUpstreamErrorEvent) {
 	entry.UpstreamErrors = events
-	var last *service.OpsUpstreamErrorEvent
-	for i := len(events) - 1; i >= 0; i-- {
-		if events[i] != nil {
-			last = events[i]
-			break
-		}
-	}
+	last := service.OpsFailureEvent(events)
 	if last == nil {
 		return
 	}
 
+	if last.SelectedForResponse && last.AccountID > 0 {
+		accountID := last.AccountID
+		entry.AccountID = &accountID
+	}
 	entry.UpstreamStatusCode = nil
 	entry.UpstreamErrorMessage = nil
 	entry.UpstreamErrorDetail = nil
@@ -2054,9 +2030,18 @@ func inferResponsesFailedOpsErrorType(code string) string {
 	}
 }
 
-func inferStreamFailureStatus(_ *gin.Context, parsed parsedOpsError) int {
+func inferStreamFailureStatus(c *gin.Context, parsed parsedOpsError) int {
 	if parsed.StatusCode >= 400 && parsed.StatusCode <= 599 {
 		return parsed.StatusCode
+	}
+	last := service.CurrentOpsFailure(c)
+	if last.IsLocalAdmissionFailure() {
+		if terminal, ok := service.GetOpsStreamError(c); ok && terminal.IntendedStatus >= 400 && terminal.IntendedStatus <= 599 {
+			return terminal.IntendedStatus
+		}
+		if last.Kind != string(service.LaneBudgetExceededReason) && (parsed.Code == last.Kind || parsed.ErrorType == last.Kind) {
+			return http.StatusUnprocessableEntity
+		}
 	}
 	switch strings.TrimSpace(parsed.Code) {
 	case "rate_limit_exceeded":
@@ -2219,12 +2204,9 @@ func classifyOpsSeverity(errType string, status int) string {
 }
 
 func classifyOpsErrorLog(c *gin.Context, errType, message, code string, status int) (phase string, isBusinessLimited bool, errorOwner string, errorSource string) {
-	if c != nil {
-		if raw, ok := c.Get(service.OpsUpstreamErrorsKey); ok {
-			if events, ok := raw.([]*service.OpsUpstreamErrorEvent); ok && opsLastErrorIsLocalBinding(events) {
-				return "routing", false, "platform", "gateway"
-			}
-		}
+	last := service.CurrentOpsFailure(c)
+	if last.IsLocalAdmissionFailure() {
+		return classifyOpsAdmission(last, status)
 	}
 	phase = classifyOpsPhase(errType, message, code)
 	routingCapacityLimited := isOpsRoutingCapacityLimited(c)
@@ -2239,7 +2221,7 @@ func classifyOpsErrorLog(c *gin.Context, errType, message, code string, status i
 		ingressModelNotAllowed = true
 	}
 	upstreamError := hasOpsUpstreamErrorContext(c)
-	accountAuthFailure := hasOpsAccountAuthFailure(c)
+	accountAuthFailure := last != nil && last.Stage == string(service.GatewayFailureStageAccountAuth)
 	if localModelConfiguration && !ingressModelNotAllowed {
 		phase = "routing"
 	} else if accountAuthFailure && !routingCapacityLimited {
@@ -2347,13 +2329,11 @@ func isOpsLocalBusinessLimitError(code string, msg string) bool {
 		strings.Contains(msg, "openai codex passthrough requires a non-empty instructions field")
 }
 
-func opsLastErrorIsLocalBinding(events []*service.OpsUpstreamErrorEvent) bool {
-	for index := len(events) - 1; index >= 0; index-- {
-		if event := events[index]; event != nil {
-			return event.Kind == string(service.ModelBindingRejectedReason)
-		}
+func classifyOpsAdmission(event *service.OpsUpstreamErrorEvent, status int) (phase string, isBusinessLimited bool, owner, source string) {
+	if event.Kind == string(service.LaneBudgetExceededReason) && (status == http.StatusTooManyRequests || status == http.StatusPaymentRequired) {
+		return "request", true, "client", "client_request"
 	}
-	return false
+	return "routing", false, "platform", "gateway"
 }
 
 func hasOpsUpstreamErrorContext(c *gin.Context) bool {
@@ -2375,22 +2355,6 @@ func hasOpsUpstreamErrorContext(c *gin.Context) bool {
 	if v, ok := c.Get(service.OpsUpstreamErrorsKey); ok {
 		if events, ok := v.([]*service.OpsUpstreamErrorEvent); ok && len(events) > 0 {
 			return true
-		}
-	}
-	return false
-}
-
-func hasOpsAccountAuthFailure(c *gin.Context) bool {
-	if c == nil {
-		return false
-	}
-	if v, ok := c.Get(service.OpsUpstreamErrorsKey); ok {
-		if events, ok := v.([]*service.OpsUpstreamErrorEvent); ok {
-			for i := len(events) - 1; i >= 0; i-- {
-				if events[i] != nil {
-					return events[i].Stage == string(service.GatewayFailureStageAccountAuth)
-				}
-			}
 		}
 	}
 	return false

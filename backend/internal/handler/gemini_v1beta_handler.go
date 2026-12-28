@@ -722,6 +722,7 @@ func parseGeminiModelAction(rest string) (model string, action string, err error
 }
 
 func (h *GatewayHandler) handleGeminiFailoverExhausted(c *gin.Context, failoverErr *service.UpstreamFailoverError) {
+	service.SelectOpsFailover(c, failoverErr)
 	if failoverErr != nil && failoverErr.Reason == service.ModelBindingRejectedReason {
 		googleError(c, failoverErr.ClientStatusCode, failoverErr.ClientMessage)
 		return
