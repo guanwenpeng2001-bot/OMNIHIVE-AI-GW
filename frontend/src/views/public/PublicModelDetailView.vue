@@ -17,7 +17,7 @@ import ModelStatusBadge from '@/components/catalog/ModelStatusBadge.vue'
 import VendorIcon from '@/components/common/VendorIcon.vue'
 import type { UiTone } from '@/components/ui/types'
 import { useAppStore } from '@/stores'
-import { curlResourceExample, requestExample } from '@/components/intro/quickstart'
+import { curlResourceExample, modelLookupExample, requestExample } from '@/components/intro/quickstart'
 import { getCatalogCopy } from '@/features/catalog/copy'
 import { toCatalogModelVM } from '@/features/catalog/viewModel'
 import {
@@ -215,10 +215,21 @@ const snippetTabs = [
   { id: 'python', label: 'Python' }
 ]
 
+const modelLookup = computed(() => {
+  const current = model.value
+  if (!current || current.availability?.state !== 'requires_scope' ||
+      current.actions?.some((action) => action.trim()) ||
+      current.protocols?.some((protocol) => protocol.trim()) ||
+      detailModalities.value.length || exampleEndpoints.value.length ||
+      detail.value?.capabilities?.length ||
+      detail.value?.endpoints?.some((endpoint) => endpoint.capabilities?.length)) return null
+  return modelLookupExample(gatewayOrigin.value, current.model)
+})
+
 const integrationSnippet = computed(() => {
   const m = invocationModelName.value
   const endpoint = exampleEndpoint.value
-  if (!endpoint?.example) return ''
+  if (!endpoint?.example) return modelLookup.value?.[snippetTab.value] ?? ''
   const kind = endpoint.example
   if (kind === 'responses' || kind === 'messages' || kind === 'gemini') {
     const example = requestExample(gatewayOrigin.value, m, kind)
@@ -1200,10 +1211,15 @@ onBeforeUnmount(() => {
           class="border-b border-oh-default bg-oh-subtle/60 px-4 py-2.5 text-xs text-oh-secondary"
         >
           {{
-            modelVm.availability.state === 'catalog_only' && integrationSnippet
+            modelVm.availability.state === 'catalog_only' && integrationSnippet && !modelLookup
               ? copy.empty.catalogOnlyQuickstartBanner
               : modelVm.availability.summarySentence
           }}
+          <p v-if="modelLookup" class="mt-1">
+            {{ isZh
+              ? '此示例仅查询该模型是否对项目 API 密钥可见，不代表支持推理，也不保证可调用。'
+              : 'This example only queries whether the model is visible to your project API key. It does not establish inference support or guarantee availability.' }}
+          </p>
           <p v-if="exampleEndpoint?.example === 'audio_stt' || exampleEndpoint?.evidence === 'format'" class="mt-1">
             {{ isZh
               ? '此示例仅展示请求格式，实际调用取决于模型、接口支持情况和项目密钥权限。'

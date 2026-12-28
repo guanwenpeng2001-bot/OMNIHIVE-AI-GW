@@ -63,6 +63,43 @@ export function jsonRequestExample(root: string, path: string, body: Record<stri
   }
 }
 
+export function modelLookupExample(root: string, id: string) {
+  if (!id || id === 'catalog' || /[\\\p{Cc}]/u.test(id)) return null
+  if (id.split('/').some(part => !part || part !== part.trim() || part === '.' || part === '..')) return null
+
+  // The gateway expects one path parameter even for provider-qualified IDs.
+  let encoded: string
+  try {
+    encoded = encodeURIComponent(id).replace(/[!'()*]/g,
+      char => '%' + char.charCodeAt(0).toString(16).toUpperCase())
+  } catch {
+    return null
+  }
+  const url = `${root}/v1/models/${encoded}`
+  const literal = JSON.stringify(url)
+  return {
+    curl: `curl --fail-with-body --request GET ${shellQuote(url)} -H "Authorization: Bearer $OMNIHIVE_API_KEY"`,
+    ts: `fetch(${literal}, {
+  method: 'GET',
+  headers: { Authorization: 'Bearer ' + process.env.OMNIHIVE_API_KEY }
+}).then(response => {
+  if (!response.ok) throw new Error('HTTP ' + response.status)
+  return response.json()
+}).then(result => console.log(result))`,
+    python: `import json
+import os
+import urllib.request
+
+request = urllib.request.Request(
+    ${literal},
+    headers={"Authorization": "Bearer " + os.environ["OMNIHIVE_API_KEY"]},
+    method="GET"
+)
+with urllib.request.urlopen(request) as response:
+    print(json.load(response))`
+  }
+}
+
 /** PowerShell uses literal strings for addresses/payloads, never interpolated model IDs. */
 export function powershellChatExample(root: string, model: string) {
   const sample = requestExample(root, model, 'chat/completions')
