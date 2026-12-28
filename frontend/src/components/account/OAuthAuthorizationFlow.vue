@@ -769,12 +769,27 @@
                   </div>
                   <button
                     type="button"
-                    class="text-xs text-blue-600 hover:text-blue-700 dark:text-blue-400"
+                    :disabled="platform === 'grok' && loading"
+                    class="text-xs text-blue-600 hover:text-blue-700 disabled:cursor-not-allowed disabled:opacity-50 dark:text-blue-400"
                     @click="handleRegenerate"
                   >
                     <Icon name="refresh" size="xs" class="mr-1 inline" />
                     {{ t('admin.accounts.oauth.regenerate') }}
                   </button>
+                </div>
+                <div
+                  v-if="platform === 'grok' && !authUrl && error"
+                  role="alert"
+                  class="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 dark:border-red-700 dark:bg-red-900/30"
+                >
+                  <p class="whitespace-pre-line text-sm text-red-600 dark:text-red-400">{{ error }}</p>
+                </div>
+                <div
+                  v-if="platform === 'grok' && authUrl && networkWarning"
+                  role="status"
+                  class="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-700 dark:bg-amber-900/30 dark:text-amber-300"
+                >
+                  {{ networkWarning }}
                 </div>
               </div>
             </div>
@@ -877,7 +892,7 @@
 
                 <!-- Error Message -->
                 <div
-                  v-if="error"
+                  v-if="error && (platform !== 'grok' || authUrl)"
                   class="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 dark:border-red-700 dark:bg-red-900/30"
                 >
                   <p class="whitespace-pre-line text-sm text-red-600 dark:text-red-400">
@@ -908,6 +923,7 @@ interface Props {
   sessionId?: string
   loading?: boolean
   error?: string
+  networkWarning?: string
   showHelp?: boolean
   showProxyWarning?: boolean
   allowMultiple?: boolean
@@ -939,6 +955,7 @@ const props = withDefaults(defineProps<Props>(), {
   sessionId: '',
   loading: false,
   error: '',
+  networkWarning: '',
   showHelp: true,
   showProxyWarning: true,
   allowMultiple: false,
@@ -1129,6 +1146,13 @@ watch(inputMethod, (newVal) => {
   emit('update:inputMethod', newVal)
 })
 
+watch(() => props.sessionId, (sessionId, previousSessionId) => {
+  if (props.platform === 'grok' && previousSessionId && !sessionId) {
+    authCodeInput.value = ''
+    oauthState.value = ''
+  }
+})
+
 // Auto-extract code from callback URL (OpenAI/Gemini/Antigravity/Grok)
 // e.g., http://localhost:8085/callback?code=xxx...&state=...
 watch(authCodeInput, (newVal) => {
@@ -1165,6 +1189,10 @@ watch(authCodeInput, (newVal) => {
 
 // Methods
 const handleGenerateUrl = () => {
+  if (props.platform === 'grok') {
+    authCodeInput.value = ''
+    oauthState.value = ''
+  }
   emit('generate-url')
 }
 
@@ -1176,7 +1204,7 @@ const handleCopyUrl = () => {
 
 const handleRegenerate = () => {
   authCodeInput.value = ''
-  emit('generate-url')
+  handleGenerateUrl()
 }
 
 const handleCookieAuth = () => {

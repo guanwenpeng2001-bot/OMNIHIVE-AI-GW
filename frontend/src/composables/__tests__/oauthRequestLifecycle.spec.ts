@@ -27,7 +27,7 @@ const providers = [
 ]
 const response = { auth_url: 'https://example.com/oauth?state=sample', session_id: 'session', state: 'sample' }
 
-describe.each(providers)('$name authorization lifecycle', ({ create }) => {
+describe.each(providers)('$name authorization lifecycle', ({ name, create }) => {
   beforeEach(() => { generate.mockReset(); showError.mockReset() })
 
   it('does not restore authorization state after reset or disposal', async () => {
@@ -86,8 +86,13 @@ describe.each(providers)('$name authorization lifecycle', ({ create }) => {
     const scope = effectScope()
     const oauth = scope.run(create)!
     expect(await oauth.generate()).toBe(false)
-    expect(showError).toHaveBeenCalledTimes(1)
-    expect(showError).toHaveBeenCalledWith(oauth.error.value)
+    if (name === 'Grok') {
+      expect(oauth.error.value).toBe('current failure')
+      expect(showError).not.toHaveBeenCalled()
+    } else {
+      expect(showError).toHaveBeenCalledTimes(1)
+      expect(showError).toHaveBeenCalledWith(oauth.error.value)
+    }
     scope.stop()
   })
 })

@@ -3053,6 +3053,7 @@
         :session-id="currentSessionId"
         :loading="currentOAuthLoading"
         :error="currentOAuthError"
+        :network-warning="form.platform === 'grok' ? grokOAuth.networkWarning.value : ''"
         :show-help="form.platform === 'anthropic'"
         :show-proxy-warning="form.platform !== 'openai' && form.platform !== 'grok' && !!form.proxy_id"
         :allow-multiple="form.platform === 'anthropic'"
@@ -4511,7 +4512,7 @@ const canExchangeCode = computed(() => {
     return authCode.trim() && antigravityOAuth.sessionId.value && !antigravityOAuth.loading.value
   }
   if (form.platform === 'grok') {
-    return authCode.trim() && grokOAuth.sessionId.value && !grokOAuth.loading.value
+    return authCode.trim() && grokOAuth.sessionId.value && !grokOAuth.loading.value && !submitting.value
   }
   return authCode.trim() && oauth.sessionId.value && !oauth.loading.value
 })
@@ -6697,10 +6698,10 @@ const handleAntigravityExchange = async (authCode: string) => {
 
 // Grok OAuth 授权码兑换
 const handleGrokExchange = async (authCode: string) => {
-  if (!authCode.trim() || !grokOAuth.sessionId.value) return
+  const sessionId = grokOAuth.sessionId.value
+  if (!authCode.trim() || !sessionId) return
   if (!validateGrokOAuthUpstreamConfig()) return
 
-  grokOAuth.loading.value = true
   grokOAuth.error.value = ''
 
   try {
@@ -6714,7 +6715,7 @@ const handleGrokExchange = async (authCode: string) => {
 
     const tokenInfo = await grokOAuth.exchangeAuthCode({
       code: authCode.trim(),
-      sessionId: grokOAuth.sessionId.value,
+      sessionId,
       state: stateToUse,
       proxyId: oauthProxy.value
     })
@@ -6724,12 +6725,16 @@ const handleGrokExchange = async (authCode: string) => {
     applyGrokOAuthUpstreamConfig(credentials)
     const extra = grokOAuth.buildExtraInfo(tokenInfo)
     await createAccountAndFinish('grok', 'oauth', credentials, extra)
+    if (grokOAuth.sessionId.value === sessionId) {
+      const needsRetry = !pendingAccountRequests.value.length
+      grokOAuth.resetState()
+      if (needsRetry) grokOAuth.error.value = t('admin.accounts.oauth.grok.retryAuthorization')
+    }
   } catch (error: unknown) {
     if (error === accountReviewPending) return
-    grokOAuth.error.value = extractApiErrorMessage(error, t('admin.accounts.oauth.authFailed'))
-    appStore.showError(grokOAuth.error.value)
-  } finally {
-    grokOAuth.loading.value = false
+    if (grokOAuth.sessionId.value !== sessionId) return
+    grokOAuth.resetState()
+    grokOAuth.error.value = `${extractApiErrorMessage(error, t('admin.accounts.oauth.authFailed'))}\n${t('admin.accounts.oauth.grok.retryAuthorization')}`
   }
 }
 

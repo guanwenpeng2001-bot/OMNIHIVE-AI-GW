@@ -2053,7 +2053,20 @@ export default {
           failedToExchangeCode: 'Grok 授权码兑换失败',
           failedToValidateRT: '验证 Grok refresh token 失败',
           failedToConvertSSO: 'Grok SSO 转换失败',
+          retryAuthorization: '请重新生成授权链接并再次完成授权。',
+          warnings: {
+            GROK_OAUTH_DIRECT_UNAVAILABLE:
+              '服务器直连 xAI 授权服务的网络检测失败，仍可继续授权；若兑换失败，请检查服务器网络。',
+            GROK_OAUTH_PROXY_UNAVAILABLE:
+              '所选网络出口连接 xAI 授权服务的检测失败，仍可继续授权；若兑换失败，请检查所选网络出口。'
+          },
           errors: {
+            GROK_OAUTH_DIRECT_UNAVAILABLE:
+              '服务器直连 xAI 授权服务失败。请检查服务器网络后重试。',
+            GROK_OAUTH_PROXY_UNAVAILABLE:
+              '所选网络出口连接 xAI 授权服务失败。请检查所选网络出口后重试。',
+            GROK_OAUTH_REQUEST_FAILED:
+              '无法连接 xAI 授权服务。请检查服务器网络或所选网络出口后重试。',
             GROK_OAUTH_SESSION_NOT_FOUND:
               'Grok OAuth 会话不存在或已过期。请重新生成授权链接，并粘贴最新的回调链接。',
             GROK_OAUTH_INVALID_STATE:

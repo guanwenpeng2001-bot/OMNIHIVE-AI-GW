@@ -48,7 +48,7 @@ describe('useGrokOAuth.exchangeAuthCode', () => {
     })
 
     expect(tokenInfo).toBeNull()
-    expect(oauth.error.value).toBe(
+    expect(oauth.error.value).toContain(
       'Grok OAuth state 与当前会话不匹配。请粘贴同一次生成的授权链接返回的回调 URL。'
     )
   })
