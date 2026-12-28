@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -340,17 +339,6 @@ func (p *GatewayRequestPlan) TPMAdmissionRejection() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.tpmRejection
-}
-
-func (p *GatewayRequestPlan) finishTPMSend(sequence int, err error) {
-	if p == nil || sequence == 0 {
-		return
-	}
-	var networkError *net.OpError
-	if !errors.As(err, &networkError) || networkError.Op != "dial" {
-		return
-	}
-	p.releaseUnsentTPM(sequence)
 }
 
 func (p *GatewayRequestPlan) releaseUnsentTPM(sequence int) {

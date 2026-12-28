@@ -45,6 +45,60 @@ func TestProxyGroupTransportProxyAuthenticationEvidence(t *testing.T) {
 	}
 }
 
+func TestDirectTLSFailureGenerationOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		duringTLS   bool
+		wantOutcome string
+		wantPosts   int32
+	}{
+		{"closed during handshake", true, "not_sent", 0},
+		{"closed after receiving POST", false, "unknown", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var posts atomic.Int32
+			origin := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				posts.Add(1)
+				conn, _, err := http.NewResponseController(w).Hijack()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				_ = conn.Close()
+			}))
+			if tc.duringTLS {
+				origin.TLS = &tls.Config{GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+					_ = hello.Conn.Close()
+					return nil, io.EOF
+				}}
+			}
+			origin.StartTLS()
+			defer origin.Close()
+
+			ctx, cancel := service.WithAttemptBudget(t.Context(), 2, 5*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, origin.URL+"/v1/responses", strings.NewReader("{}"))
+			require.NoError(t, err)
+			finish, err := service.BeginGenerationAttempt(ctx, 7)
+			require.NoError(t, err)
+			req, classify := traceProxyApplicationWrite(req, "")
+			resp, err := origin.Client().Do(req)
+			require.Error(t, err)
+			require.Nil(t, resp)
+			err = classify(err)
+			finish(0, err)
+			require.Equal(t, tc.wantPosts, posts.Load())
+			require.Equal(t, tc.wantOutcome, service.AttemptBudgetFromContext(ctx).Snapshot()[0].Outcome)
+			require.Equal(t, 1, service.AttemptDecisionBudget(ctx).Remaining)
+			if tc.duringTLS {
+				require.NoError(t, service.CheckAttemptBudget(ctx))
+			} else {
+				require.ErrorIs(t, service.CheckAttemptBudget(ctx), service.ErrAttemptOutcomeUnknown)
+			}
+		})
+	}
+}
+
 func TestProxyGroupTLSFailureRequiresPositivePhase(t *testing.T) {
 	for _, fingerprint := range []bool{false, true} {
 		for _, scenario := range []string{"handshake", "got connection before internal retry", "headers", "request", "cancelled", "deadline", "unmarked EOF", "policy error", "unrelated handshake", "no proxy"} {
@@ -87,6 +141,8 @@ func TestProxyGroupTLSFailureRequiresPositivePhase(t *testing.T) {
 				classified := classify(terminal)
 				var route *service.ProxyTLSHandshakeFailure
 				require.Equal(t, scenario == "handshake", errors.As(classified, &route))
+				var send *service.UpstreamSendError
+				require.Equal(t, scenario == "no proxy" && !fingerprint, errors.As(classified, &send) && send.Unsent)
 				var global *service.ProxyConnectFailure
 				require.False(t, errors.As(classified, &global))
 			})
@@ -181,6 +237,31 @@ func TestProxyGroupTransportRefusedProxyAndWrittenRequest(t *testing.T) {
 	require.ErrorAs(t, err, &failure)
 	httptrace.ContextClientTrace(request.Context()).WroteHeaders()
 	require.False(t, errors.As(classify(err), &failure), "a prior write strips replay permission")
+}
+
+func TestDialAfterWriteCannotReleaseGeneration(t *testing.T) {
+	for _, proxy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("proxy=%t", proxy), func(t *testing.T) {
+			ctx, cancel := service.WithAttemptBudget(t.Context(), 2, time.Minute)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://destination.invalid/", nil)
+			require.NoError(t, err)
+			finish, err := service.BeginGenerationAttempt(ctx, 1)
+			require.NoError(t, err)
+			var cause error = &net.OpError{Op: "dial", Err: io.EOF}
+			proxyURL := ""
+			if proxy {
+				cause = &service.ProxyConnectFailure{Cause: cause}
+				proxyURL = "https://proxy.invalid"
+			}
+			req, classify := traceProxyApplicationWrite(req, proxyURL)
+			httptrace.ContextClientTrace(req.Context()).WroteHeaders()
+			classified := classify(cause)
+			require.ErrorIs(t, classified, io.EOF)
+			finish(0, classified)
+			require.ErrorIs(t, service.CheckAttemptBudget(ctx), service.ErrAttemptOutcomeUnknown)
+		})
+	}
 }
 
 func TestProxyGroupFingerprintProxyEvidenceExcludesDestinationTLS(t *testing.T) {

@@ -28,6 +28,10 @@ func emitGatewayTerminal(c *gin.Context, encode func()) {
 	if !r.BeginTerminal() {
 		return
 	}
+	// A client retry would create a new execution outside this attempt budget.
+	if !c.Writer.Written() && service.AttemptBudgetFromContext(c.Request.Context()).HasUnknownAcceptance() {
+		c.Header("X-Should-Retry", "false")
+	}
 	c.Set("gateway_stream_only_heartbeats", false)
 	errorsBefore := len(c.Errors)
 	sent := false
