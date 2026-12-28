@@ -128,12 +128,8 @@ func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParam
 		category == antigravity429QuotaExhausted &&
 		p.account.IsOveragesEnabled() &&
 		!p.account.isCreditsExhausted() {
-		result := s.attemptCreditsOveragesRetry(p, baseURL, modelName, waitDuration, resp.StatusCode, respBody)
-		if result.handled && result.resp != nil {
-			return &smartRetryResult{
-				action: smartRetryActionBreakWithResp,
-				resp:   result.resp,
-			}
+		if result := s.attemptCreditsOveragesRetry(p, baseURL, modelName); result != nil {
+			return result
 		}
 	}
 
@@ -242,7 +238,7 @@ func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParam
 			}
 
 			retryResp, retryErr := doCatalogCheckedGeneration(p.httpUpstream, p.accountRepo, retryReq, p.proxyURL, p.account)
-			if IsTPMAdmissionError(retryErr) {
+			if isDispatchAdmissionError(retryErr) {
 				return &smartRetryResult{action: smartRetryActionBreakWithResp, err: retryErr}
 			}
 			if retryErr == nil && retryResp != nil && retryResp.StatusCode != http.StatusTooManyRequests && retryResp.StatusCode != http.StatusServiceUnavailable {
@@ -422,7 +418,7 @@ func (s *AntigravityGatewayService) handleSingleAccountRetryInPlace(
 		}
 
 		retryResp, retryErr := doCatalogCheckedGeneration(p.httpUpstream, p.accountRepo, retryReq, p.proxyURL, p.account)
-		if IsTPMAdmissionError(retryErr) {
+		if isDispatchAdmissionError(retryErr) {
 			return &smartRetryResult{action: smartRetryActionBreakWithResp, err: retryErr}
 		}
 		if retryErr == nil && retryResp != nil && retryResp.StatusCode != http.StatusTooManyRequests && retryResp.StatusCode != http.StatusServiceUnavailable {
@@ -565,7 +561,7 @@ urlFallbackLoop:
 			}
 
 			resp, err = doCatalogCheckedGeneration(p.httpUpstream, p.accountRepo, upstreamReq, p.proxyURL, p.account)
-			if IsTPMAdmissionError(err) {
+			if isDispatchAdmissionError(err) {
 				return nil, err
 			}
 			if err == nil && resp == nil {

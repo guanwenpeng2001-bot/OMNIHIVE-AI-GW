@@ -800,7 +800,7 @@ func nonStreamDrainAttemptContext(ctx context.Context, drain *NonStreamDrain) (c
 }
 
 func IsAttemptAdmissionError(err error) bool {
-	return IsTPMAdmissionError(err) || errors.Is(err, journal.ErrScope) ||
+	return IsTPMAdmissionError(err) || errors.Is(err, journal.ErrScope) || errors.Is(err, journal.ErrDispatch) ||
 		errors.Is(err, ErrAttemptBudgetExhausted) || errors.Is(err, ErrResponseCommitted) || errors.Is(err, ErrAttemptOutcomeUnknown)
 }
 

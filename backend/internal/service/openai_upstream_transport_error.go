@@ -178,13 +178,10 @@ func isClientCanceledTransportError(ctx context.Context, err error) bool {
 //
 // passthrough tags the Ops error event for the OpenAI passthrough forward path.
 func (s *OpenAIGatewayService) handleOpenAIUpstreamTransportError(ctx context.Context, c *gin.Context, account *Account, err error, passthrough bool) error {
-	if errors.Is(err, ErrAccountModelUnsupported) {
-		return modelBindingRejectedFailover(c, account, err, OpsUpstreamErrorEvent{Passthrough: passthrough}, openAIModelBindingRejectedBody)
+	if rejected := dispatchRejection(ctx, c, account, err, OpsUpstreamErrorEvent{Passthrough: passthrough}, openAIModelBindingRejectedBody); rejected != nil {
+		return rejected
 	}
-	if laneErr, ok := laneAdmissionFailoverError(ctx, c, account, err, OpsUpstreamErrorEvent{Passthrough: passthrough}); ok {
-		return laneErr
-	}
-	if IsAttemptAdmissionError(err) || isClientCanceledTransportError(ctx, err) {
+	if isClientCanceledTransportError(ctx, err) {
 		return err
 	}
 	safeErr := sanitizeUpstreamErrorMessage(err.Error())

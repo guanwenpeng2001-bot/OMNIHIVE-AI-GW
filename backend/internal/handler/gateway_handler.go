@@ -1737,8 +1737,7 @@ func (h *GatewayHandler) handleFailoverExhausted(c *gin.Context, failoverErr *se
 		h.handleStreamingAwareError(c, status, errType, msg, streamStarted)
 		return
 	}
-	if failoverErr != nil && failoverErr.TPM != nil {
-		writeGatewayTPMError(c, failoverErr.TPM)
+	if writeExhaustedGatewayTPM(c, failoverErr, streamStarted) {
 		return
 	}
 	if failoverErr == nil {

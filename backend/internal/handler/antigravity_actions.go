@@ -115,6 +115,7 @@ func (h *GatewayHandler) antigravityImages(c *gin.Context, provider antigravityI
 
 	sessionHash := h.openAIGatewayService.GenerateExplicitSessionHash(c, body)
 	excluded := map[int64]struct{}{}
+	var lastFailure *service.UpstreamFailoverError
 	maxSwitches := h.maxAccountSwitches
 	if maxSwitches <= 0 {
 		maxSwitches = 1
@@ -128,6 +129,9 @@ func (h *GatewayHandler) antigravityImages(c *gin.Context, provider antigravityI
 			if failoverClientGone(c) {
 				return
 			}
+			if lastFailure != nil && errors.Is(err, service.ErrNoAvailableAccounts) {
+				break
+			}
 			cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, requestModel, requestModel, service.PlatformAntigravity)
 			if !cls.ModelNotFound {
 				markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
@@ -136,6 +140,9 @@ func (h *GatewayHandler) antigravityImages(c *gin.Context, provider antigravityI
 			return
 		}
 		if selection == nil || selection.Account == nil {
+			if lastFailure != nil {
+				break
+			}
 			markOpsRoutingCapacityLimited(c)
 			h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "No eligible Antigravity image accounts")
 			return
@@ -151,7 +158,6 @@ func (h *GatewayHandler) antigravityImages(c *gin.Context, provider antigravityI
 		}
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 
-		writerSizeBeforeForward := c.Writer.Size()
 		var result *service.ForwardResult
 		if account.Type == service.AccountTypeAPIKey {
 			result, err = h.geminiCompatService.ForwardAction(c.Request.Context(), c, account, action, request.CanonicalBody)
@@ -178,20 +184,32 @@ func (h *GatewayHandler) antigravityImages(c *gin.Context, provider antigravityI
 			}
 			return
 		}
+		if c.Writer.Written() || failoverClientGone(c) || writeGatewayAdmissionRequestError(c, err) {
+			return
+		}
 		var failoverErr *service.UpstreamFailoverError
-		if errors.As(err, &failoverErr) && c.Writer.Size() == writerSizeBeforeForward {
-			// Nothing was written downstream yet, so the request can move to
-			// another account on the same provider identity.
+		if errors.As(err, &failoverErr) {
+			lastFailure = preferredFailoverError(lastFailure, failoverErr)
+			if !failoverErr.ShouldRetryNextAccount() || failoverErr.ExcludePlatformOnFailover {
+				if lastFailure != failoverErr {
+					break
+				}
+				h.handleFailoverExhausted(c, failoverErr, service.PlatformAntigravity, false)
+				return
+			}
 			excluded[account.ID] = struct{}{}
 			reqLog.Warn("antigravity.images.failover_switching", zap.Int64("account_id", account.ID), zap.Int("upstream_status", failoverErr.StatusCode))
 			continue
 		}
-		// The upstream path already wrote (or deliberately suppressed) the
-		// response; surface the failure as-is.
 		reqLog.Warn("antigravity.images.forward_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+		h.errorResponse(c, http.StatusBadGateway, "api_error", "Antigravity image request failed")
 		return
 	}
 
+	if lastFailure.IsLocalAdmissionFailure() {
+		h.handleFailoverExhausted(c, lastFailure, service.PlatformAntigravity, false)
+		return
+	}
 	h.errorResponse(c, http.StatusBadGateway, "api_error", "Antigravity image request failed after account switches")
 }
 

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -19,7 +20,7 @@ import (
 )
 
 type rejectedAntigravityImages struct {
-	failure   error
+	failures  []error
 	committed bool
 	accounts  []int64
 }
@@ -29,7 +30,8 @@ func (p *rejectedAntigravityImages) ForwardImages(_ context.Context, c *gin.Cont
 	if p.committed {
 		c.JSON(http.StatusConflict, gin.H{"error": "already written"})
 	}
-	return nil, p.failure
+	index := min(len(p.accounts), len(p.failures)) - 1
+	return nil, fmt.Errorf("provider: %w", p.failures[index])
 }
 
 func TestAntigravityHTTPAdmission(t *testing.T) {
@@ -40,27 +42,35 @@ func TestAntigravityHTTPAdmission(t *testing.T) {
 	exclude := price
 	exclude.NextAccountAction = service.NextAccountRetry
 	exclude.ExcludePlatformOnFailover = true
+	transport := &service.UpstreamFailoverError{StatusCode: http.StatusBadGateway}
 	binding := &service.UpstreamFailoverError{StatusCode: 422, ClientStatusCode: 422, ClientMessage: service.ModelBindingRejectedClientMessage, Reason: service.ModelBindingRejectedReason}
 	for _, tc := range []struct {
 		name                      string
-		err                       error
+		failures                  []error
 		candidates, calls, status int
 		code                      string
 		committed                 bool
 	}{
-		{"scope", scopeErr, 2, 1, 403, "permission_error", false},
-		{"dispatch", journal.ErrDispatch, 2, 1, 503, "api_error", false},
-		{"wrapped_scope", &service.UpstreamFailoverError{StatusCode: 502, Cause: scopeErr}, 2, 1, 403, "permission_error", false},
-		{"price_stop", &price, 2, 1, 422, string(price.Reason), false},
-		{"excluded_platform", &exclude, 2, 1, 422, string(price.Reason), false},
-		{"budget_stop", &service.UpstreamFailoverError{StatusCode: 429, Reason: service.LaneBudgetExceededReason, ClientStatusCode: 429, ClientMessage: "Request budget exhausted", NextAccountAction: service.NextAccountStop}, 2, 1, 429, "rate_limit_error", false},
-		{"binding_selection_exhausted", binding, 1, 1, 422, string(binding.Reason), false},
-		{"binding_switch_limit", binding, 2, 2, 422, string(binding.Reason), false},
-		{"account_tpm_selection_exhausted", accountTPM, 1, 1, 429, limit.Error(), false},
-		{"account_tpm_switch_limit", accountTPM, 2, 2, 429, limit.Error(), false},
-		{"request_tpm", service.ErrTPMStateUnavailable, 2, 1, 503, "TPM_STATE_UNAVAILABLE", false},
-		{"transport_switch", &service.UpstreamFailoverError{StatusCode: 502}, 2, 2, 502, "api_error", false},
-		{"committed", accountTPM, 2, 1, 409, "", true},
+		{"scope", []error{scopeErr}, 2, 1, 403, "permission_error", false},
+		{"dispatch", []error{journal.ErrDispatch}, 2, 1, 503, "api_error", false},
+		{"attempts", []error{service.ErrAttemptBudgetExhausted}, 2, 1, 503, "api_error", false},
+		{"unwritten_failure", []error{fmt.Errorf("upstream submission failed")}, 2, 1, 502, "api_error", false},
+		{"wrapped_scope", []error{&service.UpstreamFailoverError{StatusCode: 502, Cause: scopeErr}}, 2, 1, 403, "permission_error", false},
+		{"price_stop", []error{&price}, 2, 1, 422, string(price.Reason), false},
+		{"excluded_platform", []error{&exclude}, 2, 1, 422, string(price.Reason), false},
+		{"budget_stop", []error{&service.UpstreamFailoverError{StatusCode: 429, Reason: service.LaneBudgetExceededReason, ClientStatusCode: 429, ClientMessage: "Request budget exhausted", NextAccountAction: service.NextAccountStop}}, 2, 1, 429, "rate_limit_error", false},
+		{"binding_selection_exhausted", []error{binding}, 1, 1, 422, string(binding.Reason), false},
+		{"binding_switch_limit", []error{binding}, 2, 2, 422, string(binding.Reason), false},
+		{"account_tpm_selection_exhausted", []error{accountTPM}, 1, 1, 429, limit.Error(), false},
+		{"account_tpm_switch_limit", []error{accountTPM}, 2, 2, 429, limit.Error(), false},
+		{"request_tpm", []error{service.ErrTPMStateUnavailable}, 2, 1, 503, "TPM_STATE_UNAVAILABLE", false},
+		{"transport_switch", []error{transport}, 2, 2, 502, "api_error", false},
+		{"committed", []error{accountTPM}, 2, 1, 409, "", true},
+		{"transport_then_binding", []error{transport, binding}, 2, 2, 502, "api_error", false},
+		{"transport_then_price", []error{transport, &price}, 2, 2, 502, "api_error", false},
+		{"transport_then_account_tpm", []error{transport, accountTPM}, 2, 2, 502, "api_error", false},
+		{"binding_then_transport", []error{binding, transport}, 2, 2, 502, "api_error", false},
+		{"transport_then_revoke", []error{transport, scopeErr}, 2, 2, 403, "permission_error", false},
 	} {
 		t.Run("images/"+tc.name, func(t *testing.T) {
 			group := antigravityImagesGroup(service.PlatformAntigravity, true)
@@ -75,7 +85,7 @@ func TestAntigravityHTTPAdmission(t *testing.T) {
 			h, finish := newTestGatewayHandler(t, group, accounts)
 			t.Cleanup(finish)
 			c, res := requestPlanHTTPContext("/v1/images/generations", `{"model":"gemini-2.5-flash-image","prompt":"x"}`, group)
-			provider := &rejectedAntigravityImages{failure: fmt.Errorf("provider: %w", tc.err), committed: tc.committed}
+			provider := &rejectedAntigravityImages{failures: tc.failures, committed: tc.committed}
 
 			h.antigravityImages(c, provider)
 
@@ -97,42 +107,6 @@ func TestAntigravityHTTPAdmission(t *testing.T) {
 			require.True(t, plan.State().Finalized)
 			require.False(t, plan.State().UsageClaimed)
 			require.Empty(t, plan.Attempts())
-		})
-	}
-
-	h := &GatewayHandler{}
-	for _, tc := range []struct {
-		path    string
-		exhaust func(*gin.Context, *service.UpstreamFailoverError, bool)
-	}{
-		{EndpointChatCompletions, h.handleCCFailoverExhausted},
-		{EndpointResponses, h.handleResponsesFailoverExhausted},
-	} {
-		t.Run(tc.path, func(t *testing.T) {
-			c, res := newAntigravityImagesRequest(tc.path, "application/json", nil)
-			require.False(t, writeGatewayAdmissionRequestError(c, accountTPM))
-			require.False(t, c.Writer.Written())
-			tc.exhaust(c, accountTPM, false)
-			require.Equal(t, 429, res.Code)
-			require.Equal(t, limit.Error(), gjson.GetBytes(res.Body.Bytes(), "error.code").String())
-			require.NotEmpty(t, res.Header().Get("Retry-After"))
-		})
-		t.Run(tc.path+"/heartbeat", func(t *testing.T) {
-			c, res := newAntigravityImagesRequest(tc.path, "application/json", nil)
-			defer installAttemptBudget(c)()
-			c.Header("Content-Type", "text/event-stream")
-			_, err := c.Writer.WriteString(": ping\n\n")
-			require.NoError(t, err)
-			tc.exhaust(c, accountTPM, true)
-			body := res.Body.String()
-			require.Contains(t, body, limit.Error())
-			event := "event: error\n"
-			if tc.path == EndpointResponses {
-				event = "event: response.failed\n"
-			}
-			require.Equal(t, 1, strings.Count(body, event))
-			tc.exhaust(c, accountTPM, true)
-			require.Equal(t, body, res.Body.String())
 		})
 	}
 }
@@ -177,6 +151,8 @@ func TestGatewayTPMStreamTermination(t *testing.T) {
 
 				c, res := newAntigravityImagesRequest(route.path, "application/json", nil)
 				defer installAttemptBudget(c)()
+				require.False(t, writeGatewayAdmissionRequestError(c, accountFailure))
+				require.False(t, c.Writer.Written())
 				denial.write(t, c)
 				require.Equal(t, http.StatusTooManyRequests, res.Code)
 				require.NotEmpty(t, res.Result().Header.Get("Retry-After"))
@@ -246,4 +222,19 @@ func TestGatewayTPMStreamBoundaries(t *testing.T) {
 			require.Equal(t, http.StatusOK, res.Code)
 		})
 	}
+}
+
+func TestGeminiAmbiguousDispatchResponse(t *testing.T) {
+	c, response := newAntigravityImagesRequest(EndpointGeminiModels+"/gemini:generateContent", "application/json", nil)
+	defer installAttemptBudget(c)()
+	ctx := c.Request.Context()
+	finish, err := service.BeginGenerationAttempt(ctx, 42)
+	require.NoError(t, err)
+	finish(0, io.ErrUnexpectedEOF)
+	_, err = service.BeginGenerationAttempt(ctx, 42)
+	require.ErrorIs(t, err, service.ErrAttemptOutcomeUnknown)
+	require.True(t, writeGatewayAdmissionRequestError(c, err))
+	require.Equal(t, http.StatusBadGateway, response.Code)
+	require.Equal(t, "502", gjson.GetBytes(response.Body.Bytes(), "error.code").String())
+	require.Len(t, service.AttemptBudgetFromContext(ctx).Snapshot(), 1)
 }

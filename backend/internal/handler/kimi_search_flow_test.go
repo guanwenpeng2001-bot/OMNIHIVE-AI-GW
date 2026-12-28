@@ -22,47 +22,18 @@ import (
 func TestKimiSearchDispatchSchedulesAndForwards(t *testing.T) {
 	for _, path := range []string{"/v1/tools/search", "/v1/tools/search_pro"} {
 		t.Run(path, func(t *testing.T) {
-			cfg := &config.Config{RunMode: config.RunModeSimple}
-			billingCache := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
-			t.Cleanup(billingCache.Stop)
-			repository := &qianfanFlowAccountRepo{accounts: []service.Account{{
-				ID: 12, Platform: service.PlatformKimi, Type: service.AccountTypeAPIKey,
-				Status: service.StatusActive, Schedulable: true, Credentials: map[string]any{"api_key": "kimi-fixture", "account_mode": "payg"},
-			}}}
-			upstream := &qianfanFlowUpstream{responder: func(request *http.Request) *http.Response {
-				require.Equal(t, path, request.URL.Path)
-				require.Equal(t, "Bearer kimi-fixture", request.Header.Get("Authorization"))
-				return qianfanFlowJSON(http.StatusOK, `{"search_results":[]}`)
-			}}
-			gateway := service.ProvideOpenAIGatewayService(repository, nil, nil, nil, nil, nil, newQianfanHandlerCacheStub(), cfg, nil, nil,
-				service.NewBillingService(cfg, nil), nil, billingCache, upstream, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil, service.NewUsageSettlementService(&unlimitedTPMReceiptStub{}, nil, nil))
-			concurrencyCache := &concurrencyCacheMock{
-				acquireUserSlotFn:    func(context.Context, int64, int, string) (bool, error) { return true, nil },
-				acquireAccountSlotFn: func(context.Context, int64, int, string) (bool, error) { return true, nil },
-			}
-			gatewayHandler := NewOpenAIGatewayHandler(gateway, service.NewConcurrencyService(concurrencyCache), billingCache, &service.APIKeyService{}, nil, nil, nil, nil, cfg)
-			router := gin.New()
-			router.Use(securityAuditMediaTestMiddleware)
-			router.Use(func(requestContext *gin.Context) {
-				key, _ := middleware2.GetAPIKeyFromContext(requestContext)
-				key.Group.Platform = service.PlatformKimi
-			})
-			dispatch := service.NewGatewayActionDispatch(service.GatewayActionHandlers{"kimi.search": gatewayHandler.KimiSearch})
-			router.POST(path, service.GatewayActionRequirement, dispatch.Handler("search"))
-			recorder := httptest.NewRecorder()
-			request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"text_query":"fixture"}`))
-			request.Header.Set("Content-Type", "application/json")
-			router.ServeHTTP(recorder, request)
+			router, upstream, _ := newKimiAdmissionFlow(t, nil, nil, nil, false)
+			recorder := kimiAdmissionRequest(router, path, false)
 			require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 			require.JSONEq(t, `{"search_results":[]}`, recorder.Body.String())
 			requests, _ := upstream.snapshot()
 			require.Len(t, requests, 1)
+			require.Equal(t, path, requests[0].URL.Path)
+			require.Equal(t, "Bearer kimi-fixture", requests[0].Header.Get("Authorization"))
 		})
 	}
 }
 
-// The rejection comes from the real plan's TPM reservation immediately before
-// generationDo would call the upstream, not from a fake network error.
 type kimiAdmissionReceiptStore struct {
 	unlimitedTPMReceiptStub
 	rejection error
@@ -84,7 +55,7 @@ func (s *kimiAdmissionJournal) Dispatch(ctx context.Context, ex journal.Admitted
 	return s.entrypointJournal.Dispatch(ctx, ex, n, account)
 }
 
-func newKimiAdmissionFlow(t *testing.T, rejection error, store *kimiAdmissionJournal, reauthorize journal.Reauthorize, compositeBudget ...bool) (*gin.Engine, *qianfanFlowUpstream, *kimiAdmissionReceiptStore) {
+func newKimiAdmissionFlow(t *testing.T, rejection error, store *kimiAdmissionJournal, reauthorize journal.Reauthorize, compositeBudget bool) (*gin.Engine, *qianfanFlowUpstream, *kimiAdmissionReceiptStore) {
 	t.Helper()
 	cfg := &config.Config{RunMode: config.RunModeSimple}
 	billing := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
@@ -110,7 +81,7 @@ func newKimiAdmissionFlow(t *testing.T, rejection error, store *kimiAdmissionJou
 	router.Use(func(c *gin.Context) {
 		key, _ := middleware2.GetAPIKeyFromContext(c)
 		key.Group.Platform = service.PlatformKimi
-		if len(compositeBudget) > 0 && compositeBudget[0] {
+		if compositeBudget {
 			key.Group.Platform = service.PlatformComposite
 			key.BudgetPolicy = service.APIKeyBudgetPolicy{Mode: service.APIKeyBudgetModeDuration, LimitUSD: 10, DurationSeconds: 3600}
 			c.Request = c.Request.WithContext(service.WithResolvedTargetPlatform(c.Request.Context(), service.PlatformKimi))
@@ -122,12 +93,13 @@ func newKimiAdmissionFlow(t *testing.T, rejection error, store *kimiAdmissionJou
 		}
 		c.Next()
 	})
+	dispatch := service.NewGatewayActionDispatch(service.GatewayActionHandlers{"kimi.search": handler.KimiSearch})
 	for _, path := range []string{"/v1/tools/search", "/v1/tools/search_pro"} {
 		router.POST(path, func(c *gin.Context) {
-			if prepareGatewayDispatch(c) {
-				handler.KimiSearch(c)
+			if !prepareGatewayDispatch(c) {
+				c.Abort()
 			}
-		})
+		}, service.GatewayActionRequirement, dispatch.Handler("search"))
 	}
 	return router, upstream, receipts
 }
@@ -160,7 +132,7 @@ func TestKimiSearchDispatchTPMRejections(t *testing.T) {
 	for _, path := range []string{"/v1/tools/search", "/v1/tools/search_pro"} {
 		for _, tt := range tests {
 			t.Run(path+"/"+tt.name, func(t *testing.T) {
-				router, upstream, receipts := newKimiAdmissionFlow(t, tt.rejection, nil, nil)
+				router, upstream, receipts := newKimiAdmissionFlow(t, tt.rejection, nil, nil, false)
 				response := kimiAdmissionRequest(router, path, false)
 				require.Positive(t, receipts.calls, "rejection must occur at the real pre-send reservation")
 				require.Equal(t, tt.wantStatus, response.Code, response.Body.String())
@@ -192,7 +164,7 @@ func TestKimiSearchDispatchJournalRejections(t *testing.T) {
 						return journal.ErrScope
 					}
 					return nil
-				})
+				}, false)
 				response := kimiAdmissionRequest(router, path, true)
 				require.Positive(t, receipts.calls)
 				require.Equal(t, 1, authorizations, "failure must happen during dispatch reauthorization")

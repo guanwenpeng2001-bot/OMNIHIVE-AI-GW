@@ -164,23 +164,11 @@ func shouldMarkCreditsExhausted(resp *http.Response, respBody []byte, reqErr err
 	return false
 }
 
-type creditsOveragesRetryResult struct {
-	handled bool
-	resp    *http.Response
-}
-
-// attemptCreditsOveragesRetry 在确认免费配额耗尽后，尝试注入 AI Credits 继续请求。
-func (s *AntigravityGatewayService) attemptCreditsOveragesRetry(
-	p antigravityRetryLoopParams,
-	baseURL string,
-	modelName string,
-	waitDuration time.Duration,
-	originalStatusCode int,
-	respBody []byte,
-) *creditsOveragesRetryResult {
+// A nil result lets the caller keep handling the original 429.
+func (s *AntigravityGatewayService) attemptCreditsOveragesRetry(p antigravityRetryLoopParams, baseURL, modelName string) *smartRetryResult {
 	creditsBody := injectEnabledCreditTypes(p.body)
 	if creditsBody == nil {
-		return &creditsOveragesRetryResult{handled: false}
+		return nil
 	}
 	modelKey := resolveCreditsOveragesModelKey(p.ctx, p.account, modelName, p.requestedModel)
 	logger.LegacyPrintf("service.antigravity_gateway", "%s status=429 credit_overages_retry model=%s account=%d (injecting enabledCreditTypes)",
@@ -190,19 +178,22 @@ func (s *AntigravityGatewayService) attemptCreditsOveragesRetry(
 	if err != nil {
 		logger.LegacyPrintf("service.antigravity_gateway", "%s credit_overages_failed model=%s account=%d build_request_err=%v",
 			p.prefix, modelKey, p.account.ID, err)
-		return &creditsOveragesRetryResult{handled: true}
+		return nil
 	}
 
 	creditsResp, err := doCatalogCheckedGeneration(p.httpUpstream, p.accountRepo, creditsReq, p.proxyURL, p.account)
+	if isDispatchAdmissionError(err) {
+		return &smartRetryResult{action: smartRetryActionBreakWithResp, err: err}
+	}
 	if err == nil && creditsResp != nil && creditsResp.StatusCode < 400 {
 		s.clearCreditsExhausted(p.ctx, p.account)
 		logger.LegacyPrintf("service.antigravity_gateway", "%s status=%d credit_overages_success model=%s account=%d",
 			p.prefix, creditsResp.StatusCode, modelKey, p.account.ID)
-		return &creditsOveragesRetryResult{handled: true, resp: creditsResp}
+		return &smartRetryResult{action: smartRetryActionBreakWithResp, resp: creditsResp}
 	}
 
 	s.handleCreditsRetryFailure(p.ctx, p.prefix, modelKey, p.account, creditsResp, err)
-	return &creditsOveragesRetryResult{handled: true}
+	return nil
 }
 
 func (s *AntigravityGatewayService) handleCreditsRetryFailure(

@@ -42,45 +42,87 @@ const ModelBindingRejectedClientMessage = "所选账号的模型绑定或权限�
 
 var gatewayModelBindingRejectedBody = []byte(`{"type":"error","error":{"type":"model_binding_rejected","message":"` + ModelBindingRejectedClientMessage + `"}}`)
 
+type laneRejection struct {
+	reason          GatewayFailureReason
+	status          int
+	message         string
+	excludePlatform bool
+}
+
+func laneRejectionFor(err error) (laneRejection, bool) {
+	switch {
+	case errors.Is(err, ErrModelPricingUnavailable):
+		return laneRejection{LanePricingUnavailableReason, http.StatusUnprocessableEntity, "No applicable pricing is available for this model", true}, true
+	case errors.Is(err, ErrAPIKeyBudgetExceeded):
+		return laneRejection{LaneBudgetExceededReason, http.StatusTooManyRequests, ErrAPIKeyBudgetExceeded.Message, false}, true
+	case errors.Is(err, ErrAPIKeyBudgetInsufficientBalance):
+		return laneRejection{LaneBudgetExceededReason, http.StatusTooManyRequests, ErrAPIKeyBudgetInsufficientBalance.Message, false}, true
+	case errors.Is(err, ErrAPIKeyBudgetUnavailable):
+		return laneRejection{LaneBudgetExceededReason, http.StatusServiceUnavailable, "api key period budget could not be reserved", true}, true
+	default:
+		return laneRejection{}, false
+	}
+}
+
+// Retry and egress layers must preserve the original error until the protocol
+// adapter can apply its binding response and record the rejection once.
+func isDispatchAdmissionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	_, lane := laneRejectionFor(err)
+	return lane || errors.Is(err, ErrAccountModelUnsupported) || IsAttemptAdmissionError(err)
+}
+
+func dispatchRejection(ctx context.Context, c *gin.Context, account *Account, err error, event OpsUpstreamErrorEvent, bindingBody []byte) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, ErrAccountModelUnsupported) {
+		return modelBindingRejectedFailover(c, account, err, event, bindingBody)
+	}
+	if laneErr, ok := laneAdmissionFailoverError(ctx, c, account, err, event); ok {
+		return laneErr
+	}
+	if IsAttemptAdmissionError(err) {
+		return err
+	}
+	return nil
+}
+
 // laneAdmissionFailoverError classifies local lane pricing/budget rejections
 // from BeginGenerationAttempt so they are never misreported as HTTP 502
 // upstream transport failures and immediately advance past the unpriced platform
 // on multi-platform composite routes.
 func laneAdmissionFailoverError(ctx context.Context, c *gin.Context, account *Account, err error, event OpsUpstreamErrorEvent) (error, bool) {
-	if err == nil {
+	rejection, ok := laneRejectionFor(err)
+	if !ok {
 		return nil, false
 	}
-	var reason GatewayFailureReason
-	var status int
-	var clientMsg string
-	var excludePlatform bool
-	switch {
-	case errors.Is(err, ErrModelPricingUnavailable):
-		reason = LanePricingUnavailableReason
-		status = http.StatusUnprocessableEntity
-		clientMsg = "No applicable pricing is available for this model"
-		excludePlatform = true
-	case errors.Is(err, ErrAPIKeyBudgetExceeded):
-		reason = LaneBudgetExceededReason
-		status = http.StatusTooManyRequests
-		clientMsg = ErrAPIKeyBudgetExceeded.Message
-	case errors.Is(err, ErrAPIKeyBudgetInsufficientBalance):
-		reason = LaneBudgetExceededReason
-		status = http.StatusTooManyRequests
-		clientMsg = ErrAPIKeyBudgetInsufficientBalance.Message
-	case errors.Is(err, ErrAPIKeyBudgetUnavailable):
-		reason = LaneBudgetExceededReason
-		status = http.StatusServiceUnavailable
-		clientMsg = "api key period budget could not be reserved"
-		excludePlatform = true
-	default:
-		return nil, false
+	recordDispatchRejection(c, account, err, event, rejection.reason, rejection.message)
+	nextAction := NextAccountStop
+	if rejection.excludePlatform && account != nil && hasAlternateCompositePlatform(ctx, account.Platform) {
+		nextAction = NextAccountRetry
 	}
-	if c != nil {
-		c.Set(OpsUpstreamStatusCodeKey, 0)
+	return &UpstreamFailoverError{
+		StatusCode:                rejection.status,
+		Reason:                    rejection.reason,
+		Scope:                     GatewayFailureScopeRequest,
+		NextAccountAction:         nextAction,
+		ExcludePlatformOnFailover: rejection.excludePlatform && nextAction == NextAccountRetry,
+		ClientStatusCode:          rejection.status,
+		ClientMessage:             rejection.message,
+	}, true
+}
+
+func recordDispatchRejection(c *gin.Context, account *Account, err error, event OpsUpstreamErrorEvent, reason GatewayFailureReason, message string) {
+	if c == nil {
+		return
 	}
+	// A previous attempt may have received a real upstream status.
+	c.Set(OpsUpstreamStatusCodeKey, 0)
 	detail := sanitizeUpstreamErrorMessage(err.Error())
-	setOpsUpstreamError(c, 0, clientMsg, detail)
+	setOpsUpstreamError(c, 0, message, detail)
 	if account != nil {
 		event.ProxyID, event.ProxyName = opsUpstreamProxyAttribution(account)
 		event.Platform = account.Platform
@@ -89,43 +131,15 @@ func laneAdmissionFailoverError(ctx context.Context, c *gin.Context, account *Ac
 	}
 	event.UpstreamStatusCode = 0
 	event.Kind = string(reason)
-	event.Message = clientMsg
+	event.Message = message
 	event.Detail = detail
 	appendOpsUpstreamError(c, event)
-
-	nextAction := NextAccountStop
-	if excludePlatform && account != nil && hasAlternateCompositePlatform(ctx, account.Platform) {
-		nextAction = NextAccountRetry
-	}
-	return &UpstreamFailoverError{
-		StatusCode:                status,
-		Reason:                    reason,
-		Scope:                     GatewayFailureScopeRequest,
-		NextAccountAction:         nextAction,
-		ExcludePlatformOnFailover: excludePlatform && nextAction == NextAccountRetry,
-		ClientStatusCode:          status,
-		ClientMessage:             clientMsg,
-	}, true
 }
 
 // modelBindingRejectedFailover records local diagnostics while keeping another
 // account eligible. It must not penalize an account's network or proxy health.
 func modelBindingRejectedFailover(c *gin.Context, account *Account, err error, event OpsUpstreamErrorEvent, responseBody []byte) error {
-	if c != nil {
-		// A previous attempt may have received a real upstream status.
-		c.Set(OpsUpstreamStatusCodeKey, 0)
-	}
-	detail := sanitizeUpstreamErrorMessage(err.Error())
-	setOpsUpstreamError(c, 0, ModelBindingRejectedClientMessage, detail)
-	event.ProxyID, event.ProxyName = opsUpstreamProxyAttribution(account)
-	event.Platform = account.Platform
-	event.AccountID = account.ID
-	event.AccountName = account.Name
-	event.UpstreamStatusCode = 0
-	event.Kind = string(ModelBindingRejectedReason)
-	event.Message = ModelBindingRejectedClientMessage
-	event.Detail = detail
-	appendOpsUpstreamError(c, event)
+	recordDispatchRejection(c, account, err, event, ModelBindingRejectedReason, ModelBindingRejectedClientMessage)
 	return &UpstreamFailoverError{
 		StatusCode:       http.StatusUnprocessableEntity,
 		ResponseBody:     responseBody,
@@ -153,13 +167,10 @@ func modelBindingRejectedFailover(c *gin.Context, account *Account, err error, e
 // It deliberately does NOT write to the response: the handler owns the
 // response (failover, or a protocol-correct error once failover is exhausted).
 func (s *GatewayService) handleUpstreamTransportError(ctx context.Context, c *gin.Context, account *Account, err error, event OpsUpstreamErrorEvent) error {
-	if errors.Is(err, ErrAccountModelUnsupported) {
-		return modelBindingRejectedFailover(c, account, err, event, gatewayModelBindingRejectedBody)
+	if rejected := dispatchRejection(ctx, c, account, err, event, gatewayModelBindingRejectedBody); rejected != nil {
+		return rejected
 	}
-	if laneErr, ok := laneAdmissionFailoverError(ctx, c, account, err, event); ok {
-		return laneErr
-	}
-	if IsAttemptAdmissionError(err) || isClientCanceledTransportError(ctx, err) {
+	if isClientCanceledTransportError(ctx, err) {
 		return err
 	}
 	safeErr := sanitizeUpstreamErrorMessage(err.Error())
@@ -198,7 +209,7 @@ func (s *GatewayService) handleConvertedPostError(ctx context.Context, c *gin.Co
 	classified := s.handleUpstreamTransportError(ctx, c, account, err, OpsUpstreamErrorEvent{
 		UpstreamURL: safeUpstreamURL(req.URL.String()),
 	})
-	if IsAttemptAdmissionError(err) || errors.Is(err, ErrAccountModelUnsupported) {
+	if isDispatchAdmissionError(err) {
 		return classified
 	}
 	return fmt.Errorf("upstream POST failed (acceptance unknown): %s", sanitizeUpstreamErrorMessage(err.Error()))

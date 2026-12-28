@@ -173,16 +173,12 @@ func (s *FailoverState) HandleFailoverError(
 	return s.handleFailure(ctx, gatewayService, accountID, platform, retryLimit, failoverErr, "")
 }
 
-func isLocalAdmissionOrBindingFailover(err *service.UpstreamFailoverError) bool {
-	if err == nil {
-		return false
+// A fallback that failed before dispatch cannot explain an earlier upstream failure.
+func preferredFailoverError(previous, current *service.UpstreamFailoverError) *service.UpstreamFailoverError {
+	if previous != nil && !previous.IsLocalAdmissionFailure() && current.IsLocalAdmissionFailure() {
+		return previous
 	}
-	switch err.Reason {
-	case service.ModelBindingRejectedReason, service.LanePricingUnavailableReason, service.LaneBudgetExceededReason:
-		return true
-	default:
-		return false
-	}
+	return current
 }
 
 func (s *FailoverState) decide(ctx context.Context, id int64, failure *service.UpstreamFailoverError, policy attempt.RetryPolicy, stop string) attempt.AttemptDecision {
@@ -191,11 +187,7 @@ func (s *FailoverState) decide(ctx context.Context, id int64, failure *service.U
 	}
 	d := service.DecideAttempt(ctx, &s.Controller, attempt.Failure{AccountID: id, Retry: policy, StopReason: stop})
 	if d.Action != attempt.Cancel {
-		// Preserve an earlier real upstream failure over a trailing local
-		// admission or model-binding rejection from a fallback candidate.
-		if s.LastFailoverErr == nil || isLocalAdmissionOrBindingFailover(s.LastFailoverErr) || !isLocalAdmissionOrBindingFailover(failure) {
-			s.LastFailoverErr = failure
-		}
+		s.LastFailoverErr = preferredFailoverError(s.LastFailoverErr, failure)
 	}
 	return d
 }
@@ -278,7 +270,7 @@ func (s *FailoverState) HandleSelectionExhausted(ctx context.Context) FailoverAc
 	if s.LastFailoverErr != nil &&
 		s.LastFailoverErr.StatusCode == http.StatusServiceUnavailable &&
 		s.SwitchCount <= s.MaxSwitches &&
-		!isLocalAdmissionOrBindingFailover(s.LastFailoverErr) &&
+		!s.LastFailoverErr.IsLocalAdmissionFailure() &&
 		!s.LastFailoverErr.ExcludePlatformOnFailover &&
 		len(s.FailedPlatforms) == 0 {
 
