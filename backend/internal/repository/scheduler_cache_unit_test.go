@@ -92,6 +92,72 @@ func TestSchedulerSnapshotPreservesCatalogBindingAndRevocation(t *testing.T) {
 	require.False(t, service.AccountSupportsResolvedModel(ctx, projected, "public", options), "clearing the mapping revokes its alias")
 }
 
+func TestSchedulerSnapshotPreservesTargetConstraints(t *testing.T) {
+	ctx := t.Context()
+	cache := newSchedulerCacheUnit(t)
+	account := service.Account{
+		ID: 72, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true,
+		Credentials: map[string]any{
+			"model_mapping": map[string]any{"public": "native"}, "region": "us-west", "provider": "primary",
+			"location": "loc", "vertex_location": "vloc", "vertex_region": "vreg", "aws_region": "aws", "vendor": "fallback",
+		},
+		Extra: map[string]any{
+			"region": "us-east", "provider": "fixture", "vendor": "alt",
+			service.UpstreamModelCatalogExtraKey: service.AccountModelCatalogSnapshot{
+				Revision: 7, Complete: true, DiscoveryScope: "account", DiscoveredModels: []string{"native"},
+				EligibleModels: []service.AccountCatalogModel{{ID: "native", Endpoints: []string{"responses"}, EvidenceKind: "native_account_catalog", EvidenceObservedAt: "2026-09-15T00:00:00Z"}},
+			},
+		},
+	}
+	target := service.CompositeRouteTarget{TargetPlatform: account.Platform, Region: "us-east", Provider: "fixture", Enabled: true}
+	bucket := service.SchedulerBucket{GroupID: 10, Platform: account.Platform, Mode: service.SchedulerModeSingle}
+	token, err := cache.CaptureBucketWriteToken(ctx, bucket)
+	require.NoError(t, err)
+	require.NoError(t, cache.SetSnapshot(ctx, bucket, token, []service.Account{account}))
+	check := func(t *testing.T, target service.CompositeRouteTarget, want bool) {
+		t.Helper()
+		request := service.WithCompositeTargetSelectionContext(ctx, target)
+		rows, hit, err := cache.GetSnapshot(request, bucket)
+		require.NoError(t, err)
+		require.True(t, hit)
+		require.Len(t, rows, 1)
+		opts := service.AccountModelBindingOptions{Endpoint: "responses"}
+		require.Equal(t, want, service.AccountSupportsResolvedModel(request, &account, "public", opts))
+		require.Equal(t, want, service.AccountSupportsResolvedModel(request, rows[0], "public", opts))
+	}
+	t.Run("extra overrides account defaults", func(t *testing.T) { check(t, target, true) })
+	t.Run("wrong region", func(t *testing.T) {
+		mismatch := target
+		mismatch.Region = "us-west"
+		check(t, mismatch, false)
+	})
+	t.Run("wrong provider", func(t *testing.T) {
+		mismatch := target
+		mismatch.Provider = "openai"
+		check(t, mismatch, false)
+	})
+	t.Run("credentials only", func(t *testing.T) {
+		delete(account.Extra, "region")
+		delete(account.Extra, "provider")
+		delete(account.Extra, "vendor")
+		require.NoError(t, cache.SetAccount(ctx, &account))
+		fallback := target
+		fallback.Region, fallback.Provider = "us-west", "primary"
+		check(t, fallback, true)
+	})
+	t.Run("legacy projection misses only a constrained lookup", func(t *testing.T) {
+		legacy, err := json.Marshal(service.Account{ID: account.ID, Platform: account.Platform, Type: account.Type})
+		require.NoError(t, err)
+		require.NoError(t, cache.rdb.Set(ctx, schedulerAccountMetaKey("72"), legacy, 0).Err())
+		_, hit, err := cache.GetSnapshot(ctx, bucket)
+		require.NoError(t, err)
+		require.True(t, hit)
+		_, hit, err = cache.GetSnapshot(service.WithCompositeTargetSelectionContext(ctx, target), bucket)
+		require.NoError(t, err)
+		require.False(t, hit)
+	})
+}
+
 func TestSchedulerProjectionPreservesCatalogInputs(t *testing.T) {
 	account := service.Account{
 		ID: 51, Platform: service.PlatformCommandCode, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true,

@@ -802,6 +802,61 @@ func (s *AccountRepoSuite) TestListSchedulableByGroupID_TimeBoundaries_And_Statu
 	s.Require().Len(sched2, 2, "expected 2 schedulable accounts after ClearRateLimit")
 }
 
+func (s *AccountRepoSuite) TestGroupCapacityOmitsCatalogAcrossMemberships() {
+	first := mustCreateGroup(s.T(), s.client, &service.Group{Name: "capacity-first"})
+	second := mustCreateGroup(s.T(), s.client, &service.Group{Name: "capacity-second"})
+	shared := mustCreateAccount(s.T(), s.client, &service.Account{
+		Name: "shared-capacity", Schedulable: true, Concurrency: 7,
+		Extra: map[string]any{
+			"max_sessions": "5", "session_idle_timeout_minutes": 8, "base_rpm": 90,
+			"upstream_model_metadata": strings.Repeat("catalog", 10000),
+		},
+	})
+	mustBindAccountToGroup(s.T(), s.client, shared.ID, first.ID, 1)
+	mustBindAccountToGroup(s.T(), s.client, shared.ID, second.ID, 1)
+	limited := mustCreateAccount(s.T(), s.client, &service.Account{Name: "limited-capacity", Schedulable: true})
+	mustBindAccountToGroup(s.T(), s.client, limited.ID, first.ID, 2)
+	s.Require().NoError(s.repo.SetRateLimited(s.ctx, limited.ID, time.Now().Add(time.Hour)))
+
+	rows, err := s.repo.ListSchedulableCapacityByGroupIDs(s.ctx, []int64{second.ID, first.ID, second.ID})
+	s.Require().NoError(err)
+	s.Require().Len(rows, 2)
+	s.Require().Equal(first.ID, rows[0].GroupID)
+	s.Require().Equal(second.ID, rows[1].GroupID)
+	for _, row := range rows {
+		s.Require().Equal(shared.ID, row.AccountID)
+		s.Require().Equal(7, row.Concurrency)
+		s.Require().Len(row.Extra, 3)
+		account := service.Account{Extra: row.Extra}
+		s.Require().Equal(5, account.GetMaxSessions())
+		s.Require().Equal(8, account.GetSessionIdleTimeoutMinutes())
+		s.Require().Equal(90, account.GetBaseRPM())
+	}
+}
+
+func (s *AccountRepoSuite) TestGroupCapacityHonorsHostedAccountType() {
+	group := mustCreateGroup(s.T(), s.client, &service.Group{Name: "hosted-capacity", Platform: service.PlatformBedrock})
+	hosted := mustCreateAccount(s.T(), s.client, &service.Account{
+		Name: "capacity-bedrock", Platform: service.PlatformAnthropic, Type: service.AccountTypeBedrock,
+		Extra: map[string]any{"max_sessions": nil, "base_rpm": "120"},
+	})
+	ordinary := mustCreateAccount(s.T(), s.client, &service.Account{Name: "capacity-oauth"})
+	mustBindAccountToGroup(s.T(), s.client, ordinary.ID, group.ID, 1)
+	mustBindAccountToGroup(s.T(), s.client, hosted.ID, group.ID, 2)
+	eligible, err := s.repo.ListSchedulableByGroupID(s.ctx, group.ID)
+	s.Require().NoError(err)
+	s.Require().Len(eligible, 1)
+	rows, err := s.repo.ListSchedulableCapacityByGroupIDs(s.ctx, []int64{group.ID})
+	s.Require().NoError(err)
+	s.Require().Len(rows, 1)
+	s.Require().Equal(eligible[0].ID, rows[0].AccountID)
+	s.Require().Equal(hosted.ID, rows[0].AccountID)
+	limits := service.Account{Extra: rows[0].Extra}
+	s.Require().Zero(limits.GetMaxSessions())
+	s.Require().Equal(5, limits.GetSessionIdleTimeoutMinutes())
+	s.Require().Equal(120, limits.GetBaseRPM())
+}
+
 func (s *AccountRepoSuite) TestListSchedulableByPlatform() {
 	mustCreateAccount(s.T(), s.client, &service.Account{Name: "a1", Platform: service.PlatformAnthropic, Schedulable: true})
 	mustCreateAccount(s.T(), s.client, &service.Account{Name: "a2", Platform: service.PlatformOpenAI, Schedulable: true})

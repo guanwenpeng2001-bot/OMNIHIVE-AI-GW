@@ -27,6 +27,28 @@ func (m captureEntQueryMatcher) Match(_, actual string) error {
 	return nil
 }
 
+func TestListSchedulableCapacityProjectsOnlyLimitFields(t *testing.T) {
+	var query string
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(captureEntQueryMatcher{actual: &query}))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	repo := newAccountRepositoryWithSQL(nil, db, nil)
+	mock.ExpectQuery("group capacity").WillReturnRows(sqlmock.NewRows([]string{
+		"group_id", "account_id", "concurrency", "extra", "session_window_start", "session_window_end", "session_window_status",
+	}).AddRow(7, 12, 4, `{"max_sessions":"5","session_idle_timeout_minutes":8,"base_rpm":90}`, nil, nil, ""))
+	rows, err := repo.ListSchedulableCapacityByGroupIDs(t.Context(), []int64{7, 7, 0})
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+	require.Len(t, rows, 1)
+	require.Equal(t, "5", rows[0].Extra["max_sessions"])
+	require.Equal(t, float64(8), rows[0].Extra["session_idle_timeout_minutes"])
+	require.Equal(t, float64(90), rows[0].Extra["base_rpm"])
+	for _, key := range []string{"max_sessions", "session_idle_timeout_minutes", "base_rpm"} {
+		require.Contains(t, query, "'"+key+"'")
+	}
+	require.NotContains(t, query, "COALESCE(a.extra,")
+}
+
 func TestListSchedulableAccountLoadsUsesSingleProjectionQuery(t *testing.T) {
 	var capturedSQL string
 	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(captureEntQueryMatcher{actual: &capturedSQL}))
