@@ -3,8 +3,10 @@ package service
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -91,6 +93,108 @@ func TestOpenAIWSHTTPBridgeDispatchScopeDenial(t *testing.T) {
 			require.Zero(t, store.sends)
 			require.Empty(t, upstream.requests)
 			require.Empty(t, AttemptBudgetFromContext(ctx).Snapshot())
+		})
+	}
+}
+
+type openAIWSBridgeDispatchFailureJournal struct {
+	journal.Store
+	calls int
+}
+
+func (j *openAIWSBridgeDispatchFailureJournal) Dispatch(context.Context, journal.AdmittedExecution, int, int64) (journal.Attempt, error) {
+	j.calls++
+	return journal.Attempt{}, journal.ErrDispatch
+}
+
+func TestOpenAIWSHTTPBridgeLaterTurnAdmissionDenial(t *testing.T) {
+	accountTPMLimit := &TPMLimitExceeded{Scope: TPMScopeAccount}
+	for _, tt := range []struct {
+		name string
+		want error
+	}{
+		{name: "account_tpm", want: accountTPMLimit},
+		{name: "journal_dispatch", want: journal.ErrDispatch},
+		{name: "lane_pricing", want: ErrModelPricingUnavailable},
+		{name: "revoked_model_binding", want: ErrAccountModelUnsupported},
+		{name: "rejected_field_retry_exhausts_attempt", want: ErrAttemptBudgetExhausted},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, _ := openAIWSDispatchDenialContext(t)
+			plan := GatewayRequestPlanFromContext(ctx)
+			upstream := &httpUpstreamRecorder{responses: []*http.Response{{
+				StatusCode: http.StatusOK,
+				Body: io.NopCloser(strings.NewReader(
+					"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_first\"}}\n\n",
+				)),
+			}}}
+			svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+			account := catalogEvidenceAccount(1, PlatformOpenAI, "gpt-5.1")
+			account.Concurrency = 1
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
+			var writes [][]byte
+			write := func(msg []byte) error {
+				return writeAttemptWS(ctx, msg, func() error {
+					writes = append(writes, msg)
+					return nil
+				})
+			}
+			first := []byte("{\"type\":\"response.create\",\"model\":\"gpt-5.1\",\"input\":\"first\"}")
+			BeginAttemptStreamTurn(ctx, 1)
+			result, err := svc.proxyOpenAIWSHTTPBridgeTurn(WithGatewayRequestPlan(ctx, nil), c, &account, "test-token", first, len(first),
+				"gpt-5.1", "", "", "", "", 1, write)
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			require.Equal(t, "resp_first", result.RequestID)
+			require.Len(t, writes, 1)
+
+			BeginAttemptStreamTurn(ctx, 2)
+			store := &openAIWSBridgeDispatchFailureJournal{}
+			wantSends, wantAttempts := 1, 0
+			switch tt.want {
+			case accountTPMLimit:
+				plan.settlement = NewUsageSettlementService(&tpmBoundaryRepository{rejection: accountTPMLimit}, nil, nil)
+			case journal.ErrDispatch:
+				plan.store = store
+				ctx = journal.WithReauthorization(ctx, func(context.Context, scope.Authorized, string) error { return nil })
+			case ErrModelPricingUnavailable:
+				require.NoError(t, plan.ReserveBudget(ctx, RequestBudgetEstimate{Group: &Group{Platform: PlatformComposite}}))
+			case ErrAccountModelUnsupported:
+				account.Extra = catalogEvidenceAccount(account.ID, PlatformOpenAI, "gpt-5.2").Extra
+			case ErrAttemptBudgetExhausted:
+				plan.store = nil
+				upstream.responses = []*http.Response{{
+					StatusCode: http.StatusBadRequest,
+					Body: io.NopCloser(strings.NewReader(
+						"{\"error\":{\"type\":\"invalid_request_error\",\"code\":\"invalid_parameter\",\"param\":\"truncation\",\"message\":\"Unsupported parameter: truncation\"}}",
+					)),
+				}}
+				wantSends, wantAttempts = 2, 1
+			}
+
+			second := []byte("{\"type\":\"response.create\",\"model\":\"gpt-5.1\",\"input\":\"second\",\"truncation\":\"auto\"}")
+			result, err = svc.proxyOpenAIWSHTTPBridgeTurn(ctx, c, &account, "test-token", second, len(second),
+				"gpt-5.1", "", "", "", "", 2, write)
+			require.Nil(t, result)
+			require.ErrorIs(t, err, tt.want)
+			if tt.want == accountTPMLimit {
+				require.True(t, IsTPMAdmissionError(err))
+			} else {
+				var failoverErr *UpstreamFailoverError
+				require.NotErrorAs(t, err, &failoverErr)
+			}
+			if tt.want == journal.ErrDispatch {
+				require.Equal(t, 1, store.calls)
+			}
+			require.Len(t, writes, 1, "only the completed first turn reached the client")
+			require.Len(t, upstream.requests, wantSends)
+			attempts := AttemptBudgetFromContext(ctx).Snapshot()
+			require.Len(t, attempts, wantAttempts)
+			if wantAttempts != 0 {
+				require.Equal(t, "rejected", attempts[0].Outcome)
+				require.Equal(t, 2, attempts[0].Turn)
+			}
 		})
 	}
 }

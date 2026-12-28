@@ -16,6 +16,10 @@ import (
 	"go.uber.org/zap"
 )
 
+type antigravityImageForwarder interface {
+	ForwardImages(context.Context, *gin.Context, *service.Account, *service.AntigravityImagesRequest, ...service.ForwardGeminiOption) (*service.ForwardResult, error)
+}
+
 // AntigravityImages is the provider-side entry for the Antigravity standard-entry
 // image actions (image.generate / image.edit).
 //
@@ -27,6 +31,10 @@ import (
 // Antigravity API-key deployments keep using the Gemini-compatible bridge. Neither
 // path borrows a Gemini API key.
 func (h *GatewayHandler) AntigravityImages(c *gin.Context) {
+	h.antigravityImages(c, h.antigravityGatewayService)
+}
+
+func (h *GatewayHandler) antigravityImages(c *gin.Context, provider antigravityImageForwarder) {
 	requestStart := time.Now()
 	apiKey, ok := middleware2.GetAPIKeyFromContext(c)
 	if !ok {
@@ -148,7 +156,7 @@ func (h *GatewayHandler) AntigravityImages(c *gin.Context) {
 		if account.Type == service.AccountTypeAPIKey {
 			result, err = h.geminiCompatService.ForwardAction(c.Request.Context(), c, account, action, request.CanonicalBody)
 		} else {
-			result, err = h.antigravityGatewayService.ForwardImages(
+			result, err = provider.ForwardImages(
 				c.Request.Context(),
 				c,
 				account,

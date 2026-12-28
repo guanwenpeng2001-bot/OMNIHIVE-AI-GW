@@ -50,6 +50,119 @@ func TestBoundedPostPreservesDispatchDenial(t *testing.T) {
 	}
 }
 
+func TestDispatchLaneAdmission(t *testing.T) {
+	targets := []CompositeRouteTarget{
+		{Enabled: true, TargetPlatform: PlatformAnthropic, UpstreamModel: "claude-sonnet-4-6"},
+		{Enabled: true, Position: 1, TargetPlatform: PlatformOpenRouter, UpstreamModel: "anthropic/claude-sonnet-4-6"},
+	}
+	ctx := WithCompositeRouteTargets(t.Context(), targets)
+	for _, tc := range []struct {
+		name           string
+		cause          error
+		status         int
+		switchPlatform bool
+	}{
+		{"missing price", ErrModelPricingUnavailable, http.StatusUnprocessableEntity, true},
+		{"budget exceeded", ErrAPIKeyBudgetExceeded, http.StatusTooManyRequests, false},
+		{"insufficient balance", ErrAPIKeyBudgetInsufficientBalance, http.StatusTooManyRequests, false},
+		{"reservation unavailable", ErrAPIKeyBudgetUnavailable, http.StatusServiceUnavailable, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTransportErrorTestGin(t)
+			account := rawChatCompletionsTestAccount()
+			account.Platform = PlatformAnthropic
+			upstream := &httpUpstreamRecorder{err: fmt.Errorf("dispatch: %w", tc.cause)}
+			repo := &transportTempUnschedRepoStub{}
+			svc := &GatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream, accountRepo: repo}
+			_, err := svc.ForwardAsResponses(ctx, c, account, []byte(`{"model":"claude-sonnet-4-6","input":"hello"}`), nil)
+			var failure *UpstreamFailoverError
+			require.ErrorAs(t, err, &failure)
+			require.Equal(t, tc.status, failure.ClientStatusCode)
+			require.Equal(t, tc.switchPlatform, failure.ShouldRetryNextAccount())
+			require.Equal(t, tc.switchPlatform, failure.ExcludePlatformOnFailover)
+			require.False(t, failure.ShouldReportAccountScheduleFailure())
+			require.Zero(t, repo.calls)
+			require.False(t, c.Writer.Written())
+		})
+	}
+}
+
+func TestForwardEmbeddingsDispatchAdmission(t *testing.T) {
+	for _, cause := range []error{journal.ErrScope, ErrModelPricingUnavailable, ErrAPIKeyBudgetExceeded} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			c := newTransportErrorTestGin(t)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/embeddings", nil)
+			account := &Account{ID: 43, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "fixture"}}
+			upstream := &httpUpstreamRecorder{err: fmt.Errorf("dispatch: %w", cause)}
+			svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+			_, err := svc.ForwardEmbeddings(t.Context(), c, account, []byte(`{"model":"text-embedding-3-small","input":"hello"}`), "")
+			require.False(t, c.Writer.Written())
+			if errors.Is(cause, journal.ErrScope) {
+				require.ErrorIs(t, err, journal.ErrScope)
+				return
+			}
+			var failure *UpstreamFailoverError
+			require.ErrorAs(t, err, &failure)
+			require.False(t, failure.ShouldRetryNextAccount())
+			require.False(t, failure.ShouldReportAccountScheduleFailure())
+			expected := http.StatusTooManyRequests
+			if errors.Is(cause, ErrModelPricingUnavailable) {
+				expected = http.StatusUnprocessableEntity
+			}
+			require.Equal(t, expected, failure.ClientStatusCode)
+		})
+	}
+}
+
+func TestControlledProviderDispatchAdmission(t *testing.T) {
+	for _, cause := range []error{journal.ErrDispatch, journal.ErrScope, ErrModelPricingUnavailable, ErrAPIKeyBudgetExceeded, ErrAccountModelUnsupported} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			ctx, stop := WithAttemptBudget(t.Context(), 3, time.Minute)
+			defer stop()
+			ctx, plan := captureGatewayRequestPlan(ctx, GatewayRequestSpec{Model: "test"}, nil, nil, nil)
+			installUnlimitedTPMFixture(plan)
+			store := &compositeDispatchJournal{}
+			plan.store = store
+			plan.admissionErr = fmt.Errorf("dispatch: %w", cause)
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://example.com/v1/responses", nil)
+			require.NoError(t, err)
+			_, err = controlledProvider(req, func(r *http.Request) (*http.Response, error) {
+				return generationHTTP(r, 43, func(*http.Request) (*http.Response, error) {
+					t.Fatal("transport invoked for a rejected dispatch")
+					return nil, nil
+				})
+			})
+			require.ErrorIs(t, err, cause)
+			require.Zero(t, store.sends)
+			require.Empty(t, plan.Attempts())
+		})
+	}
+}
+
+func TestDispatchAdmissionPreservesAccountHealth(t *testing.T) {
+	resetOpenAIAdvancedSchedulerSettingCacheForTest()
+	t.Cleanup(resetOpenAIAdvancedSchedulerSettingCacheForTest)
+	svc := &OpenAIGatewayService{rateLimitService: newOpenAIAdvancedSchedulerRateLimitService("true")}
+	account := &Account{ID: 47, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+	for _, cause := range []error{
+		journal.ErrScope, journal.ErrDispatch, ErrAccountModelUnsupported, ErrModelPricingUnavailable,
+		&UpstreamFailoverError{StatusCode: 429, TPM: &TPMLimitExceeded{Scope: TPMScopeAccount}},
+		&UpstreamFailoverError{StatusCode: 503, Reason: LaneBudgetExceededReason},
+		&UpstreamFailoverError{StatusCode: 422, Reason: LanePricingUnavailableReason},
+	} {
+		err := fmt.Errorf("dispatch: %w", cause)
+		svc.ReportOpenAIAccountScheduleResult(account, "", false, nil, err)
+		_, _, eligible := classifyOpenAIAPIKeyHealthFailure(err)
+		require.False(t, eligible, cause.Error())
+	}
+	require.Zero(t, svc.SnapshotOpenAIAccountSchedulerMetrics().RuntimeStatsAccountCount)
+	provider := &UpstreamFailoverError{StatusCode: http.StatusTooManyRequests}
+	svc.ReportOpenAIAccountScheduleResult(account, "", false, nil, provider)
+	_, _, eligible := classifyOpenAIAPIKeyHealthFailure(provider)
+	require.True(t, eligible)
+	require.EqualValues(t, 1, svc.SnapshotOpenAIAccountSchedulerMetrics().RuntimeStatsAccountCount)
+}
+
 type transportTempUnschedRepoStub struct {
 	AccountRepository
 	calls      int
