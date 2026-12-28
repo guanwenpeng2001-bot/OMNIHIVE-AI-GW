@@ -17,6 +17,7 @@ import ModelStatusBadge from '@/components/catalog/ModelStatusBadge.vue'
 import VendorIcon from '@/components/common/VendorIcon.vue'
 import type { UiTone } from '@/components/ui/types'
 import { useAppStore } from '@/stores'
+import { curlResourceExample, requestExample } from '@/components/intro/quickstart'
 import { getCatalogCopy } from '@/features/catalog/copy'
 import { toCatalogModelVM } from '@/features/catalog/viewModel'
 import {
@@ -42,11 +43,15 @@ interface FactRow {
   tooltip?: string
 }
 
+type ExampleKind = 'chat' | 'embedding' | 'image' | 'audio_stt' | 'audio_tts' | 'video' | 'responses' | 'messages' | 'gemini'
+
 interface SupportedApiEndpoint {
   key: string
   name: string
   path: string
   protocolLabel?: string
+  example?: ExampleKind
+  evidence: 'declared' | 'format'
   streaming: boolean
   tools: boolean
 }
@@ -77,6 +82,7 @@ const loading = ref(true)
 const error = ref<unknown>(null)
 const snippetTab = ref<'curl' | 'ts' | 'python'>('curl')
 const quickstartExpanded = ref(true)
+const selectedExampleKey = ref('')
 
 const siteName = computed(() => {
   const configured = appStore?.brandConfig?.siteName || appStore?.siteName
@@ -192,35 +198,33 @@ const displayBillingReason = computed(() => {
   return billing.reasonLabel
 })
 
-type SnippetKind = 'chat' | 'embedding' | 'image' | 'audio_stt' | 'audio_tts' | 'video'
-
-const snippetKind = computed<SnippetKind>(() => {
-  const mods = detailModalities.value
-  const actions = (model.value?.actions ?? []).map((entry) => entry.toLowerCase())
-  if (mods.includes('text') || actions.some((entry) => entry === 'chat' || entry === 'text.chat' || entry === 'text.completion')) {
-    return 'chat'
-  }
-  if (mods.includes('embedding') || actions.some((entry) => entry.includes('embedding'))) {
-    return 'embedding'
-  }
-  if (mods.includes('image') || actions.some((entry) => entry.startsWith('image'))) {
-    return 'image'
-  }
-  if (mods.includes('audio') || actions.some((entry) => entry.startsWith('audio') || entry.includes('speech') || entry.includes('stt') || entry.includes('tts'))) {
-    if (actions.some((entry) => entry.includes('stt') || entry.includes('transcri'))) {
-      return 'audio_stt'
-    }
-    return 'audio_tts'
-  }
-  if (mods.includes('video') || actions.some((entry) => entry.startsWith('video'))) {
-    return 'video'
-  }
-  return 'chat'
+const exampleEndpoints = computed(() => apiEndpoints.value.filter((endpoint) => endpoint.example))
+const exampleEndpoint = computed(() =>
+  exampleEndpoints.value.find((endpoint) => endpoint.key === selectedExampleKey.value) ??
+  exampleEndpoints.value.find((endpoint) => endpoint.example === 'chat') ??
+  exampleEndpoints.value[0]
+)
+const activeExampleKey = computed({
+  get: () => exampleEndpoint.value?.key ?? '',
+  set: (key: string) => { selectedExampleKey.value = key }
 })
+
+const snippetTabs = [
+  { id: 'curl', label: 'cURL' },
+  { id: 'ts', label: 'TypeScript' },
+  { id: 'python', label: 'Python' }
+]
 
 const integrationSnippet = computed(() => {
   const m = invocationModelName.value
-  const kind = snippetKind.value
+  const endpoint = exampleEndpoint.value
+  if (!endpoint?.example) return ''
+  const kind = endpoint.example
+  if (kind === 'responses' || kind === 'messages' || kind === 'gemini') {
+    const example = requestExample(gatewayOrigin.value, m, kind)
+    const index = snippetTab.value === 'python' ? 1 : snippetTab.value === 'ts' ? 2 : 0
+    return example.examples[index].code
+  }
   if (kind === 'embedding') {
     if (snippetTab.value === 'ts') {
       return `import OpenAI from 'openai'
@@ -326,10 +330,10 @@ with open("sample.mp3", "rb") as audio_file:
     transcript = client.audio.transcriptions.create(model="${m}", file=audio_file)
 print(transcript.text)`
     }
-    return `curl ${gatewayOrigin.value}/v1/audio/transcriptions \\
-  -H "Authorization: Bearer $OMNIHIVE_API_KEY" \\
-  -F "model=${m}" \\
-  -F "file=@sample.mp3"`
+    return curlResourceExample(gatewayOrigin.value, endpoint.path, 'Audio transcription', [
+      `model=${m}`,
+      'file=@sample.mp3'
+    ]).code
   }
   if (kind === 'audio_tts') {
     if (snippetTab.value === 'ts') {
@@ -659,142 +663,139 @@ const facts = computed<FactRow[]>(() => {
 function resolveApiEndpoint(
   protocol?: string | null,
   action?: string | null
-): Omit<SupportedApiEndpoint, 'streaming' | 'tools'> | null {
+): Omit<SupportedApiEndpoint, 'evidence' | 'streaming' | 'tools'> | null {
   const p = String(protocol ?? '').trim().toLowerCase()
   const a = String(action ?? '').trim().toLowerCase()
+  const textChat = a === 'chat' || a === 'text.chat'
 
-  if (p === 'openai_responses' || p.includes('responses')) {
-    return {
-      key: '/v1/responses',
-      name: 'Responses',
-      path: '/v1/responses',
-      protocolLabel: formatProtocolLabel('openai_responses')
-    }
+  if (p === 'openai_responses' && (!a || textChat)) {
+    return { key: '/v1/responses', name: 'Responses', path: '/v1/responses',
+      protocolLabel: formatProtocolLabel(p), example: 'responses' }
   }
-  if (p === 'anthropic_messages' || p.includes('anthropic')) {
-    return {
-      key: '/v1/messages',
-      name: 'Anthropic Messages',
-      path: '/v1/messages',
-      protocolLabel: formatProtocolLabel('anthropic_messages')
-    }
+  if (p === 'anthropic_messages' && (!a || textChat)) {
+    return { key: '/v1/messages', name: 'Anthropic Messages', path: '/v1/messages',
+      protocolLabel: formatProtocolLabel(p), example: 'messages' }
   }
-  if (p === 'gemini_generate' || p.includes('gemini')) {
-    return {
-      key: '/v1beta/models/{model}:generateContent',
-      name: 'Gemini',
-      path: '/v1beta/models/{model}:generateContent',
-      protocolLabel: formatProtocolLabel('gemini_generate')
-    }
+  if (p === 'gemini_generate' && (!a || textChat)) {
+    return { key: '/v1beta/models/{model}:generateContent', name: 'Gemini',
+      path: '/v1beta/models/{model}:generateContent', protocolLabel: formatProtocolLabel(p), example: 'gemini' }
   }
-  if (p === 'openai_images' || a.startsWith('image')) {
-    return {
-      key: '/v1/images/generations',
-      name: isZh.value ? '图像生成' : 'Images',
-      path: '/v1/images/generations',
-      protocolLabel: formatProtocolLabel('openai_images')
-    }
+  if ((p === 'openai_chat' && (!a || textChat || a === 'text.completion')) || (!p && textChat)) {
+    return { key: '/v1/chat/completions', name: isZh.value ? '对话补全' : 'Chat Completions',
+      path: '/v1/chat/completions', protocolLabel: formatProtocolLabel('openai_chat'), example: 'chat' }
   }
-  if (p === 'openai_embeddings' || a.includes('embedding')) {
-    return {
-      key: '/v1/embeddings',
-      name: isZh.value ? '向量嵌入' : 'Embeddings',
-      path: '/v1/embeddings',
-      protocolLabel: formatProtocolLabel('openai_embeddings')
-    }
+  if ((p === 'openai_embeddings' && (!a || a === 'text.embeddings' || a === 'embeddings')) ||
+      (!p && (a === 'text.embeddings' || a === 'embeddings'))) {
+    return { key: '/v1/embeddings', name: isZh.value ? '向量嵌入' : 'Embeddings',
+      path: '/v1/embeddings', protocolLabel: formatProtocolLabel('openai_embeddings'), example: 'embedding' }
   }
-  if (a.includes('stt') || a.includes('transcri')) {
-    return {
-      key: '/v1/audio/transcriptions',
-      name: isZh.value ? '语音转文字' : 'Audio Transcriptions',
-      path: '/v1/audio/transcriptions'
-    }
+  if ((p === 'openai_images' && (!a || a === 'image.generate')) || (!p && a === 'image.generate')) {
+    return { key: '/v1/images/generations', name: isZh.value ? '图像生成' : 'Images',
+      path: '/v1/images/generations', protocolLabel: formatProtocolLabel('openai_images'), example: 'image' }
   }
-  if (a.startsWith('audio') || a.includes('speech') || a.includes('tts')) {
-    return {
-      key: '/v1/audio/speech',
-      name: isZh.value ? '文字转语音' : 'Text to Speech',
-      path: '/v1/audio/speech'
-    }
+  if ((!p || p === 'openai_audio') && (a === 'audio.stt' || a === 'audio.transcription')) {
+    return { key: '/v1/audio/transcriptions', name: isZh.value ? '语音转文字' : 'Audio Transcriptions',
+      path: '/v1/audio/transcriptions', example: 'audio_stt' }
   }
-  if (a.startsWith('video')) {
-    return {
-      key: '/v1/videos/generations',
-      name: isZh.value ? '视频生成' : 'Video Generations',
-      path: '/v1/videos/generations'
-    }
+  if ((!p || p === 'openai_audio') && (a === 'audio.tts' || a === 'audio.speech')) {
+    return { key: '/v1/audio/speech', name: isZh.value ? '文字转语音' : 'Text to Speech',
+      path: '/v1/audio/speech', example: 'audio_tts' }
   }
-  if (p === 'openai_chat' || a === 'chat' || a === 'text.chat' || a === 'text.completion') {
-    return {
-      key: '/v1/chat/completions',
-      name: isZh.value ? '对话补全' : 'Chat Completions',
-      path: '/v1/chat/completions',
-      protocolLabel: formatProtocolLabel('openai_chat')
-    }
+  if ((p === 'openai_video' && (!a || a === 'video.generate')) || (!p && a === 'video.generate')) {
+    return { key: '/v1/videos/generations', name: isZh.value ? '视频生成' : 'Video Generations',
+      path: '/v1/videos/generations', example: 'video' }
+  }
+  if (p === 'openai_realtime' && a === 'realtime') {
+    return { key: '/v1/realtime', name: 'Realtime', path: '/v1/realtime' }
   }
   return null
 }
 
-const supportedApiEndpoints = computed<SupportedApiEndpoint[]>(() => {
+function equivalentAction(action: string): string {
+  if (action === 'chat') return 'text.chat'
+  if (action === 'embeddings') return 'text.embeddings'
+  if (action === 'audio.transcription') return 'audio.stt'
+  if (action === 'audio.speech') return 'audio.tts'
+  return action
+}
+
+const apiEndpoints = computed<SupportedApiEndpoint[]>(() => {
   const merged = new Map<string, SupportedApiEndpoint>()
   const upsert = (
-    spec: Omit<SupportedApiEndpoint, 'streaming' | 'tools'> | null,
+    spec: Omit<SupportedApiEndpoint, 'evidence' | 'streaming' | 'tools'> | null,
+    evidence: SupportedApiEndpoint['evidence'],
     streaming = false,
     tools = false
   ) => {
     if (!spec) return
     const existing = merged.get(spec.key)
     if (existing) {
-      existing.streaming = existing.streaming || streaming
-      existing.tools = existing.tools || tools
-      return
-    }
-    merged.set(spec.key, {
-      ...spec,
-      streaming,
-      tools
-    })
-  }
-
-  for (const cap of detail.value?.capabilities ?? []) {
-    upsert(
-      resolveApiEndpoint(cap.protocol, cap.action),
-      cap.stream === 'supported',
-      cap.tools === 'supported'
-    )
-  }
-
-  if (merged.size === 0) {
-    for (const proto of model.value?.protocols ?? []) {
-      upsert(resolveApiEndpoint(proto, null))
+      if (evidence === 'declared') existing.evidence = evidence
+      existing.streaming ||= streaming
+      existing.tools ||= tools
+    } else {
+      merged.set(spec.key, { ...spec, evidence, streaming, tools })
     }
   }
 
-  if (merged.size === 0) {
-    switch (snippetKind.value) {
-      case 'embedding':
-        upsert(resolveApiEndpoint('openai_embeddings', null))
-        break
-      case 'image':
-        upsert(resolveApiEndpoint('openai_images', null))
-        break
-      case 'audio_stt':
-        upsert(resolveApiEndpoint(null, 'audio.stt'))
-        break
-      case 'audio_tts':
-        upsert(resolveApiEndpoint(null, 'audio.tts'))
-        break
-      case 'video':
-        upsert(resolveApiEndpoint(null, 'video.generate'))
-        break
-      default:
-        upsert(resolveApiEndpoint('openai_chat', null))
-        break
+  const actions = (model.value?.actions ?? []).map((action) => action.trim().toLowerCase()).filter(Boolean)
+  const protocols = (model.value?.protocols ?? []).map((protocol) => protocol.trim().toLowerCase()).filter(Boolean)
+  const capabilities = [
+    ...(detail.value?.capabilities ?? []),
+    ...(detail.value?.endpoints ?? []).flatMap((endpoint) => endpoint.capabilities ?? [])
+  ]
+  const isExpired = (cap: (typeof capabilities)[number]) => {
+    const expiresAt = cap.expires_at ? Date.parse(cap.expires_at) : null
+    return cap.state === 'stale' || (expiresAt !== null && (!Number.isFinite(expiresAt) || expiresAt <= Date.now()))
+  }
+  for (const cap of capabilities) {
+    if (isExpired(cap)) continue
+    const action = String(cap.action ?? '').trim().toLowerCase()
+    const protocol = String(cap.protocol ?? '').trim().toLowerCase()
+    if (action && actions.length && !actions.some((entry) => equivalentAction(entry) === equivalentAction(action))) continue
+    if (protocol && protocols.length && !protocols.includes(protocol)) continue
+    const invocationMeasured = cap.state === 'fresh' && Boolean(action && protocol) &&
+      Number.isFinite(Date.parse(cap.verified_at ?? '')) &&
+      !(cap.limitations ?? []).includes('action_invocation_unmeasured')
+    for (const candidateProtocol of protocol ? [protocol] : protocols.length ? protocols : ['']) {
+      for (const candidateAction of action ? [action] : actions.length ? actions : ['']) {
+        upsert(resolveApiEndpoint(candidateProtocol, candidateAction),
+          candidateProtocol ? 'declared' : 'format',
+          invocationMeasured && cap.stream === 'supported', invocationMeasured && cap.tools === 'supported')
+      }
+    }
+  }
+
+  for (const protocol of protocols.length ? protocols : ['']) {
+    for (const action of actions.length ? actions : ['']) {
+      const expiredForPair = protocol && capabilities.some((cap) => {
+        const capProtocol = String(cap.protocol ?? '').trim().toLowerCase()
+        const capAction = String(cap.action ?? '').trim().toLowerCase()
+        return isExpired(cap) && capProtocol === protocol &&
+          (!capAction || !action || equivalentAction(capAction) === equivalentAction(action))
+      })
+      if (!expiredForPair) upsert(resolveApiEndpoint(protocol, action), protocol ? 'declared' : 'format')
+    }
+  }
+
+  if (capabilities.length === 0 && actions.length === 0 && protocols.length === 0) {
+    const modalities = detailModalities.value
+    const pureEmbedding = modalities.length === 1 && modalities[0] === 'embedding'
+    if (modelVm.value?.availability.isCallable || pureEmbedding) {
+      const legacyAction = modalities.includes('embedding') ? 'text.embeddings'
+        : modalities.length === 0 || modalities.includes('text') ? 'text.chat'
+        : modalities.includes('image') ? 'image.generate'
+        : modalities.includes('audio') ? 'audio.tts'
+        : modalities.includes('video') ? 'video.generate'
+        : ''
+      upsert(resolveApiEndpoint(null, legacyAction), 'format')
     }
   }
 
   return Array.from(merged.values())
 })
+const supportedApiEndpoints = computed(() => apiEndpoints.value.filter((endpoint) => endpoint.evidence === 'declared'))
+const formatApiEndpoints = computed(() => apiEndpoints.value.filter((endpoint) => endpoint.evidence === 'format'))
 
 const hasLiveMetrics = computed(() => {
   const m = detail.value?.metrics
@@ -839,6 +840,8 @@ async function load(): Promise<void> {
     const response = await getPublicModel(modelId.value, undefined, { signal: controller.signal })
     if (currentRequest === request) {
       detail.value = response
+      snippetTab.value = 'curl'
+      selectedExampleKey.value = ''
       const vm = toCatalogModelVM(response.model, response, {
         isZh: isZh.value,
         perspective: 'public'
@@ -1111,11 +1114,16 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="min-w-0 space-y-6">
-          <div>
+          <div data-testid="detail-declared-apis">
             <h2 class="text-sm font-semibold text-oh-primary">
               {{ isZh ? '支持的接口' : 'Supported APIs' }}
             </h2>
-            <div class="mt-3 divide-y divide-oh-subtle rounded-oh-md border border-oh-default bg-oh-surface">
+            <p v-if="supportedApiEndpoints.length" class="mt-2 text-xs text-oh-secondary">
+              {{ isZh
+                ? '接口协议声明不代表模型动作或项目密钥权限已经验证。'
+                : 'A declared protocol does not verify model action support or project key permissions.' }}
+            </p>
+            <div v-if="supportedApiEndpoints.length" class="mt-3 divide-y divide-oh-subtle rounded-oh-md border border-oh-default bg-oh-surface">
               <div
                 v-for="ep in supportedApiEndpoints"
                 :key="ep.key"
@@ -1135,6 +1143,27 @@ onBeforeUnmount(() => {
                     {{ isZh ? '工具调用' : 'Tool calling' }}
                   </Badge>
                 </div>
+              </div>
+            </div>
+            <EmptyState
+              v-else
+              compact
+              :title="isZh ? '暂无接口信息' : 'No API information available yet'"
+            />
+          </div>
+
+          <div v-if="formatApiEndpoints.length" data-testid="detail-format-apis">
+            <h3 class="text-sm font-semibold text-oh-primary">
+              {{ isZh ? '请求格式示例' : 'Request format examples' }}
+            </h3>
+            <p class="mt-2 text-xs text-oh-secondary">
+              {{ isZh ? '端点尚未验证，实际调用取决于模型支持情况和项目密钥权限。'
+                : 'Endpoint not verified. Availability depends on model support and project key permissions.' }}
+            </p>
+            <div class="mt-3 divide-y divide-oh-subtle rounded-oh-md border border-oh-default bg-oh-surface">
+              <div v-for="ep in formatApiEndpoints" :key="ep.key" class="flex flex-wrap items-center gap-1.5 px-4 py-3 text-xs">
+                <span class="font-medium text-oh-primary">{{ ep.name }}</span>
+                <code class="break-all font-mono text-[11px] text-oh-muted">({{ ep.path }})</code>
               </div>
             </div>
           </div>
@@ -1165,34 +1194,45 @@ onBeforeUnmount(() => {
         class="mt-6 min-w-0 max-w-full overflow-x-auto rounded-oh-md border border-oh-default bg-oh-surface"
       >
         <div
-          v-if="!modelVm.availability.isCallable"
+          v-if="!modelVm.availability.isCallable || model.availability?.state === 'requires_scope' || exampleEndpoint?.example === 'audio_stt' || exampleEndpoint?.evidence === 'format'"
           data-testid="detail-quickstart-banner"
           role="note"
           class="border-b border-oh-default bg-oh-subtle/60 px-4 py-2.5 text-xs text-oh-secondary"
         >
           {{
-            modelVm.availability.state === 'catalog_only'
+            modelVm.availability.state === 'catalog_only' && integrationSnippet
               ? copy.empty.catalogOnlyQuickstartBanner
               : modelVm.availability.summarySentence
           }}
+          <p v-if="exampleEndpoint?.example === 'audio_stt' || exampleEndpoint?.evidence === 'format'" class="mt-1">
+            {{ isZh
+              ? '此示例仅展示请求格式，实际调用取决于模型、接口支持情况和项目密钥权限。'
+              : 'This example shows request syntax only. Availability depends on the model, API support, and project key permissions.' }}
+          </p>
         </div>
         <div class="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-oh-default px-4 py-2.5">
           <div class="flex min-w-0 flex-wrap items-center gap-2">
             <h2 class="text-xs font-semibold uppercase tracking-wider text-oh-secondary">
               {{ isZh ? '快速开始' : 'Quickstart' }}
             </h2>
+            <select
+              v-if="exampleEndpoints.length > 1"
+              v-show="quickstartExpanded"
+              v-model="activeExampleKey"
+              :aria-label="isZh ? 'API 示例' : 'API example'"
+              class="oh-focus-ring max-w-full rounded-oh-xs border border-oh-default bg-oh-surface px-2 py-0.5 text-xs text-oh-primary"
+            >
+              <option v-for="ep in exampleEndpoints" :key="ep.key" :value="ep.key">{{ ep.name }}</option>
+            </select>
             <div
+              v-if="integrationSnippet"
               v-show="quickstartExpanded"
               class="flex min-w-0 flex-wrap items-center gap-1"
               role="tablist"
               :aria-label="isZh ? '语言切换' : 'Language tabs'"
             >
               <button
-                v-for="tab in [
-                  { id: 'curl', label: 'cURL' },
-                  { id: 'ts', label: 'TypeScript' },
-                  { id: 'python', label: 'Python' }
-                ]"
+                v-for="tab in snippetTabs"
                 :key="tab.id"
                 type="button"
                 role="tab"
@@ -1211,6 +1251,7 @@ onBeforeUnmount(() => {
           </div>
           <div class="flex items-center gap-2">
             <button
+              v-if="integrationSnippet"
               type="button"
               data-testid="detail-quickstart-toggle"
               class="oh-focus-ring rounded-oh-xs border border-oh-default px-2.5 py-1 font-mono text-[11px] text-oh-secondary hover:border-oh-strong hover:text-oh-primary"
@@ -1224,6 +1265,7 @@ onBeforeUnmount(() => {
               }}
             </button>
             <CopyButton
+              v-if="integrationSnippet"
               v-show="quickstartExpanded"
               :value="integrationSnippet"
               variant="secondary"
@@ -1232,12 +1274,14 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <pre
+          v-if="integrationSnippet"
           v-show="quickstartExpanded"
           class="oh-focus-ring min-w-0 max-w-full overflow-x-auto p-4 font-mono text-xs leading-relaxed text-oh-primary"
           tabindex="0"
           role="region"
           :aria-label="isZh ? '模型调用代码示例' : 'Model API code snippet'"
         ><code>{{ integrationSnippet }}</code></pre>
+        <EmptyState v-else compact :title="isZh ? '暂无可用的 API 示例' : 'No API example available yet'" />
       </section>
 
       <!-- 5. Live Performance Section (Hidden when no live metrics exist) -->

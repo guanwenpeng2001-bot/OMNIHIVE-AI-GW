@@ -87,6 +87,484 @@ const sampleCatalogItems = [
 
 const wrappers: Array<ReturnType<typeof mount>> = []
 
+async function mountDetail(
+  modelOverrides: Record<string, unknown>,
+  detailOverrides: Record<string, unknown> = {},
+  locale = 'en'
+) {
+  apiGetMock.mockResolvedValueOnce({
+    data: {
+      model: { ...sampleCatalogItems[0], ...modelOverrides },
+      aliases: [],
+      model_facts: [],
+      capabilities: [],
+      endpoints: [],
+      additional_rates: [],
+      time_bands: [],
+      benchmarks: [],
+      ...detailOverrides
+    }
+  })
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/model-plaza/:id', component: PublicModelDetailView }]
+  })
+  await router.push(`/model-plaza/${MODEL_A_ID}`)
+  const wrapper = mount(PublicModelDetailView, {
+    global: {
+      plugins: [router, createI18n({ legacy: false, locale, messages: { en: {}, zh: {} } })],
+      stubs: { SiteICPFooter: true, LocaleSwitcher: true }
+    }
+  })
+  wrappers.push(wrapper)
+  await flushPromises()
+  return wrapper
+}
+
+function detailCapability(overrides: Record<string, unknown> = {}) {
+  return {
+    action: 'text.chat',
+    protocol: 'openai_chat',
+    state: 'fresh',
+    verified_at: '2026-12-27T00:00:00Z',
+    expires_at: '2099-01-01T00:00:00Z',
+    tools: 'unknown',
+    stream: 'unknown',
+    limitations: ['action_invocation_unmeasured'],
+    ...overrides
+  }
+}
+
+describe('public model detail API examples', () => {
+  const chatPath = ['', 'v1', 'chat', 'completions'].join('/')
+  const transcriptionPath = ['', 'v1', 'audio', 'transcriptions'].join('/')
+  const candidate = {
+    protocols: [],
+    availability_state: 'catalog_only',
+    availability: {
+      state: 'requires_scope',
+      publication: 'unpublished',
+      access: 'requires_scope',
+      reason: 'candidate_only'
+    }
+  }
+
+  it.each([
+    ['realtime', ['realtime'], ['audio', 'image', 'text']],
+    ['unknown candidate', [], ['text']]
+  ])('does not invent a chat or unverified endpoint for %s', async (_name, actions, modalities) => {
+    const wrapper = await mountDetail({ ...candidate, actions, modalities })
+    const quickstart = wrapper.get('[data-testid="detail-section-quickstart"]')
+    expect(quickstart.text()).toContain('No API example available yet')
+    expect(quickstart.text()).not.toContain(chatPath)
+    expect(quickstart.text()).not.toContain(transcriptionPath)
+    expect(wrapper.text()).not.toContain('Chat Completions')
+    expect(wrapper.find('[aria-label="Model API code snippet"]').exists()).toBe(false)
+  })
+
+  it('uses the Responses protocol rather than chat completions', async () => {
+    const wrapper = await mountDetail(
+      { actions: ['text.chat'], protocols: ['openai_responses'], modalities: ['text'] },
+      { capabilities: [detailCapability({ protocol: 'openai_responses' })] }
+    )
+    const quickstart = wrapper.get('[data-testid="detail-section-quickstart"]')
+    expect(quickstart.text()).toContain('/v1/responses')
+    expect(quickstart.text()).not.toContain(chatPath)
+    expect(wrapper.text()).not.toContain('Chat Completions')
+    for (const label of ['TypeScript', 'Python']) {
+      const tab = quickstart.findAll('[role="tab"]').find((entry) => entry.text() === label)
+      expect(tab).toBeDefined()
+      await tab!.trigger('click')
+      const code = quickstart.get('[aria-label="Model API code snippet"]').text()
+      expect(code).toContain('/v1/responses')
+      expect(code).toContain(label === 'TypeScript' ? 'fetch(' : 'urllib.request')
+      expect(quickstart.text()).not.toContain(chatPath)
+    }
+  })
+
+  it('shows transcription upload syntax in all languages without claiming the candidate is available', async () => {
+    const wrapper = await mountDetail({ ...candidate, actions: ['audio.transcription'], modalities: ['audio', 'text'] })
+    const quickstart = wrapper.get('[data-testid="detail-section-quickstart"]')
+    expect(quickstart.text()).toContain(transcriptionPath)
+    expect(quickstart.text()).toContain('file=@sample.mp3')
+    expect(quickstart.text()).toContain('not available')
+    expect(quickstart.text()).toContain('shows request syntax only')
+    expect(quickstart.text()).not.toContain('chat.completions')
+    expect(quickstart.findAll('[role="tab"]').map((tab) => tab.text())).toEqual(['cURL', 'TypeScript', 'Python'])
+    for (const [label, fileMarker] of [
+      ['TypeScript', "file: fs.createReadStream('sample.mp3')"],
+      ['Python', 'file=audio_file']
+    ]) {
+      const tab = quickstart.findAll('[role="tab"]').find((entry) => entry.text() === label)!
+      await tab.trigger('click')
+      const code = quickstart.get('[aria-label="Model API code snippet"]').text()
+      expect(code).toContain('/v1')
+      expect(code).toContain('client.audio.transcriptions.create')
+      expect(code).toContain('auto/gemini-3.8-flash')
+      expect(code).toContain('sample.mp3')
+      expect(code).toContain(fileMarker)
+      expect(code).not.toContain(chatPath)
+    }
+  })
+
+  it('keeps explicit openai_chat text.completion examples, expansion, and copying', async () => {
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    try {
+      const modelName = 'legacy-completion-model'
+      const wrapper = await mountDetail({
+        model: modelName, actions: ['text.completion'], protocols: ['openai_chat'], modalities: ['text'],
+        availability_state: 'live',
+        availability: { state: 'requires_scope', publication: 'published', access: 'requires_scope', reason: 'scope_required' }
+      })
+      const quickstart = wrapper.get('[data-testid="detail-section-quickstart"]')
+      expect(quickstart.get('[data-testid="detail-quickstart-toggle"]').attributes('aria-expanded')).toBe('true')
+      expect(quickstart.get('[aria-label="Model API code snippet"]').text()).toContain(chatPath)
+      for (const label of ['cURL', 'TypeScript', 'Python']) {
+        await quickstart.findAll('[role="tab"]').find((tab) => tab.text() === label)!.trigger('click')
+        const code = quickstart.get('[aria-label="Model API code snippet"]').text()
+        expect(code).toContain(modelName)
+        if (label !== 'cURL') expect(code).toContain('client.chat.completions.create')
+        await quickstart.get('[aria-label="Copy snippet"]').trigger('click')
+        await flushPromises()
+        expect(writeText).toHaveBeenLastCalledWith(code)
+      }
+      await wrapper.get('[aria-label="Copy model ID"]').trigger('click')
+      await flushPromises()
+      expect(writeText).toHaveBeenLastCalledWith(modelName)
+    } finally {
+      if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard)
+      else Reflect.deleteProperty(navigator, 'clipboard')
+    }
+  })
+
+  it.each([{ protocols: [] }, { protocols: ['openai_responses'] }])('does not infer chat for text.completion without openai_chat: %o', async ({ protocols }) => {
+    const wrapper = await mountDetail({ ...candidate, actions: ['text.completion'], protocols, modalities: ['text'] })
+    expect(wrapper.get('[data-testid="detail-section-quickstart"]').text()).not.toContain(chatPath)
+    expect(wrapper.text()).not.toContain('Chat Completions')
+  })
+
+  it('sends the original transcription model and file to a fake SDK receiver', async () => {
+    const modelName = 'gpt-4o-mini-transcribe'
+    const wrapper = await mountDetail({ ...candidate, model: modelName, actions: ['audio.transcription'], modalities: ['audio', 'text'] })
+    const quickstart = wrapper.get('[data-testid="detail-section-quickstart"]')
+    const curl = quickstart.get('[aria-label="Model API code snippet"]').text()
+    expect(curl).toContain(transcriptionPath)
+    expect(curl).toContain(`model=${modelName}`)
+    expect(curl).toContain('file=@sample.mp3')
+    expect(curl).toContain('-F')
+    await quickstart.findAll('[role="tab"]').find((tab) => tab.text() === 'TypeScript')!.trigger('click')
+    const code = quickstart.get('[aria-label="Model API code snippet"]').text()
+    const file = { name: 'sample.mp3' }
+    const createReadStream = vi.fn().mockReturnValue(file)
+    const create = vi.fn().mockResolvedValue({ text: 'test result' })
+    const OpenAI = vi.fn().mockImplementation(() => ({ audio: { transcriptions: { create } } }))
+    const executable = code.replace(/^import .*\n/gm, '')
+    await new Function('fs', 'OpenAI', 'process', 'console', `return (async () => {\n${executable}\n})()`)(
+      { createReadStream }, OpenAI, { env: { OMNIHIVE_API_KEY: 'test-only' } }, { log: vi.fn() }
+    )
+    expect(createReadStream).toHaveBeenCalledWith('sample.mp3')
+    expect(create).toHaveBeenCalledWith({ model: modelName, file })
+    await quickstart.findAll('[role="tab"]').find((tab) => tab.text() === 'Python')!.trigger('click')
+    const python = quickstart.get('[aria-label="Model API code snippet"]').text()
+    expect(python).toContain('from openai import OpenAI')
+    expect(python).toContain('open("sample.mp3", "rb")')
+    expect(python).toContain(`client.audio.transcriptions.create(model="${modelName}", file=audio_file)`)
+  })
+
+  it('separates an inferred transcription format from declared APIs', async () => {
+    const wrapper = await mountDetail({ ...candidate, model: 'gpt-4o-mini-transcribe', actions: ['audio.transcription'], modalities: ['audio', 'text'] })
+    expect(wrapper.get('[data-testid="detail-declared-apis"]').text()).not.toContain(transcriptionPath)
+    const formats = wrapper.get('[data-testid="detail-format-apis"]')
+    expect(formats.text()).toContain(transcriptionPath)
+    expect(formats.text()).toMatch(/not verified/i)
+    const quickstart = wrapper.get('[data-testid="detail-section-quickstart"]')
+    expect(quickstart.text()).toContain('shows request syntax only')
+    expect(quickstart.text()).toContain('project key permissions')
+  })
+
+  it('explains the unverified format and project key permissions in Chinese', async () => {
+    const wrapper = await mountDetail({ ...candidate, model: 'nemotron-3.5-embed-8b', actions: [], modalities: ['embedding'] }, {}, 'zh')
+    expect(wrapper.get('[data-testid="detail-declared-apis"]').text()).not.toContain('/v1/embeddings')
+    expect(wrapper.get('[data-testid="detail-format-apis"]').text()).toContain('未验证')
+    const quickstart = wrapper.get('[data-testid="detail-section-quickstart"]')
+    expect(quickstart.text()).toContain('仅展示请求格式')
+    expect(quickstart.text()).toContain('项目密钥权限')
+  })
+
+  it('keeps the three nemotron embedding formats and copy without claiming the inferred endpoint is declared', async () => {
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    try {
+      const modelName = 'nemotron-3.5-embed-8b'
+      const wrapper = await mountDetail({ ...candidate, model: modelName, actions: [], modalities: ['embedding'] })
+      expect(wrapper.get('[data-testid="detail-declared-apis"]').text()).not.toContain('/v1/embeddings')
+      expect(wrapper.get('[data-testid="detail-format-apis"]').text()).toContain('/v1/embeddings')
+      expect(wrapper.get('[data-testid="detail-format-apis"]').text()).toMatch(/not verified/i)
+      const quickstart = wrapper.get('[data-testid="detail-section-quickstart"]')
+      expect(quickstart.text()).toContain('not available')
+      expect(quickstart.text()).toContain('shows request syntax only')
+      expect(quickstart.text()).toContain('project key permissions')
+      for (const label of ['cURL', 'TypeScript', 'Python']) {
+        await quickstart.findAll('[role="tab"]').find((tab) => tab.text() === label)!.trigger('click')
+        const code = quickstart.get('[aria-label="Model API code snippet"]').text()
+        expect(code).toContain(modelName)
+        if (label === 'cURL') expect(code).toContain('/v1/embeddings')
+        else expect(code).toContain('client.embeddings.create')
+        await quickstart.get('[aria-label="Copy snippet"]').trigger('click')
+        await flushPromises()
+        expect(writeText).toHaveBeenLastCalledWith(code)
+      }
+      await wrapper.get('[aria-label="Copy model ID"]').trigger('click')
+      await flushPromises()
+      expect(writeText).toHaveBeenLastCalledWith(modelName)
+    } finally {
+      if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard)
+      else Reflect.deleteProperty(navigator, 'clipboard')
+    }
+  })
+
+  it.each([
+    ['declaration', []],
+    ['connection only', [detailCapability({ action: 'audio.transcription', protocol: 'openai_audio', stream: 'supported', tools: 'supported' })]]
+  ])('displays %s without treating the transcription action as verified', async (_label, capabilities) => {
+    const wrapper = await mountDetail(
+      { ...candidate, actions: ['audio.transcription'], protocols: ['openai_audio'], modalities: ['audio', 'text'] },
+      { capabilities }
+    )
+    const declared = wrapper.get('[data-testid="detail-declared-apis"]')
+    expect(declared.text()).toContain(transcriptionPath)
+    expect(declared.text()).toMatch(/declar/i)
+    expect(declared.text()).not.toContain('Streaming')
+    expect(declared.text()).not.toContain('Tool calling')
+  })
+
+  it('shows measured streaming and tools only for a fresh action invocation', async () => {
+    const wrapper = await mountDetail(
+      { actions: ['text.chat'], protocols: ['openai_chat'], modalities: ['text'] },
+      { capabilities: [detailCapability({ stream: 'supported', tools: 'supported', limitations: [] })] }
+    )
+    const declared = wrapper.get('[data-testid="detail-declared-apis"]')
+    expect(declared.text()).toContain('Streaming')
+    expect(declared.text()).toContain('Tool calling')
+  })
+
+  it.each([
+    detailCapability({ protocol: 'openai_chat', state: 'stale' }),
+    detailCapability({ protocol: 'openai_chat', expires_at: '2000-01-01T00:00:00Z' }),
+    detailCapability({ action: 'image.generate', protocol: 'openai_images' })
+  ])('does not let unrelated or expired capabilities hide another declared protocol', async (capability) => {
+    const wrapper = await mountDetail(
+      { actions: ['text.chat'], protocols: ['openai_responses'], modalities: ['text'] },
+      { capabilities: [capability] }
+    )
+    expect(wrapper.get('[data-testid="detail-section-quickstart"]').text()).toContain('/v1/responses')
+    expect(wrapper.get('[data-testid="detail-declared-apis"]').text()).toContain('/v1/responses')
+    expect(wrapper.text()).not.toContain('Streaming')
+    expect(wrapper.text()).not.toContain('Tool calling')
+  })
+
+  it('keeps an unaffected declared protocol when another protocol has expired', async () => {
+    const wrapper = await mountDetail(
+      { actions: ['text.chat'], protocols: ['openai_chat', 'openai_responses'], modalities: ['text'] },
+      { capabilities: [detailCapability({ expires_at: '2000-01-01T00:00:00Z', stream: 'supported', tools: 'supported' })] }
+    )
+    expect(wrapper.get('[data-testid="detail-section-quickstart"]').text()).toContain('/v1/responses')
+    expect(wrapper.get('[data-testid="detail-declared-apis"]').text()).not.toContain('Streaming')
+    expect(wrapper.get('[data-testid="detail-declared-apis"]').text()).not.toContain('Tool calling')
+  })
+
+  it('lets a multimodal model select its declared image example while keeping chat as default', async () => {
+    const wrapper = await mountDetail(
+      { actions: ['text.chat', 'image.generate'], protocols: ['openai_chat', 'openai_images'], modalities: ['text', 'image'], availability_state: 'live' },
+      { capabilities: [detailCapability()] }
+    )
+    const quickstart = wrapper.get('[data-testid="detail-section-quickstart"]')
+    expect(quickstart.get('[aria-label="Model API code snippet"]').text()).toContain(chatPath)
+    const selector = quickstart.get('[aria-label="API example"]')
+    const imagePath = ['', 'v1', 'images', 'generations'].join('/')
+    await selector.setValue(imagePath)
+    expect(quickstart.get('[aria-label="Model API code snippet"]').text()).toContain(imagePath)
+    await quickstart.findAll('[role="tab"]').find((tab) => tab.text() === 'TypeScript')!.trigger('click')
+    expect(quickstart.get('[aria-label="Model API code snippet"]').text()).toContain('client.images.generate')
+    await selector.setValue(chatPath)
+    expect(quickstart.get('[aria-label="Model API code snippet"]').text()).toContain('client.chat.completions.create')
+  })
+
+  it('does not turn an expired capability into a supported interface', async () => {
+    const wrapper = await mountDetail(
+      { actions: ['text.chat'], protocols: ['openai_chat'], modalities: ['text'] },
+      { capabilities: [detailCapability({ state: 'stale' })] }
+    )
+    expect(wrapper.get('[data-testid="detail-section-quickstart"]').text()).toContain('No API example available yet')
+    expect(wrapper.text()).not.toContain('Chat Completions')
+  })
+
+  it('shows a disclosed protocol even when the action has not been tested', async () => {
+    const wrapper = await mountDetail(
+      { actions: ['text.chat'], protocols: ['openai_chat'], modalities: ['text'] },
+      { capabilities: [detailCapability({ verified_at: null })] }
+    )
+    expect(wrapper.get('[data-testid="detail-section-quickstart"]').text()).toContain(chatPath)
+  })
+
+  it.each([
+    ['image.generate', ['image', 'text'], ['', 'v1', 'images', 'generations'].join('/'), 'client.images.generate', 'client.images.generate'],
+    ['text.embeddings', ['text'], ['', 'v1', 'embeddings'].join('/'), 'client.embeddings.create', 'client.embeddings.create'],
+    ['audio.tts', ['audio', 'text'], ['', 'v1', 'audio', 'speech'].join('/'), 'client.audio.speech.create', 'client.audio.speech.create'],
+    ['video.generate', ['video', 'text'], ['', 'v1', 'videos'].join('/'), 'fetch(', 'requests.post']
+  ])('preserves all three language examples for %s', async (action, modalities, path, tsMarker, pythonMarker) => {
+    const wrapper = await mountDetail({ ...candidate, actions: [action], modalities })
+    const quickstart = wrapper.get('[data-testid="detail-section-quickstart"]')
+    expect(quickstart.findAll('[role="tab"]').map((tab) => tab.text())).toEqual(['cURL', 'TypeScript', 'Python'])
+    expect(quickstart.get('[aria-label="Model API code snippet"]').text()).toContain(path)
+    for (const [label, marker] of [['TypeScript', tsMarker], ['Python', pythonMarker]]) {
+      const tab = quickstart.findAll('[role="tab"]').find((entry) => entry.text() === label)!
+      await tab.trigger('click')
+      const code = quickstart.get('[aria-label="Model API code snippet"]').text()
+      expect(code).toContain(marker)
+      expect(code).not.toContain('client.chat.completions.create')
+    }
+  })
+
+  it.each([
+    ['openai_video', ['video.generate'], ['', 'v1', 'videos'].join('/')],
+    ['openai_video', [], ['', 'v1', 'videos'].join('/')],
+    ['openai_images', [], ['', 'v1', 'images', 'generations'].join('/')]
+  ])('uses the disclosed %s protocol with actions %o', async (protocol, actions, path) => {
+    const wrapper = await mountDetail({ ...candidate, actions, protocols: [protocol], modalities: ['text'] })
+    const quickstart = wrapper.get('[data-testid="detail-section-quickstart"]')
+    expect(quickstart.get('[aria-label="Model API code snippet"]').text()).toContain(path)
+    expect(quickstart.text()).not.toContain(chatPath)
+    expect(quickstart.findAll('[role="tab"]').map((tab) => tab.text())).toEqual(['cURL', 'TypeScript', 'Python'])
+  })
+
+  it('uses a verified capability attached to an endpoint', async () => {
+    const wrapper = await mountDetail(
+      { actions: ['text.chat'], protocols: ['openai_responses'], modalities: ['text'] },
+      { endpoints: [{ provider: 'example', capabilities: [detailCapability({ protocol: 'openai_responses' })] }] }
+    )
+    expect(wrapper.get('[data-testid="detail-section-quickstart"]').text()).toContain('/v1/responses')
+    expect(wrapper.text()).not.toContain('Chat Completions')
+  })
+
+  it('keeps an explicitly disclosed ordinary chat protocol from the public built-in catalog', async () => {
+    const wrapper = await mountDetail(
+      { actions: ['text.chat'], protocols: ['openai_chat'], modalities: ['text', 'image'], availability_state: 'live' },
+      { capabilities: [detailCapability({ source: 'builtin_supplement', state: 'unknown', verified_at: null })] }
+    )
+    expect(wrapper.get('[data-testid="detail-section-quickstart"]').text()).toContain(chatPath)
+    expect(wrapper.get('[data-testid="detail-quickstart-toggle"]').attributes('aria-expanded')).toBe('true')
+  })
+
+  it('keeps the chat example for the published multi-protocol control when chat is disclosed', async () => {
+    const wrapper = await mountDetail({
+      model: 'deepseek-flash',
+      actions: ['text.chat'],
+      protocols: ['anthropic_messages', 'openai_chat', 'openai_responses'],
+      modalities: ['text'],
+      availability_state: 'live',
+      availability: { state: 'requires_scope', publication: 'published', access: 'requires_scope', reason: 'scope_required' }
+    })
+    const quickstart = wrapper.get('[data-testid="detail-section-quickstart"]')
+    expect(quickstart.get('[aria-label="Model API code snippet"]').text()).toContain(chatPath)
+    expect(quickstart.get('[aria-label="Model API code snippet"]').text()).toContain('deepseek-flash')
+    await quickstart.findAll('[role="tab"]').find((tab) => tab.text() === 'TypeScript')!.trigger('click')
+    expect(quickstart.get('[aria-label="Model API code snippet"]').text()).toContain('client.chat.completions.create')
+  })
+
+  it('does not infer chat from a protocol when the only disclosed action is realtime', async () => {
+    const wrapper = await mountDetail({ ...candidate, actions: ['realtime'], protocols: ['openai_chat'], modalities: ['audio', 'text'] })
+    expect(wrapper.get('[data-testid="detail-section-quickstart"]').text()).toContain('No API example available yet')
+    expect(wrapper.text()).not.toContain('Chat Completions')
+  })
+
+  it('does not invent an image endpoint when the declared protocol conflicts with the action', async () => {
+    const wrapper = await mountDetail({ ...candidate, actions: ['image.generate'], protocols: ['openai_audio'], modalities: ['image'] })
+    expect(wrapper.get('[data-testid="detail-section-quickstart"]').text()).toContain('No API example available yet')
+    expect(wrapper.text()).not.toContain(['', 'v1', 'images', 'generations'].join('/'))
+  })
+
+  it.each([
+    { actions: ['text.chat'], protocols: ['openai_chat'], modalities: ['text', 'image'] },
+    { actions: [], protocols: [], modalities: ['text'] }
+  ])('preserves connected ordinary text examples for current and legacy responses', async (fields) => {
+    const wrapper = await mountDetail({ ...fields, availability_state: 'live' })
+    expect(wrapper.get('[data-testid="detail-quickstart-toggle"]').attributes('aria-expanded')).toBe('true')
+    expect(wrapper.get('[data-testid="detail-section-quickstart"]').text()).toContain(chatPath)
+    expect(wrapper.text()).toContain('Chat Completions')
+  })
+
+  it.each(['gemini-4-neon', 'claude-sonnet-4'])(
+    'preserves the three original chat examples and copy ID for the published legacy control %s',
+    async (modelName) => {
+      const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+      const writeText = vi.fn().mockResolvedValue(undefined)
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+      try {
+        const wrapper = await mountDetail({
+          model: modelName,
+          actions: [],
+          protocols: [],
+          modalities: [],
+          availability_state: 'live',
+          availability: {
+            state: 'requires_scope', publication: 'published', access: 'requires_scope', reason: 'scope_required'
+          }
+        })
+        const quickstart = wrapper.get('[data-testid="detail-section-quickstart"]')
+        const toggle = quickstart.get('[data-testid="detail-quickstart-toggle"]')
+        expect(toggle.attributes('aria-expanded')).toBe('true')
+        expect(quickstart.findAll('[role="tab"]').map((tab) => tab.text())).toEqual(['cURL', 'TypeScript', 'Python'])
+        expect(quickstart.get('[aria-label="Model API code snippet"]').text()).toContain(chatPath)
+        expect(quickstart.text()).toContain('Explain quantum routing in two sentences.')
+
+        const typescript = quickstart.findAll('[role="tab"]').find((tab) => tab.text() === 'TypeScript')!
+        await typescript.trigger('click')
+        expect(quickstart.get('[aria-label="Model API code snippet"]').text()).toContain("import OpenAI from 'openai'")
+        expect(quickstart.text()).toContain('client.chat.completions.create')
+        expect(quickstart.text()).toContain(modelName)
+
+        const python = quickstart.findAll('[role="tab"]').find((tab) => tab.text() === 'Python')!
+        await python.trigger('click')
+        expect(quickstart.get('[aria-label="Model API code snippet"]').text()).toContain('from openai import OpenAI')
+        expect(quickstart.text()).toContain('client.chat.completions.create')
+        expect(quickstart.text()).toContain(modelName)
+
+        await toggle.trigger('click')
+        expect(toggle.attributes('aria-expanded')).toBe('false')
+        await toggle.trigger('click')
+        expect(toggle.attributes('aria-expanded')).toBe('true')
+        await wrapper.get('[aria-label="Copy model ID"]').trigger('click')
+        await flushPromises()
+        expect(writeText).toHaveBeenCalledWith(modelName)
+      } finally {
+        if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard)
+        else Reflect.deleteProperty(navigator, 'clipboard')
+      }
+    }
+  )
+
+  it('keeps the connected badge and expanded quickstart while explaining public key permissions', async () => {
+    const wrapper = await mountDetail({
+      actions: ['text.chat'],
+      protocols: ['openai_chat'],
+      availability_state: 'live',
+      availability: { state: 'requires_scope', publication: 'published', access: 'requires_scope', reason: 'scope_required' }
+    }, {}, 'zh')
+    expect(wrapper.get('[data-testid="detail-availability-badge-live"]').text()).toContain('可用')
+    expect(wrapper.get('[data-testid="detail-quickstart-toggle"]').attributes('aria-expanded')).toBe('true')
+    expect(wrapper.get('[data-testid="detail-availability-summary"]').text()).toContain('项目')
+    expect(wrapper.get('[data-testid="detail-availability-summary"]').text()).toContain('密钥')
+    expect(wrapper.get('[data-testid="detail-availability-summary"]').text()).toContain('权限')
+    expect(wrapper.get('[data-testid="detail-availability-summary"]').text()).not.toContain('登录')
+    expect(wrapper.get('[data-testid="detail-availability-summary"]').text()).not.toContain('直接调用')
+    expect(wrapper.text()).not.toContain('scope_required')
+  })
+})
+
 beforeEach(() => {
   apiGetMock.mockReset()
   apiPostMock.mockReset()
