@@ -56,8 +56,11 @@ func catalogScopeAccounts(t *testing.T) string {
 		rows = append(rows, map[string]any{
 			"id": i + 1, "workspace_id": 1, "platform": platform, "type": "apikey", "status": "active",
 			"schedulable": true, "auto_pause_on_expired": false,
-			"credentials": map[string]any{"api_key": "secret", "model_mapping": map[string]string{"alias": "native"}},
-			"extra": map[string]any{service.UpstreamModelCatalogExtraKey: service.AccountModelCatalogSnapshot{
+			"credentials": map[string]any{
+				"api_key": "secret", "model_mapping": map[string]string{"alias": "native"},
+				"location": "us-west", "vertex_region": "us-central", "provider": "hosted",
+			},
+			"extra": map[string]any{"region": "us-east", "vendor": "fixture", service.UpstreamModelCatalogExtraKey: service.AccountModelCatalogSnapshot{
 				Revision: 7, Complete: true, DiscoveryScope: "account", DiscoveredModels: []string{"native"},
 				EligibleModels: []service.AccountCatalogModel{{ID: "native", Endpoints: []string{"responses", "messages"}, EvidenceKind: "native_account_catalog", EvidenceObservedAt: "2026-09-15T00:00:00Z"}},
 			}},
@@ -79,10 +82,13 @@ func TestModelCatalogScopeQueryParameters(t *testing.T) {
 	const query = `SELECT a.id, a.platform, a.type, a.status, a.schedulable,
  a.parent_account_id, a.expires_at, a.auto_pause_on_expired, a.temp_unschedulable_until, a.workspace_id, a.proxy_id, a.proxy_group_id,
  COALESCE((SELECT jsonb_object_agg(key,value) FROM jsonb_each(CASE WHEN jsonb_typeof(a.credentials) = 'object' THEN a.credentials ELSE '{}'::jsonb END)
- WHERE key IN ('model_mapping','compact_model_mapping','api_protocol','account_mode','base_url','aws_region','aws_force_global','protocol_rules','api_base_urls','openai_capabilities') OR (a.platform = 'workbuddy' AND key IN ('site','domain'))), '{}'::jsonb),
+ WHERE key IN ('model_mapping','compact_model_mapping','api_protocol','account_mode','base_url','aws_region','aws_force_global','protocol_rules','api_base_urls','openai_capabilities')
+ OR (key IN ('region','location','vertex_location','vertex_region','provider','vendor') AND jsonb_typeof(value) = 'string')
+ OR (a.platform = 'workbuddy' AND key IN ('site','domain'))), '{}'::jsonb),
  COALESCE((SELECT jsonb_object_agg(key,value) FROM jsonb_each(CASE WHEN jsonb_typeof(a.extra) = 'object' THEN a.extra ELSE '{}'::jsonb END)
  WHERE key IN ('upstream_model_catalog','upstream_model_catalog_state','upstream_model_allowlist','upstream_model_metadata','model_availability',
- 'hosted_bedrock_runtime','mixed_scheduling','anthropic_passthrough','openai_passthrough','openai_oauth_passthrough','openai_responses_supported','openai_responses_mode')), '{}'::jsonb)
+ 'hosted_bedrock_runtime','mixed_scheduling','anthropic_passthrough','openai_passthrough','openai_oauth_passthrough','openai_responses_supported','openai_responses_mode')
+ OR (key IN ('region','provider','vendor') AND jsonb_typeof(value) = 'string')), '{}'::jsonb)
  FROM accounts a WHERE TRUE AND a.deleted_at IS NULL AND (
  (($1::bigint <> 0 AND a.id = $1) OR ($1::bigint = 0 AND a.status = 'active' AND a.schedulable
  AND (cardinality($2::text[]) = 0 OR a.platform = ANY($2::text[])
@@ -136,6 +142,15 @@ func TestModelCatalogScopePostgres(t *testing.T) {
 	repo := &accountRepository{sql: catalogScopeFixture{DB: db, accounts: catalogScopeAccounts(t)}}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
+	assertRoutingAttributes := func(t *testing.T, account *service.Account) {
+		t.Helper()
+		require.NotContains(t, account.Credentials, "api_key")
+		require.Equal(t, "us-west", account.GetCredential("location"))
+		require.Equal(t, "us-central", account.GetCredential("vertex_region"))
+		require.Equal(t, "hosted", account.GetCredential("provider"))
+		require.Equal(t, "us-east", account.GetExtraString("region"))
+		require.Equal(t, "fixture", account.GetExtraString("vendor"))
+	}
 	group3, group4, missing := int64(3), int64(4), int64(99)
 	oauthGroup, bedrockGroup, vertexGroup, explicitTypeGroup := int64(5), int64(6), int64(7), int64(8)
 	for _, tc := range []struct {
@@ -171,7 +186,7 @@ func TestModelCatalogScopePostgres(t *testing.T) {
 			ids := make([]int64, 0, len(accounts))
 			for _, account := range accounts {
 				ids = append(ids, account.ID)
-				require.NotContains(t, account.Credentials, "api_key")
+				assertRoutingAttributes(t, &account)
 			}
 			require.Equal(t, tc.want, ids)
 		})
@@ -195,7 +210,7 @@ func TestModelCatalogScopePostgres(t *testing.T) {
 				ids := make([]int64, 0, len(accounts))
 				for _, account := range accounts {
 					ids = append(ids, account.ID)
-					require.NotContains(t, account.Credentials, "api_key")
+					assertRoutingAttributes(t, &account)
 					wantGroups := []int64{3}
 					if account.ID == 3 {
 						wantGroups = []int64{4}
@@ -216,7 +231,7 @@ func TestModelCatalogScopePostgres(t *testing.T) {
 			account, err := repo.GetModelCatalogAccount(ctx, id)
 			require.NoError(t, err)
 			require.Equal(t, id, account.ID)
-			require.NotContains(t, account.Credentials, "api_key")
+			assertRoutingAttributes(t, account)
 		}
 		for _, id := range []int64{7, 99} {
 			account, err := repo.GetModelCatalogAccount(ctx, id)

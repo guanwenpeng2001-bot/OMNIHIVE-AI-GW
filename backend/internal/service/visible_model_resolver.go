@@ -381,19 +381,9 @@ func (s *GatewayService) resolveVisibleModelIDs(ctx context.Context, groupID *in
 	} else if !domain.IsConcretePlatform(platform) {
 		return []string{}, nil
 	}
-	var accounts []Account
-	var err error
-	batch, batched := ctx.Value(catalogGroupSnapshotKey{}).(*catalogGroupSnapshot)
-	if batched && groupID != nil {
-		accounts = append([]Account(nil), batch.accounts[*groupID]...)
-	} else {
-		includeGrouped := s.cfg != nil && s.cfg.RunMode == "simple"
-		accounts, err = s.catalogReadAccounts(ctx, fmt.Sprintf("group:%v:platforms:%v:simple:%t", catalogGroupID(groupID), platforms, includeGrouped), func() ([]Account, error) {
-			return reader.ListModelCatalogAccounts(ctx, groupID, platforms, includeGrouped)
-		})
-		if err != nil {
-			return []string{}, err
-		}
+	accounts, err := s.catalogAccountsForScope(ctx, reader, groupID, platforms)
+	if err != nil {
+		return []string{}, err
 	}
 	candidates := make(map[string]struct{})
 	// Still inspect declarations to preserve finite membership and private
@@ -432,7 +422,7 @@ func (s *GatewayService) resolveVisibleModelIDs(ctx context.Context, groupID *in
 		}
 	}
 	var group *Group
-	if batched && groupID != nil {
+	if batch, ok := ctx.Value(catalogGroupSnapshotKey{}).(*catalogGroupSnapshot); ok && groupID != nil {
 		group = batch.groups[*groupID]
 	} else if groupID != nil && s.groupRepo != nil {
 		group = admissionGroupFromContext(ctx, *groupID)
@@ -492,25 +482,7 @@ func (s *GatewayService) resolveVisibleModelIDs(ctx context.Context, groupID *in
 			if ownership, found := ownershipByModel[model]; found {
 				return ownership, nil
 			}
-			owners := make(map[CompositeModelOwnership]struct{})
-			for _, account := range accounts {
-				platform := domain.CanonicalPlatform(strings.TrimSpace(account.Platform))
-				if !isConcreteRequestPlatform(platform) || !explicitModelMappingClaims(account, model) {
-					continue
-				}
-				accountType := ""
-				if account.IsBedrock() || account.IsVertexServiceAccount() {
-					accountType = account.Type
-				}
-				owners[CompositeModelOwnership{TargetPlatform: platform, AccountType: accountType}] = struct{}{}
-			}
-			ownership := CompositeModelOwnership{Ambiguous: len(owners) > 1}
-			if len(owners) == 1 {
-				for owner := range owners {
-					ownership = owner
-					ownership.Matched = true
-				}
-			}
+			ownership := compositeOwnershipFromAccounts(accounts, model)
 			ownershipByModel[model] = ownership
 			return ownership, nil
 		}
@@ -628,9 +600,7 @@ models:
 					continue
 				}
 				routeCtx = WithCompositeRouteDecision(ctx, decision)
-				if decision.Route != nil && (len(decision.Route.Aliases) > 0 || len(decision.Targets) > 1) {
-					targets = decision.Targets
-				}
+				targets = decision.Targets
 			}
 			for targetIndex := 0; targetIndex < max(1, len(targets)); targetIndex++ {
 				candidateCtx := routeCtx
@@ -654,11 +624,14 @@ models:
 						continue
 					}
 				}
-				lookupModel := model
-				if resolved, ok := ResolvedUpstreamModelFromContext(candidateCtx); ok {
-					lookupModel = resolved
-				}
-				if s.channelService != nil && groupID != nil {
+				if len(targets) > 0 {
+					forwardModel := compositeTargetForwardModel(candidateCtx, &targets[targetIndex], ChannelMappingResult{}, model, s.channelService, groupID)
+					candidateCtx = WithOpenAIForwardModel(candidateCtx, forwardModel, false)
+				} else if s.channelService != nil && groupID != nil {
+					lookupModel := model
+					if resolved, ok := ResolvedUpstreamModelFromContext(candidateCtx); ok {
+						lookupModel = resolved
+					}
 					mapping := s.channelService.ResolveChannelMapping(candidateCtx, *groupID, lookupModel)
 					if mapping.Mapped {
 						candidateCtx = WithOpenAIForwardModel(candidateCtx, mapping.MappedModel, false)
@@ -666,9 +639,6 @@ models:
 				}
 				for _, i := range indices {
 					account := &accounts[i]
-					if len(targets) > 0 && !compositeTargetAllowsAccount(targets[targetIndex], account) {
-						continue
-					}
 					if len(mixedOnly) > 0 && mixedOnly[0] && account.Platform == PlatformAntigravity && !account.IsMixedSchedulingEnabled() {
 						continue
 					}
@@ -787,6 +757,17 @@ func panelModelVisible(ctx context.Context, group *Group, model string, visible 
 		return members[model]
 	}
 	return true // legacy test adapters without a catalog repository
+}
+
+func (s *GatewayService) catalogAccountsForScope(ctx context.Context, reader ModelCatalogAccountRepository, groupID *int64, platforms []string) ([]Account, error) {
+	if batch, ok := ctx.Value(catalogGroupSnapshotKey{}).(*catalogGroupSnapshot); ok && groupID != nil {
+		return append([]Account(nil), batch.accounts[*groupID]...), nil
+	}
+	includeGrouped := s.cfg != nil && s.cfg.RunMode == "simple"
+	key := fmt.Sprintf("group:%v:platforms:%v:simple:%t", catalogGroupID(groupID), platforms, includeGrouped)
+	return s.catalogReadAccounts(ctx, key, func() ([]Account, error) {
+		return reader.ListModelCatalogAccounts(ctx, groupID, platforms, includeGrouped)
+	})
 }
 
 func catalogGroupID(groupID *int64) string {

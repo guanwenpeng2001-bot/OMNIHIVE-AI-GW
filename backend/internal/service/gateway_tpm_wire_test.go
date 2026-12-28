@@ -14,8 +14,15 @@ import (
 
 type tpmBoundaryRepository struct {
 	unlimitedTPMRepository
-	rejection error
-	commands  []TPMReservationCommand
+	rejection    error
+	commands     []TPMReservationCommand
+	releases     []int
+	releaseError error
+}
+
+func (r *tpmBoundaryRepository) ReleaseUnsentTPMAttempt(_ context.Context, identity TPMReservationIdentity) error {
+	r.releases = append(r.releases, identity.AttemptIndex)
+	return r.releaseError
 }
 
 func (r *tpmBoundaryRepository) ReserveTPMAttempt(_ context.Context, command TPMReservationCommand) (*TPMReservation, error) {
@@ -54,6 +61,54 @@ func TestGatewayTPM_AllTokenEntrypointsReserveBeforeUpstream(t *testing.T) {
 			_ = response.Body.Close()
 		})
 	}
+}
+
+func TestGatewayTPM_TransportFailureRespectsSendEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		unsent bool
+	}{
+		{"proxy connect", &ProxyConnectFailure{Cause: io.EOF}, true},
+		{"proxy TLS handshake", &ProxyTLSHandshakeFailure{Cause: io.EOF}, true},
+		{"direct TLS handshake", &UpstreamSendError{Cause: io.EOF, Unsent: true}, true},
+		{"unattributed EOF", io.EOF, false},
+		{"error text without handshake evidence", errors.New("TLS handshake failed"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &tpmBoundaryRepository{}
+			plan := boundaryTPMPlan(repo, "transport")
+			ctx, cancel := WithAttemptBudget(WithGatewayRequestPlan(t.Context(), plan), 2, time.Minute)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://fixture.invalid/v1/responses", strings.NewReader("{}"))
+			require.NoError(t, err)
+			_, err = generationHTTP(req, 4, func(*http.Request) (*http.Response, error) {
+				return nil, tc.err
+			})
+			require.ErrorIs(t, err, tc.err)
+			if tc.unsent {
+				require.Equal(t, []int{1}, repo.releases)
+				require.Nil(t, plan.TPMReceiptIdentity(4))
+				require.NoError(t, CheckAttemptBudget(ctx))
+			} else {
+				require.Empty(t, repo.releases)
+				require.NotNil(t, plan.TPMReceiptIdentity(4))
+				require.ErrorIs(t, CheckAttemptBudget(ctx), ErrAttemptOutcomeUnknown)
+			}
+		})
+	}
+}
+
+func TestGatewayTPM_RetriesFailedPrewriteReleaseAtFinalization(t *testing.T) {
+	repo := &tpmBoundaryRepository{releaseError: io.ErrClosedPipe}
+	plan := boundaryTPMPlan(repo, "retry-release")
+	finish, err := BeginGenerationAttempt(WithGatewayRequestPlan(t.Context(), plan), 4)
+	require.NoError(t, err)
+	finish(0, &ProxyTLSHandshakeFailure{Cause: io.EOF})
+	require.Equal(t, []int{1}, repo.releases)
+	repo.releaseError = nil
+	plan.Finalize(false)
+	require.Equal(t, []int{1, 1}, repo.releases)
 }
 
 func TestGatewayTPM_WebSocketTurnsHaveDistinctReservations(t *testing.T) {

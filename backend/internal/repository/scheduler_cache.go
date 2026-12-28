@@ -27,6 +27,7 @@ const (
 	schedulerRetiredPrefix         = "sched:retired:"
 	schedulerSnapshotPrefix        = "sched:"
 	schedulerLockPrefix            = "sched:lock:"
+	schedulerRoutingProjection     = "_scheduler_routing_v1"
 
 	defaultSchedulerSnapshotMGetChunkSize  = 128
 	defaultSchedulerSnapshotWriteChunkSize = 256
@@ -316,6 +317,8 @@ func (c *schedulerCache) GetSnapshot(ctx context.Context, bucket service.Schedul
 		return nil, false, err
 	}
 
+	target, selected := service.ActiveCompositeTargetFromContext(ctx)
+	constrained := selected && (target.Region != "" || target.Provider != "")
 	accounts := make([]*service.Account, 0, len(values))
 	for i, val := range values {
 		if val == nil {
@@ -324,6 +327,15 @@ func (c *schedulerCache) GetSnapshot(ctx context.Context, bucket service.Schedul
 		account, err := decodeCachedAccount(val)
 		if err != nil {
 			return nil, false, err
+		}
+		// Older snapshots cannot distinguish an absent override from one that
+		// the previous projection dropped. Let the normal cache miss rebuild it.
+		if constrained && account.Extra[schedulerRoutingProjection] != true {
+			return nil, false, nil
+		}
+		delete(account.Extra, schedulerRoutingProjection)
+		if len(account.Extra) == 0 {
+			account.Extra = nil
 		}
 		account.AttachEgress(c.egressRuntime)
 		if err := applySchedulerLastUsed(account, lastUsedValues[i]); err != nil {
@@ -894,6 +906,11 @@ func (c *schedulerCache) mgetChunked(ctx context.Context, keys []string) ([]any,
 }
 
 func buildSchedulerMetadataAccount(account service.Account) service.Account {
+	extra := filterSchedulerExtra(account.Extra)
+	if extra == nil {
+		extra = make(map[string]any)
+	}
+	extra[schedulerRoutingProjection] = true
 	return service.Account{
 		ID:                      account.ID,
 		WorkspaceID:             account.WorkspaceID,
@@ -924,7 +941,7 @@ func buildSchedulerMetadataAccount(account service.Account) service.Account {
 		AccountGroups:           filterSchedulerAccountGroups(account.AccountGroups),
 		GroupIDs:                filterSchedulerGroupIDs(account.GroupIDs, account.AccountGroups),
 		Credentials:             filterSchedulerCredentials(account.Credentials),
-		Extra:                   filterSchedulerExtra(account.Extra),
+		Extra:                   extra,
 	}
 }
 
@@ -984,6 +1001,14 @@ func filterSchedulerGroupIDs(groupIDs []int64, accountGroups []service.AccountGr
 	return filtered
 }
 
+func copySchedulerRoutingFields(dst, src map[string]any, keys ...string) {
+	for _, key := range keys {
+		if value, ok := src[key].(string); ok {
+			dst[key] = value
+		}
+	}
+}
+
 func filterSchedulerCredentials(credentials map[string]any) map[string]any {
 	if len(credentials) == 0 {
 		return nil
@@ -1000,6 +1025,7 @@ func filterSchedulerCredentials(credentials map[string]any) map[string]any {
 		"base_url", "api_base_urls", "account_mode", "api_protocol", "protocol_rules", "openai_capabilities",
 	}
 	filtered := make(map[string]any)
+	copySchedulerRoutingFields(filtered, credentials, "region", "aws_region", "location", "vertex_location", "vertex_region", "provider", "vendor")
 	for _, key := range keys {
 		if value, ok := credentials[key]; ok && value != nil {
 			filtered[key] = value
@@ -1097,6 +1123,7 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		"grok_billing_snapshot",
 	}
 	filtered := make(map[string]any)
+	copySchedulerRoutingFields(filtered, extra, "region", "provider", "vendor")
 	for _, key := range keys {
 		if value, ok := extra[key]; ok && value != nil {
 			if key == service.UpstreamBillingProbeExtraKey {

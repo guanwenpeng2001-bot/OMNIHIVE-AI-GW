@@ -72,23 +72,32 @@ func traceProxyApplicationWrite(req *http.Request, proxyURL string) (*http.Reque
 	}
 	traced := req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 	return traced, func(err error) error {
+		if err == nil {
+			return nil
+		}
 		var fingerprintFailure *tlsfingerprint.ProxyConnectError
 		if errors.As(err, &fingerprintFailure) {
 			err = &service.ProxyConnectFailure{Cause: err}
 		}
-		var failure *service.ProxyConnectFailure
 		cancelled := req.Context().Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
-		if errors.As(err, &failure) {
-			if wrote.Load() || cancelled {
-				return fmt.Errorf("upstream transport failed without safe replay: %w", failure.Cause)
+		if gotConn.Load() || wrote.Load() || cancelled {
+			// A later dial failure cannot undo a possible earlier write.
+			var proxyFailure *service.ProxyConnectFailure
+			var networkError *net.OpError
+			if errors.As(err, &proxyFailure) {
+				return &service.UpstreamSendError{Cause: proxyFailure.Cause}
+			}
+			if errors.As(err, &networkError) && networkError.Op == "dial" {
+				return &service.UpstreamSendError{Cause: err}
 			}
 			return err
 		}
-		if err == nil || proxyURL == "" || gotConn.Load() || wrote.Load() || cancelled {
+		var failure *service.ProxyConnectFailure
+		if errors.As(err, &failure) {
 			return err
 		}
 		var handshakeFailure *tlsfingerprint.ProxyTLSHandshakeError
-		proven := errors.As(err, &handshakeFailure)
+		proven := proxyURL != "" && errors.As(err, &handshakeFailure)
 		handshakeMu.Lock()
 		for _, handshakeErr := range handshakeErrors {
 			// A speculative or unrelated handshake callback cannot authorize
@@ -96,9 +105,12 @@ func traceProxyApplicationWrite(req *http.Request, proxyURL string) (*http.Reque
 			proven = proven || errors.Is(err, handshakeErr)
 		}
 		handshakeMu.Unlock()
-		if proven {
-			return &service.ProxyTLSHandshakeFailure{Cause: err}
+		if !proven {
+			return err
 		}
-		return err
+		if proxyURL == "" {
+			return &service.UpstreamSendError{Cause: fmt.Errorf("upstream TLS handshake failed before request write: %w", err), Unsent: true}
+		}
+		return &service.ProxyTLSHandshakeFailure{Cause: err}
 	}
 }

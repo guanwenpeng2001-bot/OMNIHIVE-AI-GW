@@ -128,6 +128,39 @@ func (r *forwardCatalogRepo) ListModelCatalogAccounts(_ context.Context, groupID
 	return []Account{*r.current}, nil
 }
 
+func TestForwardRechecksConstrainedTargetWithFrozenCatalog(t *testing.T) {
+	const model = "test-model"
+	target := CompositeRouteTarget{TargetPlatform: PlatformOpenAI, UpstreamModel: model, Region: "us-east", Provider: "fixture", Enabled: true}
+	for i, passthrough := range []bool{false, true} {
+		t.Run(fmt.Sprintf("passthrough=%t", passthrough), func(t *testing.T) {
+			selected := catalogEvidenceAccount(9921+int64(i), PlatformOpenAI, model)
+			selected.Extra["region"] = target.Region
+			selected.Extra["provider"] = target.Provider
+			repo := &visiblePolicyAccountRepo{accounts: []Account{selected}, generation: 1809}
+			gateway := &GatewayService{accountRepo: repo}
+			ctx, err := (&VisibleModelResolver{gateway: gateway}).freeze(t.Context())
+			require.NoError(t, err)
+			ctx = WithCompositeRouteDecision(ctx, CompositeRouteDecision{
+				Matched: true, Source: CompositeRouteSourceExplicit, PublicModel: model, TargetPlatform: PlatformOpenAI, Targets: []CompositeRouteTarget{target},
+			})
+			ctx = WithCompositeTargetSelectionContext(ctx, target)
+			ctx, _ = gateway.CaptureRequestPlan(ctx, GatewayRequestSpec{Model: model, Protocol: "responses"})
+			binding := AccountModelBindingOptions{Endpoint: "responses", FinalModel: model, Passthrough: passthrough}
+			require.NoError(t, validateAccountForwardModelBinding(ctx, repo, &selected, binding))
+
+			changed := catalogEvidenceAccount(selected.ID, PlatformOpenAI, model)
+			changed.Extra["region"] = target.Region
+			changed.Extra["provider"] = "another"
+			// A real catalog update returns a new account without mutating the cached row.
+			repo.accounts = []Account{changed}
+			repo.generation++
+			require.ErrorIs(t, validateAccountForwardModelBinding(ctx, repo, &selected, binding), ErrAccountModelUnsupported)
+			repo.accounts = nil
+			require.Error(t, validateAccountForwardModelBinding(ctx, repo, &selected, binding))
+		})
+	}
+}
+
 func TestForwardModelFinalBindingAndRevocation(t *testing.T) {
 	account := catalogEvidenceAccount(1, PlatformOpenAI, "native")
 	account.Credentials["model_mapping"] = map[string]any{"alias": "native", "native": "wrong"}

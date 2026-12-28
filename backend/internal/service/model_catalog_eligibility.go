@@ -409,6 +409,9 @@ func ResolveAccountModelBinding(ctx context.Context, account *Account, publicMod
 	if platform, ok := ResolvedTargetPlatformFromContext(ctx); ok && !account.MatchesPlatform(platform, RequiredRouteAccountType(ctx)) {
 		return binding
 	}
+	if target, ok := ActiveCompositeTargetFromContext(ctx); ok && !compositeTargetAllowsAccount(target, account) {
+		return binding
+	}
 	model := strings.TrimSpace(publicModel)
 	if original, ok := RequestedPublicModelFromContext(ctx); ok {
 		binding.PublicModel = original
@@ -426,16 +429,24 @@ func ResolveAccountModelBinding(ctx context.Context, account *Account, publicMod
 	if resolved, ok := ResolvedUpstreamModelFromContext(ctx); ok {
 		model = resolved
 	}
-	if source, ok := CompositeRouteSourceFromContext(ctx); ok {
-		binding.RouteSource = source
-	}
 	if forward, ok := openAIForwardModelFromContext(ctx); ok {
 		model = forward.model
 		options.Compact = options.Compact || forward.useCompactModelMapping
 	}
+	trustedTargetModel := false
+	if source, ok := CompositeRouteSourceFromContext(ctx); ok {
+		binding.RouteSource = source
+		if target, selected := compositeSelectedTargetFromContext(ctx); selected {
+			channels, groupID := plannedCompositeTargetChannels(ctx)
+			if channels != nil || explicitCompositeTargetModel(ctx, target, binding.PublicModel) != "" {
+				model = compositeTargetForwardModel(ctx, &target, ChannelMappingResult{}, binding.PublicModel, channels, groupID)
+				trustedTargetModel = model != binding.PublicModel
+			}
+		}
+	}
 	selection := account.restrictedPublicModels()
 	if selection != nil {
-		options.allowInternalModel = accountContextRewritesModel(ctx, model, binding.PublicModel)
+		options.allowInternalModel = trustedTargetModel || accountContextRewritesModel(ctx, model, binding.PublicModel)
 		if !selection.allows(account, model, options.allowInternalModel) {
 			return binding
 		}

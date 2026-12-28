@@ -233,6 +233,50 @@ func BenchmarkAttemptSSEWrite(b *testing.B) {
 	}
 }
 
+func TestGatewayTerminalDeclinesReplayForUncertainSubmission(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		status    int
+		err       error
+		retryHint string
+	}{
+		{"lost response", 0, io.EOF, "false"},
+		{"timeout", 0, context.DeadlineExceeded, "false"},
+		{"rate limited", http.StatusTooManyRequests, nil, ""},
+		{"upstream failure", http.StatusServiceUnavailable, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, rec := newHelperTestContext(http.MethodPost, "/v1/responses")
+			defer installAttemptBudget(c)()
+			finish, err := service.BeginGenerationAttempt(c.Request.Context(), 7)
+			require.NoError(t, err)
+			finish(tc.status, tc.err)
+			h := &OpenAIGatewayHandler{}
+			require.True(t, h.ensureForwardErrorResponse(c, false))
+			resp := rec.Result()
+			defer resp.Body.Close()
+			require.Equal(t, http.StatusBadGateway, resp.StatusCode)
+			require.Equal(t, tc.retryHint, resp.Header.Get("X-Should-Retry"))
+			require.Contains(t, rec.Body.String(), "Upstream request failed")
+		})
+	}
+}
+
+func TestTerminalRetryHintRetainsEarlierUnknownAttempt(t *testing.T) {
+	c, rec := newHelperTestContext(http.MethodPost, "/v1/responses")
+	defer installAttemptBudget(c)()
+	ctx := c.Request.Context()
+	service.ConfigureAttemptBudget(ctx, 1)
+	first, err := service.BeginGenerationAttempt(ctx, 1)
+	require.NoError(t, err)
+	second, err := service.BeginGenerationAttempt(ctx, 2)
+	require.NoError(t, err)
+	first(0, io.EOF)
+	second(http.StatusTooManyRequests, nil)
+	require.True(t, (&OpenAIGatewayHandler{}).ensureForwardErrorResponse(c, false))
+	require.Equal(t, "false", rec.Header().Get("X-Should-Retry"))
+}
+
 func TestAttemptLifecycleNativeJSONOnce(t *testing.T) {
 	c, rec := newHelperTestContext(http.MethodPost, "/v1/messages")
 	defer installAttemptBudget(c)()

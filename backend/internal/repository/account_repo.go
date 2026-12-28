@@ -2418,26 +2418,41 @@ func (r *accountRepository) ListSchedulableCapacityByGroupIDs(ctx context.Contex
 		return rows, nil
 	}
 
+	// An account can belong to many groups. Read its limits once before
+	// expanding memberships so the model catalog never travels with each row.
 	rows, err := r.sql.QueryContext(ctx, `
-		SELECT
-			ag.group_id,
-			a.id AS account_id,
-			a.concurrency,
-			COALESCE(a.extra, '{}'::jsonb)::text AS extra,
-			a.session_window_start,
-			a.session_window_end,
-			COALESCE(a.session_window_status, '') AS session_window_status
-		FROM account_groups ag
-		JOIN accounts a ON a.id = ag.account_id
-		WHERE ag.group_id = ANY($1)
-			AND a.deleted_at IS NULL
-			AND a.status = $2
-			AND a.schedulable = TRUE
-			AND (a.temp_unschedulable_until IS NULL OR a.temp_unschedulable_until <= $3)
-			AND (a.expires_at IS NULL OR a.expires_at > $3 OR a.auto_pause_on_expired = FALSE)
-			AND (a.overload_until IS NULL OR a.overload_until <= $3)
-			AND (a.rate_limit_reset_at IS NULL OR a.rate_limit_reset_at <= $3)
-		ORDER BY ag.group_id ASC, ag.priority ASC, a.priority ASC, a.id ASC
+		WITH memberships AS (
+			SELECT ag.group_id, ag.account_id, ag.priority, g.platform, g.account_type
+			FROM account_groups ag
+			JOIN groups g ON g.id = ag.group_id
+			WHERE ag.group_id = ANY($1) AND g.deleted_at IS NULL
+		), capacity AS MATERIALIZED (
+			SELECT a.id, a.type, a.priority, a.concurrency,
+				jsonb_strip_nulls(jsonb_build_object(
+					'max_sessions', a.extra->'max_sessions',
+					'session_idle_timeout_minutes', a.extra->'session_idle_timeout_minutes',
+					'base_rpm', a.extra->'base_rpm'
+				))::text AS limits,
+				a.session_window_start, a.session_window_end,
+				COALESCE(a.session_window_status, '') AS session_window_status
+			FROM accounts a
+			WHERE a.id IN (SELECT account_id FROM memberships)
+				AND a.deleted_at IS NULL
+				AND a.status = $2
+				AND a.schedulable = TRUE
+				AND (a.temp_unschedulable_until IS NULL OR a.temp_unschedulable_until <= $3)
+				AND (a.expires_at IS NULL OR a.expires_at > $3 OR a.auto_pause_on_expired = FALSE)
+				AND (a.overload_until IS NULL OR a.overload_until <= $3)
+				AND (a.rate_limit_reset_at IS NULL OR a.rate_limit_reset_at <= $3)
+		)
+		SELECT m.group_id, a.id AS account_id, a.concurrency, a.limits,
+			a.session_window_start, a.session_window_end, a.session_window_status
+		FROM memberships m
+		JOIN capacity a ON a.id = m.account_id
+		WHERE (m.account_type = '' AND m.platform NOT IN ('bedrock', 'vertex'))
+			OR ((m.platform = 'bedrock' OR m.account_type = 'bedrock') AND a.type = 'bedrock')
+			OR ((m.platform = 'vertex' OR m.account_type = 'service_account') AND a.type = 'service_account')
+		ORDER BY m.group_id ASC, m.priority ASC, a.priority ASC, a.id ASC
 	`, pq.Array(groupIDs), service.StatusActive, time.Now())
 	if err != nil {
 		return nil, err
@@ -2694,10 +2709,13 @@ func (r *accountRepository) queryCatalogAccounts(ctx context.Context, id int64, 
 	rows, err := r.sql.QueryContext(ctx, `SELECT a.id, a.platform, a.type, a.status, a.schedulable,
  a.parent_account_id, a.expires_at, a.auto_pause_on_expired, a.temp_unschedulable_until, a.workspace_id, a.proxy_id, a.proxy_group_id,
  COALESCE((SELECT jsonb_object_agg(key,value) FROM jsonb_each(CASE WHEN jsonb_typeof(a.credentials) = 'object' THEN a.credentials ELSE '{}'::jsonb END)
- WHERE key IN ('model_mapping','compact_model_mapping','api_protocol','account_mode','base_url','aws_region','aws_force_global','protocol_rules','api_base_urls','openai_capabilities') OR (a.platform = 'workbuddy' AND key IN ('site','domain'))), '{}'::jsonb),
+ WHERE key IN ('model_mapping','compact_model_mapping','api_protocol','account_mode','base_url','aws_region','aws_force_global','protocol_rules','api_base_urls','openai_capabilities')
+ OR (key IN ('region','location','vertex_location','vertex_region','provider','vendor') AND jsonb_typeof(value) = 'string')
+ OR (a.platform = 'workbuddy' AND key IN ('site','domain'))), '{}'::jsonb),
  COALESCE((SELECT jsonb_object_agg(key,value) FROM jsonb_each(CASE WHEN jsonb_typeof(a.extra) = 'object' THEN a.extra ELSE '{}'::jsonb END)
  WHERE key IN ('upstream_model_catalog','upstream_model_catalog_state','upstream_model_allowlist','upstream_model_metadata','model_availability',
- 'hosted_bedrock_runtime','mixed_scheduling','anthropic_passthrough','openai_passthrough','openai_oauth_passthrough','openai_responses_supported','openai_responses_mode')), '{}'::jsonb)`+groupProjection+`
+ 'hosted_bedrock_runtime','mixed_scheduling','anthropic_passthrough','openai_passthrough','openai_oauth_passthrough','openai_responses_supported','openai_responses_mode')
+ OR (key IN ('region','provider','vendor') AND jsonb_typeof(value) = 'string')), '{}'::jsonb)`+groupProjection+`
  FROM accounts a WHERE `+workspacePredicate(ctx, "a.workspace_id")+` AND a.deleted_at IS NULL AND (
  (($1::bigint <> 0 AND a.id = $1) OR ($1::bigint = 0 AND a.status = 'active'`+schedulingPredicate+`
  AND (cardinality($2::text[]) = 0 OR a.platform = ANY($2::text[])

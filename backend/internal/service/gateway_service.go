@@ -1650,38 +1650,43 @@ func (s *GatewayService) resolveCompositeModelOwnership(ctx context.Context, gro
 		}
 	}
 
-	accounts, err := s.accountRepo.ListSchedulableByGroupID(ctx, groupID)
+	// Ownership is a declaration, not a health check. A temporarily unavailable
+	// owner must not hand an alias to another platform or the name detector.
+	var accounts []Account
+	var err error
+	if reader, ok := s.accountRepo.(ModelCatalogAccountRepository); ok {
+		accounts, err = s.catalogAccountsForScope(ctx, reader, &groupID, domain.ConcretePlatforms())
+	} else {
+		accounts, err = s.accountRepo.ListSchedulableByGroupID(ctx, groupID)
+	}
 	if err != nil {
 		return CompositeModelOwnership{}, err
 	}
 
-	platforms := make(map[CompositeModelOwnership]struct{})
+	ownership := compositeOwnershipFromAccounts(accounts, model)
+	if s.modelsListCache != nil && versionErr == nil {
+		s.modelsListCache.Set(cacheKey, ownership, s.modelsListCacheTTL)
+	}
+	return ownership, nil
+}
+
+func compositeOwnershipFromAccounts(accounts []Account, model string) CompositeModelOwnership {
+	var owner CompositeModelOwnership
 	for _, account := range accounts {
 		platform := domain.CanonicalPlatform(strings.TrimSpace(account.Platform))
 		if !isConcreteRequestPlatform(platform) || !explicitModelMappingClaims(account, model) {
 			continue
 		}
-		accountType := ""
+		candidate := CompositeModelOwnership{TargetPlatform: platform, Matched: true}
 		if account.IsBedrock() || account.IsVertexServiceAccount() {
-			accountType = account.Type
+			candidate.AccountType = account.Type
 		}
-		platforms[CompositeModelOwnership{TargetPlatform: platform, AccountType: accountType}] = struct{}{}
-	}
-
-	ownership := CompositeModelOwnership{}
-	if len(platforms) == 1 {
-		for identity := range platforms {
-			ownership = identity
+		if owner.Matched && owner != candidate {
+			return CompositeModelOwnership{Ambiguous: true}
 		}
-		ownership.Matched = true
-	} else if len(platforms) > 1 {
-		ownership.Ambiguous = true
+		owner = candidate
 	}
-
-	if s.modelsListCache != nil && versionErr == nil {
-		s.modelsListCache.Set(cacheKey, ownership, s.modelsListCacheTTL)
-	}
-	return ownership, nil
+	return owner
 }
 
 func explicitModelMappingClaims(account Account, model string) bool {

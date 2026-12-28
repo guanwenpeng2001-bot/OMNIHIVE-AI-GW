@@ -3,6 +3,7 @@ package cursor
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -70,8 +71,9 @@ func parseRunVariant(slug string) runVariant {
 // Exact legacy slugs pass through when no options are given. Picker IDs and
 // aliases select medium effort, nearest available rank (ties prefer higher).
 // Fast selects an explicit transport tier. Thinking suffixes are a selection
-// dimension only when the picker exposes them; their absence says nothing
-// about a model's intrinsic reasoning support (e.g. Composer and Grok).
+// dimension when the picker exposes them. Known Sonnet spellings require a
+// thinking slug when explicitly enabled. Other models may reason without a
+// thinking suffix (e.g. Composer and Grok).
 func ResolveModelVariant(requested string, options RunOptions, catalog []AvailableModel) (string, error) {
 	requested = strings.TrimSpace(requested)
 	if options.Effort != "" && NormalizeEffort(options.Effort) == "" {
@@ -81,135 +83,175 @@ func ResolveModelVariant(requested string, options RunOptions, catalog []Availab
 		catalog = ProtocolVariantModels()
 	}
 	requestedVariant := parseRunVariant(requested)
+	var inferred []string
 	for _, model := range catalog {
-		matches := requested == model.ID || requested == model.RunSlug
-		exact := ""
-		for _, alias := range model.Aliases {
-			matches = matches || requested == alias
-		}
-		variants := model.LegacySlugs
-		if len(variants) == 0 {
-			slug := model.RunSlug
-			if slug == "" {
-				slug = model.ID
+		variants := modelRunSlugs(model)
+		exact := slices.Contains(variants, requested)
+		if !exact && requested != model.ID && requested != model.RunSlug && !slices.Contains(model.Aliases, requested) {
+			// Look for a catalog-declared name or exact slug before inferring a suffix.
+			family := requestedVariant.family
+			if inferred == nil && family != requested &&
+				(family == model.ID || slices.Contains(model.Aliases, family) ||
+					slices.ContainsFunc(variants, func(slug string) bool { return family == parseRunVariant(slug).family })) {
+				inferred = variants
 			}
-			variants = []string{slug}
-		}
-		for _, slug := range variants {
-			if requested == slug {
-				matches = true
-				exact = slug
-			}
-		}
-		if !matches {
-			for _, slug := range variants {
-				if requestedVariant.family == parseRunVariant(slug).family && requestedVariant.family != requested {
-					matches = true
-					break
-				}
-			}
-			for _, alias := range model.Aliases {
-				if requestedVariant.family == alias && requestedVariant.family != requested {
-					matches = true
-				}
-			}
-			if requestedVariant.family == model.ID && requestedVariant.family != requested {
-				matches = true
-			}
-			if matches {
-				if options.Effort == "" {
-					options.Effort = requestedVariant.effort
-				}
-				if requestedVariant.fast && options.Fast == nil {
-					flag := true
-					options.Fast = &flag
-				}
-				if requestedVariant.thinking && options.Thinking == nil {
-					flag := true
-					options.Thinking = &flag
-				}
-			}
-		}
-		if !matches {
 			continue
 		}
-		if exact != "" && requested != model.ID && options.Effort == "" && options.MaxEffort == "" && options.Fast == nil && options.Thinking == nil {
-			return exact, nil
-		}
-		if exact != "" && requested != model.ID {
-			if options.Effort == "" {
-				options.Effort = requestedVariant.effort
+		selection := options
+		if exact && requested != model.ID {
+			if options == (RunOptions{}) {
+				return requested, nil
 			}
-			if options.Fast == nil {
-				flag := requestedVariant.fast
-				options.Fast = &flag
-			}
-			if options.Thinking == nil {
-				flag := requestedVariant.thinking
-				options.Thinking = &flag
-			}
+			selection = optionsForRunSlug(options, requestedVariant, true)
 		}
-		desired := NormalizeEffort(options.Effort)
-		if desired == "" {
-			desired = "medium"
-		}
-		best := ""
-		bestScore := 10000
-		bestRank := -1
-		hasThinking := false
-		for _, slug := range variants {
-			if parseRunVariant(slug).thinking {
-				hasThinking = true
-				break
-			}
-		}
-		for _, slug := range variants {
-			variant := parseRunVariant(slug)
-			// none is not a request for the nearest positive effort. An explicit
-			// thinking dimension can identify an off variant independently of its
-			// effort label. A suffix-free slug with no effort remains unknown and
-			// must not become a capability-based routing prohibition.
-			if desired == "none" || (options.Thinking != nil && !*options.Thinking) {
-				if variant.thinking || (variant.effort != "" && variant.effort != "none" && !hasThinking) {
-					continue
+		if options.Thinking != nil && *options.Thinking && (exact || requested == model.ID || requested == model.RunSlug) {
+			if siblings, known := knownSonnetPickerVariants(requestedVariant.family, catalog); known {
+				selection = optionsForRunSlug(selection, requestedVariant, false)
+				if len(siblings) > 0 {
+					variants = siblings
 				}
-			}
-			if ceiling := NormalizeEffort(options.MaxEffort); ceiling != "" && variant.effort != "" && effortRank(variant.effort) > effortRank(ceiling) {
-				continue
-			}
-			if options.Fast != nil && variant.fast != *options.Fast {
-				continue
-			}
-			if options.Thinking != nil && hasThinking && variant.thinking != *options.Thinking {
-				continue
-			}
-			rank := effortRank(variant.effort)
-			distance := rank - effortRank(desired)
-			if distance < 0 {
-				distance = -distance
-			}
-			score := distance * 4
-			if options.Fast == nil && variant.fast {
-				score++
-			}
-			if options.Thinking == nil {
-				preferredThinking := options.Effort != ""
-				if variant.thinking != preferredThinking {
-					score++
-				}
-			}
-			if score < bestScore || score == bestScore && rank > bestRank {
-				best = slug
-				bestScore = score
-				bestRank = rank
+				return selectRunVariant(requested, selection, variants, true)
 			}
 		}
-		if best == "" {
-			return "", fmt.Errorf("%w: unsupported variant for model %q", ErrVariantUnavailable, requested)
+		slug, err := selectRunVariant(requested, selection, variants, false)
+		if err != nil && exact && (options.Fast != nil || options.Thinking != nil || exceedsEffortCeiling(requestedVariant.effort, options.MaxEffort)) {
+			// A picker can publish speed and effort variants on separate rows.
+			siblings := splitPickerVariants(requestedVariant, options, catalog)
+			fallback := optionsForRunSlug(options, requestedVariant, false)
+			if fallback.Fast == nil {
+				fallback.Fast = &requestedVariant.fast
+			}
+			return selectRunVariant(requested, fallback, siblings, true)
 		}
-		return best, nil
+		return slug, err
+	}
+	if variants, _ := knownSonnetPickerVariants(requestedVariant.family, catalog); len(variants) > 0 {
+		return selectRunVariant(requested, optionsForRunSlug(options, requestedVariant, false), variants, true)
+	}
+	if inferred != nil {
+		return selectRunVariant(requested, optionsForRunSlug(options, requestedVariant, false), inferred, false)
 	}
 	return "", fmt.Errorf("%w: unknown model %q", ErrVariantUnavailable, requested)
+}
+
+func modelRunSlugs(model AvailableModel) []string {
+	if len(model.LegacySlugs) > 0 {
+		return model.LegacySlugs
+	}
+	if model.RunSlug != "" {
+		return []string{model.RunSlug}
+	}
+	return []string{model.ID}
+}
+
+func optionsForRunSlug(options RunOptions, variant runVariant, exact bool) RunOptions {
+	if options.Effort == "" {
+		options.Effort = variant.effort
+	}
+	if options.Fast == nil && (exact || variant.fast) {
+		options.Fast = &variant.fast
+	}
+	if options.Thinking == nil && (exact || variant.thinking) {
+		options.Thinking = &variant.thinking
+	}
+	return options
+}
+
+func knownSonnetPickerVariants(family string, catalog []AvailableModel) ([]string, bool) {
+	for _, names := range sonnetPickerSpellings {
+		if family != names.id && family != names.runStem {
+			continue
+		}
+		// Match only Run slugs from the supplied catalog or its offline fallback.
+		var variants []string
+		for _, model := range catalog {
+			for _, slug := range modelRunSlugs(model) {
+				family := parseRunVariant(slug).family
+				if family == names.id || family == names.runStem {
+					variants = append(variants, slug)
+				}
+			}
+		}
+		return variants, true
+	}
+	return nil, false
+}
+
+func splitPickerVariants(requested runVariant, options RunOptions, catalog []AvailableModel) []string {
+	var variants []string
+	for _, model := range catalog {
+		for _, slug := range modelRunSlugs(model) {
+			variant := parseRunVariant(slug)
+			if variant.family == requested.family && (requested.effort == "" || variant.effort != "") &&
+				strings.HasPrefix(slug, "cursor-") == strings.HasPrefix(requested.slug, "cursor-") &&
+				(options.Thinking != nil || variant.thinking == requested.thinking) {
+				variants = append(variants, slug)
+			}
+		}
+	}
+	return variants
+}
+
+func exceedsEffortCeiling(effort, maxEffort string) bool {
+	ceiling := NormalizeEffort(maxEffort)
+	return ceiling != "" && effort != "" && effortRank(effort) > effortRank(ceiling)
+}
+
+func selectRunVariant(requested string, options RunOptions, variants []string, requireThinking bool) (string, error) {
+	desired := NormalizeEffort(options.Effort)
+	if desired == "" {
+		desired = "medium"
+	}
+	best := ""
+	bestScore := 10000
+	bestRank := -1
+	hasThinking := slices.ContainsFunc(variants, func(slug string) bool { return parseRunVariant(slug).thinking })
+	for _, slug := range variants {
+		variant := parseRunVariant(slug)
+		// none is not a request for the nearest positive effort. An explicit
+		// thinking dimension can identify an off variant independently of its
+		// effort label. A suffix-free slug with no effort remains unknown and
+		// must not become a capability-based routing prohibition.
+		if desired == "none" || (options.Thinking != nil && !*options.Thinking) {
+			if variant.thinking || (variant.effort != "" && variant.effort != "none" && !hasThinking) {
+				continue
+			}
+		}
+		if exceedsEffortCeiling(variant.effort, options.MaxEffort) {
+			continue
+		}
+		if options.Fast != nil && variant.fast != *options.Fast {
+			continue
+		}
+		if options.Thinking != nil && variant.thinking != *options.Thinking &&
+			(hasThinking || requireThinking && *options.Thinking) {
+			continue
+		}
+		rank := effortRank(variant.effort)
+		distance := rank - effortRank(desired)
+		if distance < 0 {
+			distance = -distance
+		}
+		score := distance * 4
+		if options.Fast == nil && variant.fast {
+			score++
+		}
+		if options.Thinking == nil {
+			preferredThinking := options.Effort != ""
+			if variant.thinking != preferredThinking {
+				score++
+			}
+		}
+		if score < bestScore || score == bestScore && rank > bestRank {
+			best = slug
+			bestScore = score
+			bestRank = rank
+		}
+	}
+	if best == "" {
+		return "", fmt.Errorf("%w: unsupported variant for model %q", ErrVariantUnavailable, requested)
+	}
+	return best, nil
 }
 
 // ModelReasoningLevels returns only effort values observed in picker variants.

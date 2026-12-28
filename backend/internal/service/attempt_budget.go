@@ -30,6 +30,16 @@ var ErrAttemptBudgetExhausted = errors.New("generation attempt budget exhausted"
 var ErrResponseCommitted = errors.New("downstream response committed; generation replay forbidden")
 var ErrAttemptOutcomeUnknown = errors.New("upstream submission outcome unknown; generation replay forbidden")
 
+// UpstreamSendError preserves evidence about the entire send, including
+// connection attempts retried within one HTTP round trip.
+type UpstreamSendError struct {
+	Cause  error
+	Unsent bool
+}
+
+func (e *UpstreamSendError) Error() string { return e.Cause.Error() }
+func (e *UpstreamSendError) Unwrap() error { return e.Cause }
+
 var errWrittenRequestTimeout = errors.New("written generation timed out before response headers")
 
 type attemptBudgetKey struct{}
@@ -508,6 +518,22 @@ func CheckAttemptBudget(ctx context.Context) error {
 	return ctx.Err()
 }
 
+// HasUnknownAcceptance includes unresolved earlier attempts in this turn.
+// A replacement failing before send cannot resolve the first submission.
+func (b *AttemptBudget) HasUnknownAcceptance() bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, record := range b.attempts {
+		if record.Turn == b.turn && generationAcceptance(record.Outcome, record.Status) == attempt.Unknown {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *AttemptBudget) Snapshot() []AttemptRecord {
 	if b == nil {
 		return nil
@@ -526,6 +552,21 @@ func (b *AttemptBudget) Snapshot() []AttemptRecord {
 func BeginGenerationAttempt(ctx context.Context, accountID int64) (func(int, error), error) {
 	finish, _, err := beginGenerationAttempt(ctx, accountID, false)
 	return finish, err
+}
+
+// Plain EOF, timeout and reset errors can also occur after a provider accepts
+// the POST. Only a transport with positive pre-write evidence may release TPM
+// and permit a replacement under the remaining attempt budget.
+func generationRequestUnsent(err error) bool {
+	var send *UpstreamSendError
+	if errors.As(err, &send) {
+		return send.Unsent
+	}
+	var networkError *net.OpError
+	var connect *ProxyConnectFailure
+	var handshake *ProxyTLSHandshakeFailure
+	return errors.As(err, &connect) || errors.As(err, &handshake) ||
+		(errors.As(err, &networkError) && networkError.Op == "dial")
 }
 
 func beginGenerationAttempt(ctx context.Context, accountID int64, ws bool) (func(int, error), *AttemptRecord, error) {
@@ -610,7 +651,10 @@ func beginGenerationAttempt(ctx context.Context, accountID int64, ws bool) (func
 	var once sync.Once
 	return func(status int, err error) {
 		once.Do(func() {
-			plan.finishTPMSend(tpmSequence, err)
+			unsent := status == 0 && err != nil && generationRequestUnsent(err)
+			if unsent {
+				plan.releaseUnsentTPM(tpmSequence)
+			}
 			if b != nil {
 				outcome := "unknown"
 				if err == nil && status >= 400 {
@@ -627,8 +671,6 @@ func beginGenerationAttempt(ctx context.Context, accountID int64, ws bool) (func
 					record.Outcome = outcome
 				}
 				if err != nil {
-					var networkError *net.OpError
-					unsent := errors.As(err, &networkError) && networkError.Op == "dial"
 					if unsent {
 						if b.pendingWS == record {
 							b.pendingWS = nil

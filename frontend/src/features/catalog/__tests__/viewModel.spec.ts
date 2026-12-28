@@ -136,6 +136,38 @@ describe('toCatalogModelVM 3-axis projection', () => {
     expect(adminVm.origin.kinds).toContain('channel_published')
   })
 
+  it('keeps the connected badge for a published legacy live model while explaining key permissions', () => {
+    const summary = baseSummary({
+      availability_state: 'live',
+      availability: {
+        state: 'requires_scope',
+        publication: 'published',
+        access: 'requires_scope',
+        reason: 'scope_required'
+      }
+    })
+
+    const zh = toCatalogModelVM(summary, null, { isZh: true, perspective: 'public' })
+    expect(zh.availability.badge?.state).toBe('live')
+    expect(zh.availability.isCallable).toBe(true)
+    expect(zh.availability.summarySentence).toContain('项目')
+    expect(zh.availability.summarySentence).toContain('密钥')
+    expect(zh.availability.summarySentence).toContain('权限')
+    expect(zh.availability.summarySentence).not.toContain('直接调用')
+    expect(zh.availability.summarySentence).not.toContain('登录')
+
+    const en = toCatalogModelVM(summary, null, { isZh: false, perspective: 'public' })
+    expect(en.availability.badge?.state).toBe('live')
+    expect(en.availability.summarySentence).toMatch(/project.*key.*permission/i)
+    expect(en.availability.summarySentence).not.toContain('Sign in')
+  })
+
+  it('keeps the original public message when a live response does not require scope', () => {
+    const summary = baseSummary({ availability: { state: 'live', publication: 'published', access: 'allowed' } })
+    const vm = toCatalogModelVM(summary, null, { isZh: true, perspective: 'public' })
+    expect(vm.availability.summarySentence).toBe('可使用 API 密钥直接调用。')
+  })
+
   it('distinguishes catalog_only, unavailable, varies, partial, unknown billing reasons, and error states cleanly', () => {
     const platformOnly = toCatalogModelVM(
       baseSummary({

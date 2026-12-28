@@ -146,6 +146,25 @@ func TestProxyGroupTLSAlternateDoesNotMutateIneligibleOperations(t *testing.T) {
 	}
 }
 
+func TestProxyAlternatePreparationPreservesSendEvidence(t *testing.T) {
+	r, _, _, account := runtimeFixture()
+	account, target, err := r.ApplyEgress(t.Context(), account)
+	require.NoError(t, err)
+	repo := &tpmBoundaryRepository{}
+	ctx, cancel := WithAttemptBudget(WithGatewayRequestPlan(t.Context(), boundaryTPMPlan(repo, "alternate")), 2, time.Minute)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://provider.invalid/generate", strings.NewReader("{}"))
+	require.NoError(t, err)
+	rebuildErr := errors.New("body factory failed")
+	req.GetBody = func() (io.ReadCloser, error) { return nil, rebuildErr }
+	base := &egressRecordingUpstream{fail: &ProxyTLSHandshakeFailure{Cause: io.EOF}}
+	_, err = generationDo(accountHTTPUpstream(base, account), req, target.URL, account.ID, 1)
+	require.ErrorIs(t, err, rebuildErr)
+	require.Len(t, base.urls, 1)
+	require.Equal(t, []int{1}, repo.releases)
+	require.NoError(t, CheckAttemptBudget(ctx))
+}
+
 func TestProxyGroupTLSAlternateRespectsConcurrentWinnerAndFallback(t *testing.T) {
 	for _, scenario := range []string{"concurrent winner", "no fallback", "failed backup", "direct fallback", "second failure"} {
 		t.Run(scenario, func(t *testing.T) {

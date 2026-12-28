@@ -94,7 +94,7 @@ func (u *groupAccountUpstream) do(req *http.Request, _ string, send func(*http.R
 	}
 	if proxyOwnFailure {
 		if reportErr := state.runtime.ReportTransportFailure(req.Context(), *u.account.ProxyGroupID, egressBindingAccountID(u.account), state.target.ProxyID, err); reportErr != nil {
-			return nil, reportErr
+			return nil, &UpstreamSendError{Cause: reportErr, Unsent: true}
 		}
 	}
 	// A transport may have consumed the body while failing to connect. Replay
@@ -109,7 +109,7 @@ func (u *groupAccountUpstream) do(req *http.Request, _ string, send func(*http.R
 	if req.GetBody != nil {
 		body, bodyErr := req.GetBody()
 		if bodyErr != nil {
-			return nil, bodyErr
+			return nil, &UpstreamSendError{Cause: bodyErr, Unsent: true}
 		}
 		retry.Body = body
 	}
@@ -126,7 +126,7 @@ func (u *groupAccountUpstream) do(req *http.Request, _ string, send func(*http.R
 			if retry.Body != nil {
 				_ = retry.Body.Close()
 			}
-			return nil, deleteErr
+			return nil, &UpstreamSendError{Cause: deleteErr, Unsent: true}
 		}
 	}
 	target, resolveErr := state.runtime.resolveExcluding(req.Context(), u.account, state.target.ProxyID, routeFailure && !proxyOwnFailure)
@@ -137,7 +137,7 @@ func (u *groupAccountUpstream) do(req *http.Request, _ string, send func(*http.R
 		if routeFailure || resolveErr == nil {
 			return response, err
 		}
-		return nil, resolveErr
+		return nil, &UpstreamSendError{Cause: resolveErr, Unsent: true}
 	}
 	state.target = target
 	return send(retry, target.URL)

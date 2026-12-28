@@ -316,9 +316,13 @@ function resolveAvailabilityAxis(
   // Public listings cannot infer whether a particular customer has access.
   const unresolvedPublicAccess = perspective === 'public' && state === 'requires_scope'
   const badge = unresolvedPublicAccess ? null : buildAvailabilityBadge(state, copy)
-  const summarySentence = unresolvedPublicAccess
-    ? (isZh ? '登录后查看账号可用的模型。' : 'Sign in to see models available to your account.')
-    : buildAvailabilitySentence(state, rawReason, copy)
+  const publishedNeedsScope = perspective === 'public' && state === 'live' &&
+    String(summary.availability?.state ?? '').trim().toLowerCase() === 'requires_scope'
+  const summarySentence = publishedNeedsScope
+    ? (isZh ? '实际可用性取决于项目 API 密钥的权限。' : 'Availability depends on your project API key permissions.')
+    : unresolvedPublicAccess
+      ? (isZh ? '登录后查看账号可用的模型。' : 'Sign in to see models available to your account.')
+      : buildAvailabilitySentence(state, rawReason, copy)
 
   return {
     state,
