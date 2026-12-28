@@ -287,6 +287,7 @@ let abortController: AbortController | null = null; let exportAbortController: A
 let chartReqSeq = 0
 let statsReqSeq = 0
 let modelStatsReqSeq = 0
+let errorReqSeq = 0
 const exportProgress = reactive({ show: false, progress: 0, current: 0, total: 0, estimatedTime: '' })
 const cleanupDialogVisible = ref(false)
 // Balance history modal state
@@ -306,9 +307,11 @@ const breakdownFilters = computed(() => {
   return breakdownQuery
 })
 
-const modelNameOptions = computed(() =>
-  Array.from(new Set(requestedModelStats.value.map((m) => m.model).filter(Boolean))).sort()
-)
+const modelNameOptions = computed(() => {
+  const names = requestedModelStats.value.map(row => row.model)
+  if (activeTab.value === 'errors') names.push(...errRows.value.map(row => row.requested_model?.trim() || row.model))
+  return Array.from(new Set(names.filter(Boolean))).sort()
+})
 
 const handleUserClick = async (userId: number) => {
   try {
@@ -619,7 +622,7 @@ const applyFilters = () => {
   if (activeTab.value === 'errors') {
     loadAdminErrors()
   } else {
-    errRows.value = []
+    clearErrorResults()
   }
 }
 const refreshData = () => {
@@ -925,6 +928,7 @@ const rankingMounted = ref(false)
 const rankingRef = ref<InstanceType<typeof UserTokenRanking> | null>(null)
 
 const switchTab = (tab: DetailTab) => {
+  if (tab !== 'errors' && errLoading.value) clearErrorResults()
   activeTab.value = tab
   if (tab === 'errors' && errRows.value.length === 0 && !opsDisabled.value) loadAdminErrors()
   if (tab === 'ranking') rankingMounted.value = true
@@ -943,11 +947,19 @@ const selectedErrorId = ref<number | null>(null)
 // 错误请求页签依赖运维监控；OPS_DISABLED 时展示真实原因与配置入口（用量明细不受影响）。
 const opsDisabled = ref(false)
 
+const clearErrorResults = () => {
+  errorReqSeq++
+  errLoading.value = false
+  errRows.value = []
+  errTotal.value = 0
+}
+
 // 注意：'YYYY-MM-DDT00:00:00' 无时区后缀，按本地时区解析后再转 UTC——与页面其它日期处理语义一致，刻意如此，勿改成 'T00:00:00Z'
 const toRFC3339 = (d: string | undefined, endOfDay = false): string | undefined =>
   d ? new Date(d + (endOfDay ? 'T23:59:59.999' : 'T00:00:00')).toISOString() : undefined
 
 const loadAdminErrors = async () => {
+  const seq = ++errorReqSeq
   errLoading.value = true
   try {
     const resp = await listErrorLogs({
@@ -967,10 +979,12 @@ const loadAdminErrors = async () => {
       sort_by: errSortBy.value,
       sort_order: errSortOrder.value,
     })
+    if (seq !== errorReqSeq) return
     errRows.value = resp.items
     errTotal.value = resp.total
     opsDisabled.value = false
   } catch (error) {
+    if (seq !== errorReqSeq) return
     if (extractApiErrorCode(error) === 'OPS_DISABLED') {
       opsDisabled.value = true
       errRows.value = []
@@ -980,7 +994,7 @@ const loadAdminErrors = async () => {
     console.error('Failed to load admin errors:', error)
     appStore.showError(t('usage.errors.failedToLoad'))
   } finally {
-    errLoading.value = false
+    if (seq === errorReqSeq) errLoading.value = false
   }
 }
 
@@ -1017,6 +1031,7 @@ onMounted(() => {
   document.addEventListener('click', handleColumnClickOutside)
 })
 onUnmounted(() => {
+  errorReqSeq++
   chartReqSeq++
   statsReqSeq++
   modelStatsReqSeq++

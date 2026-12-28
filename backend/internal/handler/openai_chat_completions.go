@@ -435,15 +435,7 @@ func (h *OpenAIGatewayHandler) chatCompletions(c *gin.Context, native service.Qi
 						failoverClientGone(c)
 						return
 					case attempt.Stop:
-						if attempts.transportBudgetDenied(decision, failoverErr, stop) {
-							h.ensureForwardErrorResponse(c, streamStarted)
-							return
-						}
-						exhaustedErr := attempts.LastFailoverErr
-						if exhaustedErr == nil {
-							exhaustedErr = failoverErr
-						}
-						h.handleFailoverExhausted(c, exhaustedErr, streamStarted)
+						h.handleOpenAIRequestStop(c, &attempts, decision, failoverErr, stop, streamStarted)
 						return
 					case attempt.RetrySame:
 						continue

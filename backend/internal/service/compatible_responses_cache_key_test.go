@@ -233,6 +233,43 @@ func TestCommandCodeMessagesToResponses_InjectsIsolatedPromptCacheKeyForNonGPT(t
 	require.Equal(t, generateSessionUUID(k1), upstream.requests[0].Header.Get("session_id"))
 }
 
+func TestCommandCodeIndependentRequestsWithTheSamePrompt(t *testing.T) {
+	const model = "deepseek/deepseek-v4.1-flash"
+	for _, path := range []string{"/v1/chat/completions", "/v1/responses", "/v1/messages"} {
+		t.Run(path, func(t *testing.T) {
+			upstream := &httpUpstreamRecorder{responses: []*http.Response{
+				okResponsesSSEResponse(model), okResponsesSSEResponse(model),
+			}}
+			svc := openCodeSessionTestService()
+			svc.httpUpstream = upstream
+			account := commandCodeResponsesTestAccount()
+			body := []byte(`{"model":"deepseek/deepseek-v4.1-flash","max_tokens":64,"messages":[{"role":"user","content":"hello"}],"stream":false}`)
+			if path == "/v1/responses" {
+				body = []byte(`{"model":"deepseek/deepseek-v4.1-flash","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}],"stream":true}`)
+			}
+			for range 2 {
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
+				c.Request.Header.Set("Content-Type", "application/json")
+				c.Set("api_key", &APIKey{ID: 7})
+				var err error
+				switch path {
+				case "/v1/messages":
+					_, err = svc.ForwardAsAnthropic(t.Context(), c, account, body, "", "")
+				case "/v1/responses":
+					_, err = svc.Forward(t.Context(), c, account, body)
+				default:
+					_, err = svc.ForwardAsChatCompletions(t.Context(), c, account, body, "", "")
+				}
+				require.NoError(t, err)
+			}
+			require.Len(t, upstream.requests, 2)
+			require.NotEqual(t, requireCommandCodeSession(t, upstream.requests[0].Header),
+				requireCommandCodeSession(t, upstream.requests[1].Header))
+		})
+	}
+}
+
 func TestOpenCodeSessionFallbackUsesDeterministicContentSeed(t *testing.T) {
 	t.Parallel()
 	gin.SetMode(gin.TestMode)

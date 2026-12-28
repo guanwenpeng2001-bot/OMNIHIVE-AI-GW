@@ -149,6 +149,121 @@ describe('public model detail API examples', () => {
     }
   }
 
+  const scopePendingModel = (model: string) => ({
+    id: MODEL_A_ID,
+    model,
+    display_name: model,
+    connected: true,
+    source: { kinds: [], candidate: false, discovered: null },
+    catalog_state: 'listed',
+    availability_state: 'catalog_only',
+    access_state: 'requires_scope',
+    route_state: 'requires_scope',
+    price_state: 'unpriced',
+    input_rate: null,
+    output_rate: null,
+    context_tokens: null,
+    maturity: 'unknown',
+    regions: [],
+    capability_tags: [],
+    actions: [],
+    protocols: [],
+    modalities: [],
+    availability: { state: 'requires_scope', publication: 'unpublished', access: 'requires_scope', reason: 'scope_required' }
+  })
+  const scopePendingDetail = {
+    common_facts: {
+      context_tokens: null, context_kind: '', max_output_tokens: null, embedding_dimensions: null,
+      tools: null, vision: null, reasoning: null, prompt_caching: null, pdf: null, modalities: null
+    },
+    model_facts: [], capabilities: [], endpoints: [],
+    metrics: { source: 'unavailable', requests: null, ttft_samples: null, speed_samples: null,
+      success_rate: null, ttft_p50_ms: null, output_tokens_per_second: null, state: 'withheld' }
+  }
+
+  it.each([
+    ['ergo-1.0', 'ergo-1.0'],
+    ['gemma-4-26b-a4b-it', 'gemma-4-26b-a4b-it'],
+    ['respan/span-01-lite', 'respan%2Fspan-01-lite'],
+    ['quote-\'"$&?#%雪', 'quote-%27%22%24%26%3F%23%25%E9%9B%AA']
+  ])('shows and copies a query-only example for the scope-pending model %s', async (modelName, encodedModel) => {
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    try {
+      const wrapper = await mountDetail(scopePendingModel(modelName), scopePendingDetail)
+      const quickstart = wrapper.get('[data-testid="detail-section-quickstart"]')
+      const toggle = quickstart.get('[data-testid="detail-quickstart-toggle"]')
+      expect(toggle.attributes('aria-expanded')).toBe('false')
+      expect(quickstart.text()).toContain('This model is not available for API calls.')
+      expect(quickstart.text()).toContain('only queries whether the model is visible to your project API key')
+      expect(wrapper.get('[data-testid="detail-declared-apis"]').text()).not.toContain('/v1/models')
+      expect(wrapper.find('[data-testid="detail-format-apis"]').exists()).toBe(false)
+      await toggle.trigger('click')
+      expect(toggle.attributes('aria-expanded')).toBe('true')
+      expect(quickstart.findAll('[role="tab"]').map((tab) => tab.text())).toEqual(['cURL', 'TypeScript', 'Python'])
+      const expectedUrl = `${window.location.origin}/v1/models/${encodedModel}`
+      for (const label of ['cURL', 'TypeScript', 'Python']) {
+        await quickstart.findAll('[role="tab"]').find((tab) => tab.text() === label)!.trigger('click')
+        const code = quickstart.get('[aria-label="Model API code snippet"]').text()
+        expect(code).toContain(expectedUrl)
+        expect(code).toContain('OMNIHIVE_API_KEY')
+        expect(code).not.toContain(chatPath)
+        expect(code).not.toContain('chat.completions')
+        if (label === 'cURL') {
+          expect(code).toContain(`'${expectedUrl}'`)
+          expect(code).toContain('GET')
+        } else if (label === 'Python') {
+          expect(code).toContain(JSON.stringify(expectedUrl))
+          expect(code).toContain('urllib.request')
+          expect(code).toContain('method="GET"')
+        } else {
+          const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ id: modelName }) })
+          const console = { log: vi.fn() }
+          new Function('fetch', 'process', 'console', code)(
+            fetch, { env: { OMNIHIVE_API_KEY: 'test-only' } }, console
+          )
+          await flushPromises()
+          expect(fetch).toHaveBeenCalledWith(expectedUrl, {
+            method: 'GET', headers: { Authorization: 'Bearer test-only' }
+          })
+          expect(console.log).toHaveBeenCalledWith({ id: modelName })
+        }
+        await quickstart.get('[aria-label="Copy snippet"]').trigger('click')
+        await flushPromises()
+        expect(writeText).toHaveBeenLastCalledWith(code)
+      }
+      await wrapper.get('[aria-label="Copy model ID"]').trigger('click')
+      await flushPromises()
+      expect(writeText).toHaveBeenLastCalledWith(modelName)
+      await toggle.trigger('click')
+      expect(toggle.attributes('aria-expanded')).toBe('false')
+    } finally {
+      if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard)
+      else Reflect.deleteProperty(navigator, 'clipboard')
+    }
+  })
+
+  it('explains in Chinese that the example only queries project key visibility', async () => {
+    const wrapper = await mountDetail(scopePendingModel('sample-model'), scopePendingDetail, 'zh')
+    const quickstart = wrapper.get('[data-testid="detail-section-quickstart"]')
+    expect(quickstart.text()).toContain('该模型尚未开放调用。')
+    expect(quickstart.text()).toContain('仅查询该模型是否对项目 API 密钥可见')
+    expect(quickstart.text()).toContain('不代表支持推理')
+  })
+
+  it.each(['catalog', '.', '..', 'provider\\model', '/model', 'provider/', 'provider//model',
+    'provider/./model', 'provider/../model', 'provider/ model', 'line\nbreak', 'control\u007f'])(
+    'keeps the empty example for an unsafe or reserved model path %s', async (modelName) => {
+      const wrapper = await mountDetail(scopePendingModel(modelName), scopePendingDetail)
+      const quickstart = wrapper.get('[data-testid="detail-section-quickstart"]')
+      expect(quickstart.text()).toContain('No API example available yet')
+      expect(quickstart.text()).not.toContain('/v1/models')
+      expect(quickstart.text()).not.toContain(chatPath)
+      expect(quickstart.find('[aria-label="Model API code snippet"]').exists()).toBe(false)
+    }
+  )
+
   it.each([
     ['realtime', ['realtime'], ['audio', 'image', 'text']],
     ['unknown candidate', [], ['text']]

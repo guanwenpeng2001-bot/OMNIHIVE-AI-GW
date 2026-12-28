@@ -479,77 +479,30 @@ func (h *GatewayHandler) handleCCFailoverExhausted(c *gin.Context, lastErr *serv
 	if writeExhaustedGatewayTPM(c, lastErr, streamStarted) {
 		return
 	}
-	if lastErr != nil && lastErr.Reason == service.RequestCompatibilityRejectedReason {
+	writeError := func(status int, code, message string) {
 		if streamStarted {
-			h.handleStreamingAwareError(c, lastErr.ClientStatusCode, "invalid_request_error", lastErr.ClientMessage, true)
+			h.handleStreamingAwareError(c, status, code, message, true)
 		} else {
-			h.chatCompletionsErrorResponse(c, lastErr.ClientStatusCode, "invalid_request_error", lastErr.ClientMessage)
+			h.chatCompletionsErrorResponse(c, status, code, message)
 		}
+	}
+	if lastErr != nil && lastErr.Reason == service.CursorPickerUnavailableReason {
+		writeError(lastErr.ClientStatusCode, "server_error", lastErr.ClientMessage)
 		return
 	}
-
-	if lastErr != nil && lastErr.Reason == service.ModelBindingRejectedReason {
-		if streamStarted {
-			h.handleStreamingAwareError(c, lastErr.ClientStatusCode, string(service.ModelBindingRejectedReason), lastErr.ClientMessage, true)
-		} else {
-			h.chatCompletionsErrorResponse(c, lastErr.ClientStatusCode, string(service.ModelBindingRejectedReason), lastErr.ClientMessage)
-		}
+	if mapped := mapRequestFailure(c, lastErr, "server_error"); mapped != nil {
+		writeError(mapped.status, mapped.code, mapped.message)
 		return
 	}
-	if lastErr != nil && lastErr.Reason == service.CommandCodePlanRestrictedReason {
-		status := lastErr.ClientStatusCode
-		if status <= 0 {
-			status = http.StatusForbidden
-		}
-		msg := strings.TrimSpace(lastErr.ClientMessage)
-		if msg == "" {
-			msg = "Model unavailable on the selected plan"
-		}
-		service.SetOpsUpstreamError(c, status, msg, "")
-		if streamStarted {
-			h.handleStreamingAwareError(c, status, "permission_error", msg, true)
-		} else {
-			h.chatCompletionsErrorResponse(c, status, "permission_error", msg)
-		}
-		return
-	}
-	if lastErr != nil && lastErr.Reason == service.LanePricingUnavailableReason {
-		status := lastErr.ClientStatusCode
-		if status <= 0 {
-			status = http.StatusUnprocessableEntity
-		}
-		msg := strings.TrimSpace(lastErr.ClientMessage)
-		if msg == "" {
-			msg = "No applicable pricing is available for this model"
-		}
-		if streamStarted {
-			h.handleStreamingAwareError(c, status, string(service.LanePricingUnavailableReason), msg, true)
-		} else {
-			h.chatCompletionsErrorResponse(c, status, string(service.LanePricingUnavailableReason), msg)
-		}
-		return
-	}
-	if lastErr != nil && lastErr.Reason == service.LaneBudgetExceededReason {
-		status := lastErr.ClientStatusCode
-		if status <= 0 {
-			status = http.StatusServiceUnavailable
-		}
-		errType := "server_error"
-		if status == http.StatusTooManyRequests || status == http.StatusPaymentRequired {
-			errType = "rate_limit_error"
-		}
-		msg := strings.TrimSpace(lastErr.ClientMessage)
-		if msg == "" {
-			msg = "Request budget check unavailable"
-		}
-		if streamStarted {
-			h.handleStreamingAwareError(c, status, errType, msg, true)
-		} else {
-			h.chatCompletionsErrorResponse(c, status, errType, msg)
-		}
+	if lastErr != nil && lastErr.Reason == service.CursorAccountAuthFailedReason {
+		writeError(h.mapUpstreamError(lastErr.StatusCode))
 		return
 	}
 	if streamStarted {
+		if lastErr != nil && lastErr.StatusCode == http.StatusTooManyRequests &&
+			(c.Writer.Size() <= 0 || gatewayStreamHasOnlyHeartbeats(c)) {
+			writeError(h.mapUpstreamError(lastErr.StatusCode))
+		}
 		return
 	}
 	if lastErr != nil && lastErr.IsCredentialFailure() {

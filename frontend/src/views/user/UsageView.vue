@@ -32,7 +32,7 @@
             class="tab seg-btn"
             :class="{ 'tab-active on seg-active': activeTab === 'usage' }"
             :aria-pressed="activeTab === 'usage'"
-            @click="activeTab = 'usage'"
+            @click="switchToUsage"
           >
             {{ t('usage.tabs.usage') }}
           </button>
@@ -348,7 +348,7 @@ import type {
   UserErrorRequest,
 } from '@/types'
 import type { Column } from '@/components/common/types'
-import { COMMON_ERROR_STATUS_CODES } from '@/utils/errorBadges'
+import { COMMON_ERROR_STATUS_CODES, ERROR_CATEGORY_CODES } from '@/utils/errorBadges'
 
 const i18n = useI18n()
 const { t } = i18n
@@ -416,11 +416,9 @@ const errorModelOptions = computed<SelectOption[]>(() => {
   return opts
 })
 
-const errorCategoryCodes = ['auth', 'rate_limit', 'quota', 'invalid_request', 'service_unavailable', 'upstream', 'internal', 'cyber']
-
 const errorCategoryOptions = computed<SelectOption[]>(() => [
   { value: '', label: t('usage.errors.allCategories') },
-  ...errorCategoryCodes.map((c) => ({ value: c, label: t('usage.errors.categories.' + c) })),
+  ...ERROR_CATEGORY_CODES.map((c) => ({ value: c, label: t('usage.errors.categories.' + c) })),
 ])
 
 // 状态码候选用固定常用列表(与管理端 UsageFilters 共用常量),不受当前页数据限制:
@@ -440,6 +438,7 @@ let exportAbortController: AbortController | null = null
 let chartReqSeq = 0
 let statsReqSeq = 0
 let modelStatsReqSeq = 0
+let errorReqSeq = 0
 
 const formatLocalDate = (date: Date): string => formatReportDateInput(date, reportTimeZone)
 
@@ -665,11 +664,10 @@ const resetFilters = () => {
     billing_mode: null,
   }
   granularity.value = getGranularityForRange(range.start, range.end)
-  applyFilters()
   if (activeTab.value === 'errors') {
     errorFilter.value = { model: '', category: '', api_key_id: null, status_code: null }
-    applyErrorFilters()
   }
+  applyFilters()
 }
 
 const onDateRangeChange = (range: { startDate: string; endDate: string; preset: string | null }) => {
@@ -903,12 +901,15 @@ const resetErrorRows = () => {
   if (activeTab.value === 'errors') {
     void loadErrors()
   } else {
+    errorReqSeq++
+    errorLoading.value = false
     errorRows.value = []
     errorTotal.value = 0
   }
 }
 
 const loadErrors = async () => {
+  const seq = ++errorReqSeq
   errorLoading.value = true
   errorNotice.value = null
   try {
@@ -924,16 +925,18 @@ const loadErrors = async () => {
       sort_by: errorSortBy.value,
       sort_order: errorSortOrder.value,
     })
+    if (seq !== errorReqSeq) return
     errorRows.value = resp.items
     errorTotal.value = resp.total
   } catch (error) {
+    if (seq !== errorReqSeq) return
     errorNotice.value = classifyConsoleError(error, {
       hasCachedData: errorRows.value.length > 0,
       requiredGrantFallback: 'usage.read',
       isZh: isZh.value,
     })
   } finally {
-    errorLoading.value = false
+    if (seq === errorReqSeq) errorLoading.value = false
   }
 }
 
@@ -955,6 +958,11 @@ const onErrorPageSize = (pageSize: number) => {
   void loadErrors()
 }
 
+const switchToUsage = () => {
+  activeTab.value = 'usage'
+  if (errorLoading.value) resetErrorRows()
+}
+
 const switchToErrors = () => {
   activeTab.value = 'errors'
   if (errorRows.value.length === 0) void loadErrors()
@@ -969,6 +977,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  errorReqSeq++
   chartReqSeq++
   statsReqSeq++
   modelStatsReqSeq++

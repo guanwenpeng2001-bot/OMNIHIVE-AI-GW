@@ -534,6 +534,25 @@ func (b *AttemptBudget) HasUnknownAcceptance() bool {
 	return false
 }
 
+// RepeatedPrewriteFailure is a terminal client hint. It does not restrict
+// account selection while the gateway still has another route to try.
+func (b *AttemptBudget) RepeatedPrewriteFailure() bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.streamTurns || len(b.attempts) < 2 || b.response.State() != lifecycle.PreOutput || b.response.ReplayBlocked() {
+		return false
+	}
+	for _, record := range b.attempts[len(b.attempts)-2:] {
+		if record.Turn != b.turn || record.Outcome != "not_sent" || record.Status != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func (b *AttemptBudget) Snapshot() []AttemptRecord {
 	if b == nil {
 		return nil

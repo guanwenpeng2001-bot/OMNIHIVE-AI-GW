@@ -154,19 +154,33 @@ func TestCursorCatalogFailureAndRecovery(t *testing.T) {
 	gateway, account, _ := cursorTestGateway()
 	driver := &cursorCatalogDriver{}
 	gateway.native = driver
-	expected := append(CursorPresetModels(), cursor.AvailableModel{ID: cursor.AutoModelID, RunSlug: cursor.AutoModelID})
-	require.Equal(t, expected, gateway.picker(context.Background(), account, cursor.Credentials{}))
-	driver.available = []cursor.AvailableModel{{ID: "new-live-model", RunSlug: "new-live-run"}}
-	require.Equal(t, expected, gateway.picker(context.Background(), account, cursor.Credentials{}))
+	ctx := context.Background()
+	models, err := gateway.picker(ctx, account, cursor.Credentials{})
+	require.EqualError(t, err, "offline")
+	require.Empty(t, models)
 	require.Equal(t, 1, driver.calls)
+
+	expected := []cursor.AvailableModel{{ID: "new-live-model", RunSlug: "new-live-run"}}
+	driver.available = expected
+	models, err = gateway.picker(ctx, account, cursor.Credentials{})
+	require.NoError(t, err)
+	require.Equal(t, expected, models)
+	require.Equal(t, 2, driver.calls)
+
+	driver.available = nil
+	models, err = gateway.picker(ctx, account, cursor.Credentials{})
+	require.NoError(t, err)
+	require.Equal(t, expected, models)
+	require.Equal(t, 2, driver.calls)
+
 	key := cursorSessionKey(account)
 	cached := gateway.catalog[key]
 	cached.expires = time.Time{}
 	gateway.catalog[key] = cached
-	require.Equal(t, driver.available, gateway.picker(context.Background(), account, cursor.Credentials{}))
-	require.Equal(t, 2, driver.calls)
-	require.Equal(t, driver.available, gateway.picker(context.Background(), account, cursor.Credentials{}))
-	require.Equal(t, 2, driver.calls)
+	models, err = gateway.picker(ctx, account, cursor.Credentials{})
+	require.EqualError(t, err, "offline")
+	require.Empty(t, models)
+	require.Equal(t, 3, driver.calls)
 }
 func TestCursorEstimatedUsageAllProtocols(t *testing.T) {
 	for _, protocol := range []string{APIProtocolChatCompletions, APIProtocolAnthropic, APIProtocolResponses} {
@@ -199,7 +213,7 @@ func TestCursorNativeRequestVariantsAndRejections(t *testing.T) {
 		t.Run(protocol, func(t *testing.T) {
 			gateway, account, _ := cursorTestGateway()
 			runCalls := 0
-			gateway.native = cursorDriverStub{run: func(_ context.Context, _ cursor.Credentials, messages []cursor.ChatMessage, model string, emit func(cursor.StreamEvent) error) (cursor.TokenUsage, error) {
+			driver := cursorDriverStub{run: func(_ context.Context, _ cursor.Credentials, messages []cursor.ChatMessage, model string, emit func(cursor.StreamEvent) error) (cursor.TokenUsage, error) {
 				runCalls++
 				require.Contains(t, messages, cursor.ChatMessage{Role: "system", Content: "instruction"})
 				require.Equal(t, "claude-opus-5-thinking-high-fast", model)
@@ -207,6 +221,7 @@ func TestCursorNativeRequestVariantsAndRejections(t *testing.T) {
 				require.NoError(t, emit(cursor.StreamEvent{Type: "text", Text: "hello"}))
 				return cursor.TokenUsage{InputTokens: 12, OutputTokens: 5, ReasoningTokens: 3}, nil
 			}}
+			gateway.native = driver
 			var request map[string]any
 			require.NoError(t, json.Unmarshal(cursorProtocolRequest(protocol, false), &request))
 			request["model"] = "claude-opus-5"
@@ -227,6 +242,7 @@ func TestCursorNativeRequestVariantsAndRejections(t *testing.T) {
 			_, err := callCursorProtocol(gateway, requestContext, account, encoded, protocol)
 			require.NoError(t, err)
 			require.Equal(t, 1, runCalls)
+			gateway.native = cursorProbeDriver{cursorDriverStub: driver, models: CursorPresetModels()}
 			for _, failure := range []string{"tools", "model"} {
 				var rejected map[string]any
 				require.NoError(t, json.Unmarshal(cursorProtocolRequest(protocol, false), &rejected))
@@ -244,6 +260,7 @@ func TestCursorNativeRequestVariantsAndRejections(t *testing.T) {
 					var unavailable *UpstreamFailoverError
 					require.ErrorAs(t, err, &unavailable)
 					require.True(t, unavailable.ShouldRetryNextAccount())
+					require.Equal(t, http.StatusBadRequest, unavailable.ClientStatusCode)
 					require.Contains(t, unavailable.ClientMessage, "unknown model")
 					require.False(t, requestContext.Writer.Written())
 					require.Equal(t, 1, runCalls)

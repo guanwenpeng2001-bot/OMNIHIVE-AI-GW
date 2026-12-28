@@ -65,6 +65,20 @@ func TestCategoryToFilter(t *testing.T) {
 	}
 }
 
+func TestToUserErrorRequestModelMatchesFilter(t *testing.T) {
+	for _, tc := range []struct{ requested, want string }{
+		{"public-id", "public-id"},
+		{"  public-id  ", "public-id"},
+		{"", "legacy-id"},
+		{" \t ", "legacy-id"},
+	} {
+		row := OpsErrorLog{Model: "legacy-id", RequestedModel: tc.requested}
+		if got := ToUserErrorRequest(&row).Model; got != tc.want {
+			t.Errorf("requested %q, got %q, want %q", tc.requested, got, tc.want)
+		}
+	}
+}
+
 func TestToUserErrorRequest_RedactsSensitiveFields(t *testing.T) {
 	src := &OpsErrorLog{
 		ID:              123,

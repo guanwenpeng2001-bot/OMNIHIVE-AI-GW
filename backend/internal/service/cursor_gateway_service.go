@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -110,29 +111,59 @@ func cursorNonTextFailover(ctx context.Context, account *Account, err error) err
 		ClientStatusCode: http.StatusBadRequest, ClientMessage: cursorNonTextMessage}
 }
 
+func cursorUpstreamStatus(err error) int {
+	if err == nil {
+		return 0
+	}
+	var upstream *cursor.HTTPError
+	if errors.As(err, &upstream) {
+		return upstream.Status
+	}
+	var connect *cursor.ConnectError
+	if errors.As(err, &connect) {
+		switch connect.Code {
+		case "unauthenticated":
+			return http.StatusUnauthorized
+		case "permission_denied":
+			return http.StatusForbidden
+		case "resource_exhausted":
+			return http.StatusTooManyRequests
+		}
+	}
+	return http.StatusBadGateway
+}
+
+func cursorAuthFailure(err error) bool {
+	status := cursorUpstreamStatus(err)
+	return status == http.StatusUnauthorized || status == http.StatusForbidden
+}
+
+func cursorNativeFailover(err error) error {
+	if !cursorAuthFailure(err) {
+		return cursorFailover(err)
+	}
+	return &UpstreamFailoverError{StatusCode: cursorUpstreamStatus(err), Cause: err,
+		Stage: GatewayFailureStageAccountAuth, Scope: GatewayFailureScopeAccount,
+		Reason: CursorAccountAuthFailedReason, NextAccountAction: NextAccountRetry,
+		ClientStatusCode: http.StatusBadGateway, ClientMessage: "Cursor upstream account authentication failed"}
+}
+
 func cursorFailover(err error) error {
 	if IsAttemptAdmissionError(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
-	status := http.StatusBadGateway
-	var upstream *cursor.HTTPError
-	if errors.As(err, &upstream) {
-		status = upstream.Status
-	}
-	var connect *cursor.ConnectError
-	if errors.As(err, &connect) && connect.Code == "resource_exhausted" {
+	status, diagnostic := cursorUpstreamStatus(err), cursor.DiagnosticCode(err)
+	if status == http.StatusTooManyRequests && diagnostic == "connect_resource_exhausted" {
 		return &UpstreamFailoverError{StatusCode: http.StatusTooManyRequests, ClientStatusCode: http.StatusTooManyRequests,
 			Cause:  err,
 			Reason: "resource_exhausted", ClientMessage: "Cursor upstream resource_exhausted",
 			ResponseBody: []byte(`{"error":{"type":"rate_limit_error","code":"resource_exhausted","message":"Cursor upstream resource_exhausted"}}`)}
 	}
-	return &UpstreamFailoverError{StatusCode: status, Cause: err, Reason: GatewayFailureReason(cursor.DiagnosticCode(err)), ResponseBody: []byte("Cursor upstream request failed: " + cursor.DiagnosticCode(err))}
-}
-
-func cursorAuthFailure(err error) bool {
-	var upstream *cursor.HTTPError
-	var connect *cursor.ConnectError
-	return (errors.As(err, &upstream) && (upstream.Status == 401 || upstream.Status == 403)) || (errors.As(err, &connect) && connect.Authentication())
+	failure := &UpstreamFailoverError{StatusCode: status, Cause: err, Reason: GatewayFailureReason(diagnostic), ResponseBody: []byte("Cursor upstream request failed: " + diagnostic)}
+	if status == http.StatusTooManyRequests {
+		failure.ClientStatusCode = status
+	}
+	return failure
 }
 
 func (gateway *CursorGatewayService) credentials(ctx context.Context, account *Account, token string) cursor.Credentials {
@@ -143,19 +174,22 @@ func (gateway *CursorGatewayService) credentials(ctx context.Context, account *A
 	return cursor.Credentials{AccessToken: token, MachineID: account.GetCredential("machine_id"), MacMachineID: account.GetCredential("mac_machine_id"), ClientVersion: version}
 }
 
-func (gateway *CursorGatewayService) picker(ctx context.Context, account *Account, credentials cursor.Credentials) []cursor.AvailableModel {
+func (gateway *CursorGatewayService) picker(ctx context.Context, account *Account, credentials cursor.Credentials) ([]cursor.AvailableModel, error) {
 	key := cursorSessionKey(account)
 	gateway.catalogMu.Lock()
 	cached := gateway.catalog[key]
 	gateway.catalogMu.Unlock()
 	if time.Now().Before(cached.expires) {
-		return cached.models
+		return cached.models, nil
 	}
 	models, err := gateway.native.AvailableModels(ctx, credentials)
 	if err != nil {
-		models = CursorPresetModels()
-		// The automatic router is a protocol selector, not an approved model candidate.
-		models = append(models, cursor.AvailableModel{ID: cursor.AutoModelID, RunSlug: cursor.AutoModelID})
+		return nil, err
+	}
+	if !slices.ContainsFunc(models, func(model cursor.AvailableModel) bool {
+		return strings.TrimSpace(model.ID) != ""
+	}) {
+		return nil, errors.New("cursor: empty picker")
 	}
 	gateway.catalogMu.Lock()
 	if gateway.catalog == nil {
@@ -163,7 +197,7 @@ func (gateway *CursorGatewayService) picker(ctx context.Context, account *Accoun
 	}
 	gateway.catalog[key] = cursorCatalogEntry{models: models, expires: time.Now().Add(5 * time.Minute)}
 	gateway.catalogMu.Unlock()
-	return models
+	return models, nil
 }
 
 func (gateway *CursorGatewayService) ForwardAsChatCompletions(ctx context.Context, requestContext *gin.Context, account *Account, body []byte) (*ForwardResult, error) {
@@ -283,18 +317,68 @@ func (gateway *CursorGatewayService) forwardChat(ctx context.Context, requestCon
 	}
 	started := time.Now()
 	token, err := gateway.sessions.GetSessionToken(ctx, account, "")
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
 	if err != nil {
 		appendCursorNativeFailure(ctx, requestContext, account, "session", err)
-		return nil, cursorFailover(err)
+		return nil, cursorNativeFailover(err)
 	}
 	credentials := gateway.credentials(ctx, account, token)
+	refreshUsed := false
+	refreshSession := func(stage string, rejection error, run ...*cursor.RunDiagnostics) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		refreshUsed = true
+		appendCursorNativeFailure(ctx, requestContext, account, stage, rejection, run...)
+		token, refreshErr := gateway.sessions.GetSessionToken(ctx, account, credentials.AccessToken)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if refreshErr != nil {
+			appendCursorNativeFailure(ctx, requestContext, account, "session_refresh", refreshErr)
+			return cursorNativeFailover(rejection)
+		}
+		if token == credentials.AccessToken {
+			return cursorNativeFailover(rejection)
+		}
+		credentials.AccessToken = token
+		return nil
+	}
 	effort := request.ReasoningEffort
 	if effort == "" {
 		effort = request.Reasoning.Effort
 	}
 	selectedModel := account.GetMappedModel(request.Model)
-	model, err := cursor.ResolveModelVariant(selectedModel, cursor.RunOptions{Effort: effort, MaxEffort: maxEffort, Fast: request.Fast, Thinking: request.Thinking}, gateway.picker(ctx, account, credentials))
+	models, pickerErr := gateway.picker(ctx, account, credentials)
+	if cursorUpstreamStatus(pickerErr) == http.StatusUnauthorized {
+		if err := refreshSession("picker", pickerErr); err != nil {
+			return nil, err
+		}
+		models, pickerErr = gateway.picker(ctx, account, credentials)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if pickerErr != nil {
+		status := cursorUpstreamStatus(pickerErr)
+		if status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusTooManyRequests || errors.Is(pickerErr, context.Canceled) {
+			appendCursorNativeFailure(ctx, requestContext, account, "picker", pickerErr)
+			return nil, cursorNativeFailover(pickerErr)
+		}
+		// Keep the existing offline presets and the automatic protocol selector.
+		models = append(CursorPresetModels(), cursor.AvailableModel{ID: cursor.AutoModelID, RunSlug: cursor.AutoModelID})
+	}
+	model, err := cursor.ResolveModelVariant(selectedModel, cursor.RunOptions{Effort: effort, MaxEffort: maxEffort, Fast: request.Fast, Thinking: request.Thinking}, models)
 	if errors.Is(err, cursor.ErrVariantUnavailable) {
+		if pickerErr != nil {
+			appendCursorNativeFailure(ctx, requestContext, account, "picker", pickerErr)
+			return nil, &UpstreamFailoverError{StatusCode: http.StatusServiceUnavailable, Cause: pickerErr,
+				Reason: CursorPickerUnavailableReason, Scope: GatewayFailureScopeRequest,
+				NextAccountAction: NextAccountRetry, RequestScopedTransient: true,
+				ClientStatusCode: http.StatusServiceUnavailable, ClientMessage: "Cursor model catalog temporarily unavailable"}
+		}
 		// No inference request has been submitted: let the existing scheduler
 		// try the next authorized target without writing a client response.
 		return nil, &UpstreamFailoverError{StatusCode: http.StatusBadRequest,
@@ -383,6 +467,9 @@ func (gateway *CursorGatewayService) forwardChat(ctx context.Context, requestCon
 	var runDiagnostic *cursor.RunDiagnostics
 	ctx = cursor.WithRunDiagnosticsHook(ctx, func(diagnostic cursor.RunDiagnostics) { runDiagnostic = &diagnostic })
 	run := func() (cursor.TokenUsage, error) {
+		if err := ctx.Err(); err != nil {
+			return cursor.TokenUsage{}, err
+		}
 		runDiagnostic = nil
 		if plan := GatewayRequestPlanFromContext(ctx); plan != nil {
 			if err := validateAccountForwardModel(ctx, plan.catalogRepo, account, selectedModel, "chat_completions"); err != nil {
@@ -401,14 +488,13 @@ func (gateway *CursorGatewayService) forwardChat(ctx context.Context, requestCon
 		return driver.RunWithTools(ctx, credentials, request.Messages, model, cursor.ToolOptions{Definitions: definitions}, writeEvent)
 	}
 	usage, err := run()
-	if err != nil && !emitted && text.Len() == 0 && thinking.Len() == 0 && len(toolCalls) == 0 && cursorAuthFailure(err) {
-		appendCursorNativeFailure(ctx, requestContext, account, "native_run", err, runDiagnostic)
-		token, refreshErr := gateway.sessions.GetSessionToken(ctx, account, token)
-		if refreshErr != nil {
-			appendCursorNativeFailure(ctx, requestContext, account, "session_refresh", refreshErr)
-			return nil, cursorFailover(refreshErr)
+	noOutput := func() bool {
+		return !emitted && text.Len() == 0 && thinking.Len() == 0 && len(toolCalls) == 0
+	}
+	if !refreshUsed && noOutput() && cursorUpstreamStatus(err) == http.StatusUnauthorized {
+		if err := refreshSession("native_run", err, runDiagnostic); err != nil {
+			return nil, err
 		}
-		credentials.AccessToken = token
 		usage, err = run()
 	}
 	// Keep send-time binding rejection authoritative, including injected drivers
@@ -416,7 +502,10 @@ func (gateway *CursorGatewayService) forwardChat(ctx context.Context, requestCon
 	if sendBindingError != nil {
 		err = sendBindingError
 	}
-	if err != nil && !emitted && text.Len() == 0 && thinking.Len() == 0 && len(toolCalls) == 0 {
+	if err != nil && noOutput() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if errors.Is(err, ErrAccountModelUnsupported) {
 			return nil, modelBindingRejectedFailover(requestContext, account, err, OpsUpstreamErrorEvent{}, gatewayModelBindingRejectedBody)
 		}
@@ -428,7 +517,7 @@ func (gateway *CursorGatewayService) forwardChat(ctx context.Context, requestCon
 		if errors.As(err, &connect) && connect.Code == "resource_exhausted" {
 			GatewayRequestPlanFromContext(ctx).MarkLastAttemptPreGenerationRejected()
 		}
-		return nil, cursorFailover(err)
+		return nil, cursorNativeFailover(err)
 	}
 	if err != nil && !errors.Is(err, ErrAccountModelUnsupported) {
 		appendCursorNativeFailure(ctx, requestContext, account, "native_run", err, runDiagnostic)

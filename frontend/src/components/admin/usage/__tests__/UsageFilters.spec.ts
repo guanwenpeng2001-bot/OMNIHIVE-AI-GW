@@ -12,6 +12,7 @@ const messages: Record<string, string> = {
   'admin.usage.searchApiKeyPlaceholder': 'Search API key...',
   'usage.model': 'Model',
   'admin.usage.allModels': 'All Models',
+  'usage.errors.allStatuses': 'All Statuses',
   'admin.usage.account': 'Account',
   'admin.usage.searchAccountPlaceholder': 'Search account...',
   'usage.type': 'Type',
@@ -263,6 +264,47 @@ describe('UsageFilters — model options come from prop (no dup request)', () =>
 
     const opts = (wrapper.vm as any).modelOptions as Array<{ value: string | null; label: string }>
     expect(opts.map((o) => o.value)).toEqual([null, 'claude-3', 'gpt-4o'])
+  })
+})
+
+describe('UsageFilters — error requests', () => {
+  const mountErrors = () => mount(UsageFilters, {
+    props: {
+      modelValue: { ...defaultFilters(), status_code: null },
+      mode: 'errors',
+      exporting: false,
+      startDate: '2026-05-01',
+      endDate: '2026-05-28',
+      modelOptions: ['gpt-4o'],
+    },
+    global: { stubs: { Teleport: true } },
+  })
+
+  it('selects a model with only failed requests and preserves the visible filter when switching tabs', async () => {
+    const wrapper = mountErrors()
+    const trigger = wrapper.findAll('.select-trigger').find(button => button.text() === 'All Models')!
+    await trigger.trigger('click')
+    await wrapper.get('[role="combobox"]').setValue('  kimi-k3.2-flash  ')
+    await wrapper.get('[role="option"]').trigger('click')
+    expect(wrapper.props('modelValue').model).toBe('kimi-k3.2-flash')
+    expect(wrapper.emitted('change')).toHaveLength(1)
+    await wrapper.setProps({ mode: 'usage' })
+    expect(trigger.text()).toBe('kimi-k3.2-flash')
+    await trigger.trigger('click')
+    await wrapper.get('[role="combobox"]').setValue('unknown-model')
+    expect(wrapper.find('[role="option"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('includes payment, conflict and pricing failures and emits the selected numeric status', async () => {
+    const wrapper = mountErrors()
+    await wrapper.findAll('.select-trigger').find(button => button.text() === 'All Statuses')!.trigger('click')
+    const choices = wrapper.findAll('[role="option"]')
+    expect(choices.map(option => option.text())).toEqual(expect.arrayContaining(['200', '402', '409', '422', '429']))
+    await choices.find(option => option.text() === '422')!.trigger('click')
+    expect(wrapper.props('modelValue').status_code).toBe(422)
+    expect(wrapper.emitted('change')).toHaveLength(1)
+    wrapper.unmount()
   })
 })
 

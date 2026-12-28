@@ -697,6 +697,12 @@ type GatewayFailureReason string
 // RequestCompatibilityRejectedReason is only emitted before inference submission.
 const RequestCompatibilityRejectedReason GatewayFailureReason = "request_compatibility_rejected"
 
+// CursorPickerUnavailableReason identifies a transient Cursor model catalog failure.
+const CursorPickerUnavailableReason GatewayFailureReason = "cursor_picker_unavailable"
+
+// CursorAccountAuthFailedReason identifies a Cursor account authentication failure.
+const CursorAccountAuthFailedReason GatewayFailureReason = "cursor_account_auth_failed"
+
 // UpstreamFailoverError indicates an upstream or credential error that may
 // trigger account failover. Additive metadata keeps existing composite literals
 // source-compatible and preserves their legacy retry-next-account behavior.
@@ -758,7 +764,7 @@ func (e *UpstreamFailoverError) IsLocalAdmissionFailure() bool {
 
 // ShouldReportAccountScheduleFailure limits health penalties to failures attributable to the account.
 func (e *UpstreamFailoverError) ShouldReportAccountScheduleFailure() bool {
-	if e == nil || e.IsLocalAdmissionFailure() || e.Reason == RequestCompatibilityRejectedReason {
+	if e == nil || e.IsLocalAdmissionFailure() || e.Reason == RequestCompatibilityRejectedReason || e.Reason == CursorPickerUnavailableReason {
 		return false
 	}
 	return !e.IsCredentialFailure() || e.Scope == GatewayFailureScopeAccount

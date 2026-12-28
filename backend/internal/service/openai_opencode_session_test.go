@@ -10,6 +10,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/config"
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/core/scope"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/tlsfingerprint"
 	"github.com/stretchr/testify/require"
 )
@@ -600,4 +601,263 @@ func TestOpenCodeSessionIsNotForwardedToOtherUpstreams(t *testing.T) {
 			require.Empty(t, req.Header.Get("x-opencode-parent-session-id"))
 		})
 	}
+}
+
+func newCommandCodeSessionTestContext(t *testing.T, workspace, project, key int64) *gin.Context {
+	t.Helper()
+	c := newOpenCodeSessionTestContext(t, "")
+	c.Request = c.Request.WithContext(scope.With(c.Request.Context(), scope.Authorized{
+		WorkspaceID: workspace, ProjectID: project, KeyID: key,
+	}))
+	c.Set("api_key", &APIKey{ID: key, WorkspaceID: workspace})
+	return c
+}
+
+func requireCommandCodeSession(t *testing.T, headers http.Header) string {
+	t.Helper()
+	var values []string
+	for name, headerValues := range headers {
+		if strings.EqualFold(name, "CommandCode-Session-Id") {
+			values = append(values, headerValues...)
+		}
+	}
+	require.Len(t, values, 1)
+	require.Regexp(t, `^[ -~]{1,256}$`, values[0])
+	require.NotEmpty(t, strings.TrimSpace(values[0]))
+	return values[0]
+}
+
+func TestCommandCodeSessionInferenceRequests(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const baseURL = "https://api.commandcode.ai/provider/v1"
+	const chatPath = "/provider/v1/chat/completions"
+	const responsesPath = "/provider/v1/responses"
+	const messagesPath = "/provider/v1/messages"
+	const privateID = "private-customer-conversation"
+	ctx := context.Background()
+	svc := openCodeSessionTestService()
+	upstream := &openCodeSessionHTTPUpstream{}
+	svc.httpUpstream = upstream
+	account := &Account{
+		ID:          2,
+		Platform:    PlatformCommandCode,
+		Type:        AccountTypeAPIKey,
+		Credentials: map[string]any{"base_url": baseURL},
+	}
+	responsesBody := []byte(`{"model":"gpt-5","input":"hello","prompt_cache_key":"private-customer-conversation"}`)
+	var conversationID string
+	for _, tt := range []struct {
+		name, path string
+		build      func(*gin.Context) (*http.Request, error)
+	}{
+		{"chat_completions", chatPath, func(c *gin.Context) (*http.Request, error) {
+			c.Request.Header.Set("CommandCode-Session-Id", privateID)
+			resp, err := svc.sendCCUpstreamRequest(ctx, c, account, "https://api.commandcode.ai"+chatPath,
+				[]byte(`{"model":"gpt-5","messages":[{"role":"user","content":"hello"}]}`), false, "synthetic-token", "", "")
+			if err != nil {
+				return nil, err
+			}
+			return upstream.request, resp.Body.Close()
+		}},
+		{"responses", responsesPath, func(c *gin.Context) (*http.Request, error) {
+			return svc.buildUpstreamRequest(ctx, c, account, responsesBody, "synthetic-token", false, "", false)
+		}},
+		{"responses_passthrough", responsesPath, func(c *gin.Context) (*http.Request, error) {
+			rememberOpenCodeInboundBody(c, responsesBody)
+			return svc.buildUpstreamRequestOpenAIPassthrough(ctx, c, account,
+				[]byte(`{"model":"gpt-5","input":"hello"}`), "synthetic-token")
+		}},
+		{"messages", messagesPath, func(c *gin.Context) (*http.Request, error) {
+			req, _, err := svc.buildNativeAnthropicUpstreamRequest(ctx, c, account,
+				[]byte(`{"model":"claude-sonnet-4","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"metadata":{"user_id":"{\"session_id\":\"private-customer-conversation\"}"}}`),
+				"synthetic-token", "https://api.commandcode.ai"+messagesPath)
+			return req, err
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			req, err := tt.build(newCommandCodeSessionTestContext(t, 10, 20, 30))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = req.Body.Close() })
+			require.Equal(t, tt.path, req.URL.Path)
+			id := requireCommandCodeSession(t, req.Header)
+			require.NotContains(t, id, privateID)
+			if conversationID == "" {
+				conversationID = id
+			}
+			require.Equal(t, conversationID, id)
+		})
+	}
+}
+
+func TestCommandCodeSessionBoundary(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const official = "https://api.commandcode.ai"
+	const path = "/provider/v1/responses"
+	apiKey := &Account{Platform: PlatformCommandCode, Type: AccountTypeAPIKey}
+	for _, tt := range []struct {
+		name, target string
+		account      *Account
+	}{
+		{"wrong_host", "https://relay.example" + path, apiKey},
+		{"lookalike_host", "https://api.commandcode.ai.relay.example" + path, apiKey},
+		{"subdomain", "https://relay.api.commandcode.ai" + path, apiKey},
+		{"http", "http://api.commandcode.ai" + path, apiKey},
+		{"non_https_port", "https://api.commandcode.ai:8443" + path, apiKey},
+		{"userinfo", "https://example@api.commandcode.ai" + path, apiKey},
+		{"malformed_url", "https://api.commandcode.ai:bad" + path, apiKey},
+		{"models", official + "/provider/v1/models", apiKey},
+		{"embeddings", official + "/provider/v1/embeddings", apiKey},
+		{"count_tokens", official + "/provider/v1/messages/count_tokens", apiKey},
+		{"compact", official + path + "/compact", apiKey},
+		{"encoded_alias", official + "/provider/v1/%72esponses", apiKey},
+		{"other_prefix", official + "/private" + path, apiKey},
+		{"oauth", official + path, &Account{Platform: PlatformCommandCode, Type: AccountTypeOAuth}},
+		{"nil_account", official + path, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newCommandCodeSessionTestContext(t, 10, 20, 30)
+			c.Request.Header.Set("CommandCode-Session-Id", "private-boundary-id")
+			headers := http.Header{"X-Unrelated": {"preserve"}}
+			applyOpenCodeSessionHeader(c, tt.account, tt.target, headers)
+			require.Equal(t, http.Header{"X-Unrelated": {"preserve"}}, headers)
+		})
+	}
+	t.Run("official_default_port_with_query", func(t *testing.T) {
+		headers := http.Header{}
+		applyOpenCodeSessionHeader(nil, apiKey, "https://API.COMMANDCODE.AI:443"+path+"?test=1", headers)
+		requireCommandCodeSession(t, headers)
+	})
+}
+
+func TestCommandCodeSessionScopeAndRetries(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const target = "https://api.commandcode.ai/provider/v1/responses"
+	account := &Account{ID: 1, Type: AccountTypeAPIKey}
+	build := func(t *testing.T, c *gin.Context, a *Account, body string) string {
+		t.Helper()
+		headers := http.Header{}
+		applyOpenCodeSessionHeader(c, a, target, headers, []byte(body))
+		return requireCommandCodeSession(t, headers)
+	}
+	first := newCommandCodeSessionTestContext(t, 10, 20, 30)
+	first.Request.Header.Set("X-Claude-Code-Session-Id", "shared-private-id")
+	id := build(t, first, account, `{"input":"first turn"}`)
+	require.NotContains(t, id, "shared-private-id")
+	require.Equal(t, id, build(t, first, &Account{ID: 2, Type: AccountTypeAPIKey}, `{"input":"retry"}`))
+	for _, tt := range []struct {
+		name               string
+		workspace, project int64
+		key                int64
+		body               string
+		same               bool
+	}{
+		{"later_turn", 10, 20, 30, `{"prompt_cache_key":"shared-private-id","input":"second turn"}`, true},
+		{"other_project", 10, 21, 30, `{"prompt_cache_key":"shared-private-id"}`, false},
+		{"other_workspace", 11, 20, 30, `{"prompt_cache_key":"shared-private-id"}`, false},
+		{"other_key", 10, 20, 31, `{"prompt_cache_key":"shared-private-id"}`, false},
+		{"other_conversation", 10, 20, 30, `{"prompt_cache_key":"different-id"}`, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			later := build(t, newCommandCodeSessionTestContext(t, tt.workspace, tt.project, tt.key), account, tt.body)
+			require.Equal(t, tt.same, later == id)
+		})
+	}
+	t.Run("legacy_key", func(t *testing.T) {
+		legacy := func(key int64) *gin.Context {
+			c := newOpenCodeSessionTestContext(t, "shared-private-id")
+			c.Set("api_key", &APIKey{ID: key})
+			return c
+		}
+		id := build(t, legacy(30), account, "")
+		require.Equal(t, id, build(t, legacy(30), account, ""))
+		require.NotEqual(t, id, build(t, legacy(31), account, ""))
+	})
+}
+
+func TestCommandCodeSessionOverride(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const target = "https://api.commandcode.ai/provider/v1/responses"
+	t.Run("account_override_at_max_length", func(t *testing.T) {
+		override := strings.Repeat("o", 256)
+		account := &Account{
+			Platform: PlatformCommandCode,
+			Type:     AccountTypeAPIKey,
+			Credentials: map[string]any{
+				"base_url":                   "https://api.commandcode.ai/provider/v1",
+				credKeyHeaderOverrideEnabled: true,
+				credKeyHeaderOverrides:       map[string]any{"commandcode-session-id": override},
+			},
+		}
+		c := newCommandCodeSessionTestContext(t, 10, 20, 30)
+		c.Request.Header.Set("CommandCode-Session-Id", "ignored-inbound")
+		req, err := openCodeSessionTestService().buildUpstreamRequest(context.Background(), c, account,
+			[]byte(`{"model":"gpt-5","prompt_cache_key":"ignored-body"}`), "synthetic-token", false, "", false)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = req.Body.Close() })
+		require.Equal(t, override, requireCommandCodeSession(t, req.Header))
+	})
+	t.Run("folded_duplicates", func(t *testing.T) {
+		headers := http.Header{
+			"Commandcode-Session-Id": {"configured value", "extra value"},
+			"commandcode-session-id": {"invalid\r\nvalue"},
+		}
+		applyOpenCodeSessionHeader(nil, &Account{Type: AccountTypeAPIKey}, target, headers)
+		require.Equal(t, "configured value", requireCommandCodeSession(t, headers))
+	})
+	t.Run("invalid_override_uses_explicit_session", func(t *testing.T) {
+		c := newCommandCodeSessionTestContext(t, 10, 20, 30)
+		c.Request.Header.Set("Session-Id", "explicit-session")
+		account := &Account{Type: AccountTypeAPIKey}
+		headers := http.Header{"commandcode-session-id": {strings.Repeat("o", 257)}}
+		applyOpenCodeSessionHeader(c, account, target, headers)
+		want := http.Header{}
+		applyOpenCodeSessionHeader(newCommandCodeSessionTestContextWithID(t, "explicit-session"), account, target, want)
+		require.Equal(t, requireCommandCodeSession(t, want), requireCommandCodeSession(t, headers))
+	})
+}
+
+func newCommandCodeSessionTestContextWithID(t *testing.T, id string) *gin.Context {
+	t.Helper()
+	c := newCommandCodeSessionTestContext(t, 10, 20, 30)
+	c.Request.Header.Set("Session-Id", id)
+	return c
+}
+
+func TestCommandCodeSessionFallback(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const target = "https://api.commandcode.ai/provider/v1/responses"
+	body := []byte(`{"model":"gpt-5","input":[{"role":"user","content":"same prompt"}],"previous_response_id":"resp_example"}`)
+	account := &Account{Type: AccountTypeAPIKey}
+	build := func(t *testing.T, c *gin.Context) string {
+		t.Helper()
+		headers := http.Header{}
+		applyOpenCodeSessionHeader(c, account, target, headers, body)
+		id := requireCommandCodeSession(t, headers)
+		require.Regexp(t, `^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`, id)
+		return id
+	}
+	for _, tt := range []struct{ name, id string }{
+		{"missing", ""},
+		{"blank", "   "},
+		{"control", "split\r\nvalue"},
+		{"delete", "split\x7fvalue"},
+		{"non_ascii", "non-ASCII-会话"},
+		{"too_long", strings.Repeat("a", 257)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newCommandCodeSessionTestContext(t, 10, 20, 30)
+			c.Request.Header.Set("CommandCode-Session-Id", tt.id)
+			first := build(t, c)
+			require.Equal(t, first, build(t, c))
+			later := newCommandCodeSessionTestContext(t, 10, 20, 30)
+			later.Request.Header.Set("CommandCode-Session-Id", tt.id)
+			require.NotEqual(t, first, build(t, later))
+		})
+	}
+	t.Run("no_authenticated_scope", func(t *testing.T) {
+		require.NotEqual(t, build(t, newOpenCodeSessionTestContext(t, "same-id")), build(t, newOpenCodeSessionTestContext(t, "same-id")))
+	})
+	t.Run("probe_without_context", func(t *testing.T) {
+		require.NotEqual(t, build(t, nil), build(t, nil))
+	})
 }

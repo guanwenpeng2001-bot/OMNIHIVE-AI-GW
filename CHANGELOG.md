@@ -4,6 +4,17 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.47 - 2026-12-28
+
+### Fixed
+
+- Retry Cursor model discovery after a temporary catalog failure. Preserve rate limits, refresh a rejected session once and report unavailable catalogs consistently across API formats.
+- Emit a single rate-limit error when a Chat Completions stream has sent only a heartbeat. Share error mapping across five gateway entry points.
+- Ask clients to stop retrying the same gateway after consecutive connection failures confirm that the request was never sent. Keep eligible replacement routes available.
+- Send a project-scoped conversation ID to Command Code for Chat Completions, Responses and Messages.
+- Restore copyable model visibility queries for catalog entries that require a project key and lack inference examples.
+- Find failed requests by their requested model and status, including 422. Keep the latest results visible when filters change quickly.
+
 ## 0.3.46 - 2026-12-28
 
 ### Fixed

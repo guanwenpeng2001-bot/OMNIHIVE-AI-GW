@@ -1,6 +1,7 @@
 package service
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/core/scope"
 	"github.com/tidwall/gjson"
 )
 
@@ -15,6 +17,8 @@ const (
 	openCodeSessionHeader         = "X-OpenCode-Session"
 	openCodeParentSessionHeader   = "X-OpenCode-Parent-Session-Id"
 	openCodeInboundBodyContextKey = "opencode_inbound_body"
+	commandCodeSessionHeader      = "CommandCode-Session-Id"
+	commandCodeSessionContextKey  = "commandcode_session_id"
 
 	// openCodeUpstreamUserAgent 是发往官方 OpenCode 上游的规范 User-Agent。
 	// opencode.ai 前置 Cloudflare 按客户端 UA 签名做 bot 拦截：Python-urllib 等
@@ -57,8 +61,18 @@ func openCodeInboundBodies(c *gin.Context) [][]byte {
 // already applied account override. A generated UUID is last-resort only for
 // probes and clients that omit every stable identifier — a new UUID each turn
 // would miss upstream prompt cache.
+// Command Code uses its own session header on official Provider API inference URLs.
 func applyOpenCodeSessionHeader(c *gin.Context, account *Account, targetURL string, headers http.Header, bodies ...[]byte) {
 	if account == nil || account.Type != AccountTypeAPIKey || headers == nil {
+		return
+	}
+	if shouldSendCommandCodeSessionHeader(targetURL) {
+		sessionID := existingCommandCodeSessionHeader(headers)
+		if sessionID == "" {
+			sessionID = resolveCommandCodeSessionID(c, bodies...)
+		}
+		deleteOpenAIHeaderEqualFold(headers, commandCodeSessionHeader)
+		headers.Set(commandCodeSessionHeader, sessionID)
 		return
 	}
 	if !shouldSendOpenCodeSessionHeader(account, targetURL) {
@@ -128,11 +142,94 @@ func isOfficialOpenCodeHost(targetURL string) bool {
 }
 
 func isOfficialCommandCodeHost(targetURL string) bool {
+	return parseOfficialCommandCodeURL(targetURL) != nil
+}
+
+func parseOfficialCommandCodeURL(targetURL string) *url.URL {
 	parsed, err := url.Parse(targetURL)
-	if err != nil {
+	if err != nil || !strings.EqualFold(parsed.Scheme, "https") || !strings.EqualFold(parsed.Hostname(), "api.commandcode.ai") {
+		return nil
+	}
+	return parsed
+}
+
+func shouldSendCommandCodeSessionHeader(targetURL string) bool {
+	parsed := parseOfficialCommandCodeURL(targetURL)
+	if parsed == nil || parsed.User != nil || (parsed.Port() != "" && parsed.Port() != "443") {
 		return false
 	}
-	return strings.EqualFold(parsed.Scheme, "https") && strings.EqualFold(parsed.Hostname(), "api.commandcode.ai")
+	switch parsed.EscapedPath() {
+	case "/provider/v1/chat/completions", "/provider/v1/responses", "/provider/v1/messages":
+		return true
+	default:
+		return false
+	}
+}
+
+func existingCommandCodeSessionHeader(headers http.Header) string {
+	// Resolve duplicate spellings consistently across request rebuilds.
+	var selectedName, sessionID string
+	for name, values := range headers {
+		if !strings.EqualFold(name, commandCodeSessionHeader) || (selectedName != "" && name >= selectedName) {
+			continue
+		}
+		for _, value := range values {
+			if validCommandCodeSessionID(value) {
+				selectedName, sessionID = name, value
+				break
+			}
+		}
+	}
+	return sessionID
+}
+
+func validCommandCodeSessionID(value string) bool {
+	if len(value) > 256 || strings.Trim(value, " ") == "" {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] < 0x20 || value[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+func resolveCommandCodeSessionID(c *gin.Context, bodies ...[]byte) string {
+	if c == nil || c.Request == nil {
+		return uuid.NewString()
+	}
+	// Reuse the first ID when the same inbound request is retried.
+	if sessionID := c.GetString(commandCodeSessionContextKey); sessionID != "" {
+		return sessionID
+	}
+
+	var sessionID string
+	owner, _ := scope.From(c.Request.Context())
+	keyID := owner.KeyID
+	if keyID <= 0 {
+		keyID = getAPIKeyIDFromContext(c)
+	}
+	if keyID > 0 {
+		raw := c.GetHeader(commandCodeSessionHeader)
+		if !validCommandCodeSessionID(raw) {
+			// A converted payload may contain a content-derived cache key shared
+			// by unrelated requests. Prefer the original conversation fields.
+			if original := openCodeInboundBodies(c); len(original) > 0 {
+				bodies = original
+			}
+			raw = resolveOpenCodeSessionID(c, nil, false, bodies...)
+		}
+		if raw != "" {
+			sessionID = generateSessionUUID(fmt.Sprintf("commandcode-session:%d:%d:%d:%s",
+				owner.WorkspaceID, owner.ProjectID, keyID, strings.TrimSpace(raw)))
+		}
+	}
+	if sessionID == "" {
+		sessionID = uuid.NewString()
+	}
+	c.Set(commandCodeSessionContextKey, sessionID)
+	return sessionID
 }
 
 // applyOpenCodeUpstreamUserAgent 将发往官方 OpenCode / Command Code 上游的出站

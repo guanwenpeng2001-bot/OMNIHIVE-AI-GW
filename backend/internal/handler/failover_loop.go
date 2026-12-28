@@ -175,6 +175,9 @@ func (s *FailoverState) HandleFailoverError(
 
 // A fallback that failed before dispatch cannot explain an earlier upstream failure.
 func preferredFailoverError(previous, current *service.UpstreamFailoverError) *service.UpstreamFailoverError {
+	if previous != nil && current != nil && previous.Reason == service.CursorPickerUnavailableReason && current.Reason == service.RequestCompatibilityRejectedReason {
+		return previous
+	}
 	if previous != nil && !previous.IsLocalAdmissionFailure() && current.IsLocalAdmissionFailure() {
 		return previous
 	}
@@ -269,6 +272,7 @@ func (s *FailoverState) HandleSelectionExhausted(ctx context.Context) FailoverAc
 	}
 	if s.LastFailoverErr != nil &&
 		s.LastFailoverErr.StatusCode == http.StatusServiceUnavailable &&
+		s.LastFailoverErr.Reason != service.CursorPickerUnavailableReason &&
 		s.SwitchCount <= s.MaxSwitches &&
 		!s.LastFailoverErr.IsLocalAdmissionFailure() &&
 		!s.LastFailoverErr.ExcludePlatformOnFailover &&

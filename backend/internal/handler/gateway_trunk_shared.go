@@ -7,8 +7,10 @@ package handler
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/logger"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/service"
 	"go.uber.org/zap"
@@ -91,5 +93,60 @@ func upstreamClientErrorMapping(statusCode int, anthropicFamily bool) (int, stri
 		return http.StatusBadGateway, "upstream_error", "Upstream service temporarily unavailable"
 	default:
 		return http.StatusBadGateway, "upstream_error", "Upstream request failed"
+	}
+}
+
+type requestFailureResponse struct {
+	status  int
+	code    string
+	message string
+}
+
+// These decisions precede provider error mapping. Each protocol still owns
+// the final JSON or streaming envelope and the default budget error type.
+func mapRequestFailure(c *gin.Context, failure *service.UpstreamFailoverError, budgetErrorType string) *requestFailureResponse {
+	if failure == nil {
+		return nil
+	}
+	status := failure.ClientStatusCode
+	message := failure.ClientMessage
+	switch failure.Reason {
+	case service.RequestCompatibilityRejectedReason:
+		return &requestFailureResponse{status, "invalid_request_error", message}
+	case service.ModelBindingRejectedReason:
+		return &requestFailureResponse{status, string(failure.Reason), message}
+	case service.CommandCodePlanRestrictedReason:
+		if status <= 0 {
+			status = http.StatusForbidden
+		}
+		message = strings.TrimSpace(message)
+		if message == "" {
+			message = "Model unavailable on the selected plan"
+		}
+		service.SetOpsUpstreamError(c, status, message, "")
+		return &requestFailureResponse{status, "permission_error", message}
+	case service.LanePricingUnavailableReason:
+		if status <= 0 {
+			status = http.StatusUnprocessableEntity
+		}
+		message = strings.TrimSpace(message)
+		if message == "" {
+			message = "No applicable pricing is available for this model"
+		}
+		return &requestFailureResponse{status, string(failure.Reason), message}
+	case service.LaneBudgetExceededReason:
+		if status <= 0 {
+			status = http.StatusServiceUnavailable
+		}
+		if status == http.StatusTooManyRequests || status == http.StatusPaymentRequired {
+			budgetErrorType = "rate_limit_error"
+		}
+		message = strings.TrimSpace(message)
+		if message == "" {
+			message = "Request budget check unavailable"
+		}
+		return &requestFailureResponse{status, budgetErrorType, message}
+	default:
+		return nil
 	}
 }

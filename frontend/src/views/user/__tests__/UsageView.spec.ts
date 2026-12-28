@@ -374,6 +374,46 @@ describe('user UsageView', () => {
     expect(getAvailable).toHaveBeenCalled()
   })
 
+  it('filters personal errors by numeric status and ignores an older failure', async () => {
+    const wrapper = mountUsageView()
+    await flushPromises()
+    let rejectFirst!: (error: unknown) => void
+    listMyErrorRequests.mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject }))
+    await wrapper.findAll('button').find(button => button.text() === 'Error records')!.trigger('click')
+    const statuses = wrapper.findAllComponents(Select).find(select =>
+      select.props('options').some((option: SelectOption) => option.value === 429)
+    )!
+    expect(statuses.props('options')).toContainEqual({ value: 422, label: '422' })
+    listMyErrorRequests.mockResolvedValueOnce({ items: [{ model: 'kimi-k3.2-flash' }], total: 1 })
+    statuses.vm.$emit('update:modelValue', 422)
+    statuses.vm.$emit('change', 422)
+    await flushPromises()
+    expect(listMyErrorRequests).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, status_code: 422 }))
+    rejectFirst({ status: 500 })
+    await flushPromises()
+    const page = wrapper.vm as any
+    expect(page.errorNotice).toBeNull()
+    expect(page.errorRows).toEqual([{ model: 'kimi-k3.2-flash' }])
+    wrapper.unmount()
+  })
+
+  it('reloads personal errors when returning after an unfinished request', async () => {
+    const wrapper = mountUsageView()
+    await flushPromises()
+    let finishFirst!: (response: unknown) => void
+    listMyErrorRequests.mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve }))
+    const tab = (label: string) => wrapper.findAll('button').find(button => button.text() === label)!
+    await tab('Error records').trigger('click')
+    await tab('Usage records').trigger('click')
+    finishFirst({ items: [{ model: 'old' }], total: 1 })
+    await flushPromises()
+    expect((wrapper.vm as any).errorRows).toEqual([])
+    await tab('Error records').trigger('click')
+    await flushPromises()
+    expect(listMyErrorRequests).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
   it('includes API keys after the first page in both record filters and queries by the selected key', async () => {
     const firstPageKeys = Array.from({ length: 100 }, (_, index) => ({
       id: index + 1,

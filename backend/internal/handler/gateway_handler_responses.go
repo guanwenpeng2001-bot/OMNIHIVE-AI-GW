@@ -449,44 +449,12 @@ func (h *GatewayHandler) handleResponsesFailoverExhausted(c *gin.Context, lastEr
 		statusCode = lastErr.StatusCode
 	}
 	status, code, message := statusCode, "server_error", "All available accounts exhausted"
-	if lastErr != nil && lastErr.Reason == service.RequestCompatibilityRejectedReason {
-		status, code, message = lastErr.ClientStatusCode, "invalid_request_error", lastErr.ClientMessage
-	} else if lastErr != nil && lastErr.Reason == service.ModelBindingRejectedReason {
-		status, code, message = lastErr.ClientStatusCode, string(service.ModelBindingRejectedReason), lastErr.ClientMessage
-	} else if lastErr != nil && lastErr.Reason == service.CommandCodePlanRestrictedReason {
-		status = lastErr.ClientStatusCode
-		if status <= 0 {
-			status = http.StatusForbidden
-		}
-		code = "permission_error"
-		message = strings.TrimSpace(lastErr.ClientMessage)
-		if message == "" {
-			message = "Model unavailable on the selected plan"
-		}
-		service.SetOpsUpstreamError(c, status, message, "")
-	} else if lastErr != nil && lastErr.Reason == service.LanePricingUnavailableReason {
-		status = lastErr.ClientStatusCode
-		if status <= 0 {
-			status = http.StatusUnprocessableEntity
-		}
-		code = string(service.LanePricingUnavailableReason)
-		message = strings.TrimSpace(lastErr.ClientMessage)
-		if message == "" {
-			message = "No applicable pricing is available for this model"
-		}
-	} else if lastErr != nil && lastErr.Reason == service.LaneBudgetExceededReason {
-		status = lastErr.ClientStatusCode
-		if status <= 0 {
-			status = http.StatusServiceUnavailable
-		}
-		code = "server_error"
-		if status == http.StatusTooManyRequests || status == http.StatusPaymentRequired {
-			code = "rate_limit_error"
-		}
-		message = strings.TrimSpace(lastErr.ClientMessage)
-		if message == "" {
-			message = "Request budget check unavailable"
-		}
+	if lastErr != nil && lastErr.Reason == service.CursorPickerUnavailableReason {
+		status, code, message = lastErr.ClientStatusCode, "server_error", lastErr.ClientMessage
+	} else if mapped := mapRequestFailure(c, lastErr, "server_error"); mapped != nil {
+		status, code, message = mapped.status, mapped.code, mapped.message
+	} else if lastErr != nil && lastErr.Reason == service.CursorAccountAuthFailedReason {
+		status, code, message = h.mapUpstreamError(lastErr.StatusCode)
 	} else if lastErr != nil && lastErr.IsCredentialFailure() {
 		status, message = credentialFailoverClientResponse(lastErr)
 	} else if lastErr != nil && lastErr.IsOpenAICapacityShed() && strings.TrimSpace(lastErr.ClientMessage) != "" {
