@@ -750,8 +750,7 @@ func (h *GatewayHandler) handleGeminiFailoverExhausted(c *gin.Context, failoverE
 		googleError(c, status, msg)
 		return
 	}
-	if failoverErr != nil && failoverErr.TPM != nil {
-		writeGatewayTPMError(c, failoverErr.TPM)
+	if writeExhaustedGatewayTPM(c, failoverErr, false) {
 		return
 	}
 	if failoverErr == nil {

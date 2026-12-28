@@ -126,8 +126,15 @@ func newOpenAIWSUnsupportedModelSwitchError(model string) error {
 	return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "model switch requires reconnect", cause)
 }
 
+var errOpenAIWSTurnAdmission = errors.New("websocket turn admission rejected")
+
+func newOpenAIWSTurnAdmissionCloseError(message string, err error) error {
+	return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, message, fmt.Errorf("%w: %w", errOpenAIWSTurnAdmission, err))
+}
+
 func shouldReportOpenAIWSProxyAccountFailure(err error) bool {
-	return err != nil && !errors.Is(err, errOpenAIWSUnsupportedModelSwitch) && !service.IsOpenAIWSSessionPreemptedError(err)
+	return err != nil && !errors.Is(err, errOpenAIWSUnsupportedModelSwitch) &&
+		!errors.Is(err, errOpenAIWSTurnAdmission) && !service.IsOpenAIWSSessionPreemptedError(err)
 }
 
 // openAIWSIngressEndedByClient reports whether a finished ingress WebSocket turn
@@ -1798,8 +1805,7 @@ func (h *OpenAIGatewayHandler) handleAnthropicFailoverExhausted(c *gin.Context, 
 		h.anthropicStreamingAwareError(c, status, errType, msg, streamStarted)
 		return
 	}
-	if failoverErr != nil && failoverErr.TPM != nil {
-		writeGatewayTPMError(c, failoverErr.TPM)
+	if writeExhaustedGatewayTPM(c, failoverErr, streamStarted) {
 		return
 	}
 	if failoverErr == nil {
@@ -3160,12 +3166,12 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					return nil
 				}
 				if err := h.billingCacheService.CheckBillingEligibility(turnCtx, apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(turnCtx, apiKey)); err != nil {
-					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "billing check failed", err)
+					return newOpenAIWSTurnAdmissionCloseError("billing check failed", err)
 				}
 				if plan := activePlan.Load(); apiKey.HasPeriodBudget() || plan.HasProjectBudgetCoordinator() {
 					if err := plan.ReserveBudget(turnCtx, turnBudgetEstimate); err != nil {
 						_, _, message := gatewayBudgetErrorResponse(err)
-						return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, message, err)
+						return newOpenAIWSTurnAdmissionCloseError(message, err)
 					}
 				}
 				// 防御式清理：避免异常路径下旧槽位覆盖导致泄漏。
@@ -3352,6 +3358,14 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			if closeOpenAIWSDispatchScopeDenial(err, wsConn.Close) {
 				return
 			}
+			switch {
+			case errors.Is(err, journal.ErrDispatch):
+				_ = closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "Execution admission unavailable")
+				return
+			case service.IsAttemptAdmissionError(err):
+				_ = closeOpenAIClientWS(wsConn, coderws.StatusInternalError, "websocket turn admission failed")
+				return
+			}
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
 				retryPayload, retryCurrentTurn := service.OpenAIWSCurrentTurnRetryPayload(err)
@@ -3424,6 +3438,21 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					_ = closeOpenAIClientWS(wsConn, coderws.StatusNormalClosure, "")
 				}
 				return
+			}
+
+			if !hasClientCloseErr {
+				switch {
+				case errors.Is(err, service.ErrAccountModelUnsupported):
+					_ = closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "selected account cannot serve this model, please reconnect")
+					return
+				case errors.Is(err, service.ErrModelPricingUnavailable),
+					errors.Is(err, service.ErrAPIKeyBudgetExceeded),
+					errors.Is(err, service.ErrAPIKeyBudgetInsufficientBalance),
+					errors.Is(err, service.ErrAPIKeyBudgetUnavailable):
+					_, _, message := gatewayBudgetErrorResponse(err)
+					_ = closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, message)
+					return
+				}
 			}
 
 			if shouldReportOpenAIWSProxyAccountFailure(err) {
@@ -3673,8 +3702,7 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		h.handleStreamingAwareError(c, status, errType, msg, streamStarted)
 		return
 	}
-	if failoverErr != nil && failoverErr.TPM != nil {
-		writeGatewayTPMError(c, failoverErr.TPM)
+	if writeExhaustedGatewayTPM(c, failoverErr, streamStarted) {
 		return
 	}
 	if failoverErr == nil {

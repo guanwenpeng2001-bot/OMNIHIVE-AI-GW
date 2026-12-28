@@ -1906,6 +1906,25 @@ func TestShouldReportOpenAIWSProxyAccountFailure(t *testing.T) {
 		require.Equal(t, "model switch requires reconnect", closeErr.Reason())
 	})
 
+	for _, tt := range []struct {
+		name    string
+		message string
+		cause   error
+	}{
+		{name: "billing", message: "billing check failed", cause: service.ErrInsufficientBalance},
+		{name: "budget", message: service.ErrAPIKeyBudgetExceeded.Message, cause: service.ErrAPIKeyBudgetExceeded},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := fmt.Errorf("wrapped ingress turn: %w", newOpenAIWSTurnAdmissionCloseError(tt.message, tt.cause))
+			require.ErrorIs(t, err, tt.cause)
+			require.False(t, shouldReportOpenAIWSProxyAccountFailure(err))
+			var closeErr *service.OpenAIWSClientCloseError
+			require.ErrorAs(t, err, &closeErr)
+			require.Equal(t, coderws.StatusPolicyViolation, closeErr.StatusCode())
+			require.Equal(t, tt.message, closeErr.Reason())
+		})
+	}
+
 	t.Run("upstream policy violation still penalizes account", func(t *testing.T) {
 		err := service.NewOpenAIWSClientCloseError(
 			coderws.StatusPolicyViolation,

@@ -77,7 +77,7 @@ func NewKimiActionService(httpUpstream HTTPUpstream, cfg *config.Config) *KimiAc
 }
 
 // SearchWeb 执行一次 Kimi 联网搜索。同步请求：取消随 ctx 传播（上游 408 client_canceled
-// 原样映射），无任务生命周期。返回错误均为 infraerrors.ApplicationError 或 ctx.Err()。
+// 原样映射），无任务生命周期。本地派发拒绝保留其类型供调用方处理。
 func (s *KimiActionService) SearchWeb(ctx context.Context, account *Account, request KimiWebSearchRequest) (*KimiWebSearchResult, error) {
 	if s == nil || s.httpUpstream == nil {
 		return nil, infraerrors.New(http.StatusInternalServerError, "KIMI_SEARCH_NOT_CONFIGURED", "kimi action service is not configured")
@@ -142,8 +142,8 @@ func (s *KimiActionService) SearchWeb(ctx context.Context, account *Account, req
 	}
 	resp, err := generationDo(accountHTTPUpstream(s.httpUpstream, account), req, proxyURL, account.ID, maxInt(account.Concurrency, 1))
 	if err != nil {
-		if IsAttemptAdmissionError(err) {
-			return nil, err
+		if rejection := dispatchRejection(callCtx, nil, account, err, OpsUpstreamErrorEvent{}, nil); rejection != nil {
+			return nil, rejection
 		}
 		if ctxErr := callCtx.Err(); ctxErr != nil {
 			return nil, ctxErr

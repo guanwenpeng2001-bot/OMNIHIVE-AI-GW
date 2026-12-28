@@ -16,6 +16,10 @@ import (
 	"go.uber.org/zap"
 )
 
+type antigravityImageForwarder interface {
+	ForwardImages(context.Context, *gin.Context, *service.Account, *service.AntigravityImagesRequest, ...service.ForwardGeminiOption) (*service.ForwardResult, error)
+}
+
 // AntigravityImages is the provider-side entry for the Antigravity standard-entry
 // image actions (image.generate / image.edit).
 //
@@ -27,6 +31,10 @@ import (
 // Antigravity API-key deployments keep using the Gemini-compatible bridge. Neither
 // path borrows a Gemini API key.
 func (h *GatewayHandler) AntigravityImages(c *gin.Context) {
+	h.antigravityImages(c, h.antigravityGatewayService)
+}
+
+func (h *GatewayHandler) antigravityImages(c *gin.Context, provider antigravityImageForwarder) {
 	requestStart := time.Now()
 	apiKey, ok := middleware2.GetAPIKeyFromContext(c)
 	if !ok {
@@ -107,6 +115,7 @@ func (h *GatewayHandler) AntigravityImages(c *gin.Context) {
 
 	sessionHash := h.openAIGatewayService.GenerateExplicitSessionHash(c, body)
 	excluded := map[int64]struct{}{}
+	var lastFailure *service.UpstreamFailoverError
 	maxSwitches := h.maxAccountSwitches
 	if maxSwitches <= 0 {
 		maxSwitches = 1
@@ -120,6 +129,9 @@ func (h *GatewayHandler) AntigravityImages(c *gin.Context) {
 			if failoverClientGone(c) {
 				return
 			}
+			if lastFailure != nil && errors.Is(err, service.ErrNoAvailableAccounts) {
+				break
+			}
 			cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, requestModel, requestModel, service.PlatformAntigravity)
 			if !cls.ModelNotFound {
 				markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
@@ -128,6 +140,9 @@ func (h *GatewayHandler) AntigravityImages(c *gin.Context) {
 			return
 		}
 		if selection == nil || selection.Account == nil {
+			if lastFailure != nil {
+				break
+			}
 			markOpsRoutingCapacityLimited(c)
 			h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "No eligible Antigravity image accounts")
 			return
@@ -143,12 +158,11 @@ func (h *GatewayHandler) AntigravityImages(c *gin.Context) {
 		}
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 
-		writerSizeBeforeForward := c.Writer.Size()
 		var result *service.ForwardResult
 		if account.Type == service.AccountTypeAPIKey {
 			result, err = h.geminiCompatService.ForwardAction(c.Request.Context(), c, account, action, request.CanonicalBody)
 		} else {
-			result, err = h.antigravityGatewayService.ForwardImages(
+			result, err = provider.ForwardImages(
 				c.Request.Context(),
 				c,
 				account,
@@ -170,20 +184,32 @@ func (h *GatewayHandler) AntigravityImages(c *gin.Context) {
 			}
 			return
 		}
+		if c.Writer.Written() || failoverClientGone(c) || writeGatewayAdmissionRequestError(c, err) {
+			return
+		}
 		var failoverErr *service.UpstreamFailoverError
-		if errors.As(err, &failoverErr) && c.Writer.Size() == writerSizeBeforeForward {
-			// Nothing was written downstream yet, so the request can move to
-			// another account on the same provider identity.
+		if errors.As(err, &failoverErr) {
+			lastFailure = preferredFailoverError(lastFailure, failoverErr)
+			if !failoverErr.ShouldRetryNextAccount() || failoverErr.ExcludePlatformOnFailover {
+				if lastFailure != failoverErr {
+					break
+				}
+				h.handleFailoverExhausted(c, failoverErr, service.PlatformAntigravity, false)
+				return
+			}
 			excluded[account.ID] = struct{}{}
 			reqLog.Warn("antigravity.images.failover_switching", zap.Int64("account_id", account.ID), zap.Int("upstream_status", failoverErr.StatusCode))
 			continue
 		}
-		// The upstream path already wrote (or deliberately suppressed) the
-		// response; surface the failure as-is.
 		reqLog.Warn("antigravity.images.forward_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+		h.errorResponse(c, http.StatusBadGateway, "api_error", "Antigravity image request failed")
 		return
 	}
 
+	if lastFailure.IsLocalAdmissionFailure() {
+		h.handleFailoverExhausted(c, lastFailure, service.PlatformAntigravity, false)
+		return
+	}
 	h.errorResponse(c, http.StatusBadGateway, "api_error", "Antigravity image request failed after account switches")
 }
 

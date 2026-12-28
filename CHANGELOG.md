@@ -4,6 +4,15 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.44 - 2026-12-28
+
+### Fixed
+
+- Return HTTP 422 when Antigravity has no price for a model. Skip retries on that platform and keep eligible composite alternatives available.
+- Preserve access, budget, and dispatch errors during retries and protocol conversion. Exclude local rejections from account health metrics.
+- Send one protocol-specific error when a token limit interrupts a stream. Return the original error status for image, search, and embedding requests rejected before dispatch.
+- Stop a rejected WebSocket turn without replaying a completed turn or sending a second error to the client.
+
 ## 0.3.43 - 2026-12-27
 
 ### Fixed

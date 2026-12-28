@@ -344,11 +344,7 @@ func (s *OpenAIGatewayService) sendCCUpstreamRequest(
 	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 	if err != nil {
 		reported := s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false)
-		if IsAttemptAdmissionError(err) || errors.Is(err, ErrAccountModelUnsupported) ||
-			errors.Is(err, ErrModelPricingUnavailable) ||
-			errors.Is(err, ErrAPIKeyBudgetExceeded) ||
-			errors.Is(err, ErrAPIKeyBudgetInsufficientBalance) ||
-			errors.Is(err, ErrAPIKeyBudgetUnavailable) {
+		if isDispatchAdmissionError(err) {
 			return nil, reported
 		}
 		if owned, _ := ctx.Value(boundedStreamContextKey{}).(bool); owned {

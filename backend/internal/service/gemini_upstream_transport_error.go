@@ -26,14 +26,8 @@ var geminiModelBindingRejectedBody = []byte(`{"error":{"code":422,"type":"model_
 //
 // 本函数不写响应：响应归 handler 所有（换号，或耗尽后按端点格式渲染错误）。
 func (s *GeminiMessagesCompatService) handleUpstreamTransportError(ctx context.Context, requestContext *gin.Context, account *Account, err error) error {
-	if errors.Is(err, ErrAccountModelUnsupported) {
-		return modelBindingRejectedFailover(requestContext, account, err, OpsUpstreamErrorEvent{}, geminiModelBindingRejectedBody)
-	}
-	if laneErr, ok := laneAdmissionFailoverError(ctx, requestContext, account, err, OpsUpstreamErrorEvent{}); ok {
-		return laneErr
-	}
-	if IsAttemptAdmissionError(err) {
-		return err
+	if rejected := dispatchRejection(ctx, requestContext, account, err, OpsUpstreamErrorEvent{}, geminiModelBindingRejectedBody); rejected != nil {
+		return rejected
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()

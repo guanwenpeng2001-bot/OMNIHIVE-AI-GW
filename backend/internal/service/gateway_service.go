@@ -747,14 +747,21 @@ func (e *UpstreamFailoverError) IsCredentialFailure() bool {
 	return e != nil && e.Stage == GatewayFailureStageAccountAuth
 }
 
-// ShouldReportAccountScheduleFailure prevents provider- and request-scoped
-// credential failures from being misattributed to the selected account. Legacy
-// and inference failures retain their existing scheduler-health behavior.
-func (e *UpstreamFailoverError) ShouldReportAccountScheduleFailure() bool {
+// IsLocalAdmissionFailure identifies token, binding and pricing checks made before dispatch.
+func (e *UpstreamFailoverError) IsLocalAdmissionFailure() bool {
 	if e == nil {
 		return false
 	}
-	return e.TPM == nil && e.Reason != ModelBindingRejectedReason && e.Reason != RequestCompatibilityRejectedReason && (!e.IsCredentialFailure() || e.Scope == GatewayFailureScopeAccount)
+	return e.TPM != nil || e.Reason == ModelBindingRejectedReason ||
+		e.Reason == LanePricingUnavailableReason || e.Reason == LaneBudgetExceededReason
+}
+
+// ShouldReportAccountScheduleFailure limits health penalties to failures attributable to the account.
+func (e *UpstreamFailoverError) ShouldReportAccountScheduleFailure() bool {
+	if e == nil || e.IsLocalAdmissionFailure() || e.Reason == RequestCompatibilityRejectedReason {
+		return false
+	}
+	return !e.IsCredentialFailure() || e.Scope == GatewayFailureScopeAccount
 }
 
 // sseStreamErrorEventError 表示上游 SSE 流体内出现 event:error 帧。

@@ -183,6 +183,9 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 		sessionHash:     forwardOpts.sessionHash,
 	})
 	if err != nil {
+		if rejected := dispatchRejection(ctx, c, account, err, OpsUpstreamErrorEvent{}, geminiModelBindingRejectedBody); rejected != nil {
+			return nil, rejected
+		}
 		// 检查是否是账号切换信号，转换为 UpstreamFailoverError 让 Handler 切换账号
 		if switchErr, ok := IsAntigravityAccountSwitchError(err); ok {
 			return nil, &UpstreamFailoverError{
@@ -232,7 +235,10 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 					fallbackReq, err := antigravity.NewAPIRequestWithURL(ctx, fallbackBaseURL, upstreamAction, accessToken, fallbackWrapped)
 					if err == nil {
 						fallbackResp, err := doCatalogCheckedGeneration(s.httpUpstream, s.accountRepo, fallbackReq, proxyURL, account)
-						if err == nil && fallbackResp.StatusCode < 400 {
+						if rejected := dispatchRejection(ctx, c, account, err, OpsUpstreamErrorEvent{}, geminiModelBindingRejectedBody); rejected != nil {
+							return nil, rejected
+						}
+						if err == nil && fallbackResp != nil && fallbackResp.StatusCode < 400 {
 							_ = resp.Body.Close()
 							resp = fallbackResp
 							forwardedModel = fallbackModel
@@ -293,6 +299,9 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 					groupID:         forwardOpts.groupID,
 					sessionHash:     forwardOpts.sessionHash,
 				})
+				if rejected := dispatchRejection(ctx, c, account, retryErr, OpsUpstreamErrorEvent{}, geminiModelBindingRejectedBody); rejected != nil {
+					return nil, rejected
+				}
 				if retryErr == nil {
 					retryResp := retryResult.resp
 					if retryResp.StatusCode < 400 {

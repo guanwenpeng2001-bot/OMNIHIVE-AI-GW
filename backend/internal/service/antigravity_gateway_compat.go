@@ -229,6 +229,9 @@ func (s *AntigravityGatewayService) forwardAntigravityCompat(
 		sessionHash:     "",
 	})
 	if err != nil {
+		if rejected := dispatchRejection(ctx, c, account, err, OpsUpstreamErrorEvent{}, openAIModelBindingRejectedBody); rejected != nil {
+			return nil, rejected
+		}
 		return nil, s.handleAntigravityCompatTransportError(c, err)
 	}
 

@@ -2447,8 +2447,19 @@ func (s *OpenAIGatewayService) isOpenAIAccountTransportCompatible(account *Accou
 	return s.getOpenAIWSProtocolResolver().Resolve(account).Transport == requiredTransport
 }
 
+func shouldReportOpenAIAccountFailure(err error) bool {
+	if isDispatchAdmissionError(err) {
+		return false
+	}
+	var failover *UpstreamFailoverError
+	return !errors.As(err, &failover) || failover.ShouldReportAccountScheduleFailure()
+}
+
 func (s *OpenAIGatewayService) ReportOpenAIAccountScheduleResult(account *Account, model string, success bool, firstTokenMs *int, observedErr ...error) bool {
 	if account == nil {
+		return false
+	}
+	if !success && len(observedErr) > 0 && !shouldReportOpenAIAccountFailure(observedErr[0]) {
 		return false
 	}
 	accountID := account.ID

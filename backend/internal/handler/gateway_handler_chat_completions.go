@@ -475,6 +475,9 @@ func (h *GatewayHandler) chatCompletionsErrorResponse(c *gin.Context, status int
 
 // handleCCFailoverExhausted writes a failover-exhausted error in CC format.
 func (h *GatewayHandler) handleCCFailoverExhausted(c *gin.Context, lastErr *service.UpstreamFailoverError, streamStarted bool) {
+	if writeExhaustedGatewayTPM(c, lastErr, streamStarted) {
+		return
+	}
 	if lastErr != nil && lastErr.Reason == service.RequestCompatibilityRejectedReason {
 		if streamStarted {
 			h.handleStreamingAwareError(c, lastErr.ClientStatusCode, "invalid_request_error", lastErr.ClientMessage, true)

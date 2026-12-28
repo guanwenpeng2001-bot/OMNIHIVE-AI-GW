@@ -103,6 +103,20 @@ func (h *OpenAIGatewayHandler) KimiSearch(c *gin.Context) {
 	setOpsSelectedAccount(c, account.ID, account.Platform)
 	search, usage, err := h.gatewayService.SearchKimi(requestContext, account, request)
 	if err != nil {
+		if writeGatewayAdmissionRequestError(c, err) {
+			return
+		}
+		var failoverErr *service.UpstreamFailoverError
+		if errors.As(err, &failoverErr) && failoverErr.IsLocalAdmissionFailure() {
+			h.handleFailoverExhausted(c, failoverErr, false)
+			return
+		}
+		if service.IsAttemptAdmissionError(err) {
+			if !failoverClientGone(c) && !c.Writer.Written() {
+				h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "Kimi search dispatch unavailable")
+			}
+			return
+		}
 		h.gatewayService.ReportOpenAIAccountScheduleResult(account, "", false, nil, err)
 		var applicationError *infraerrors.ApplicationError
 		if errors.As(err, &applicationError) {

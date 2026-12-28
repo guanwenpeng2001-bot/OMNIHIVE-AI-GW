@@ -190,10 +190,10 @@ func (s *OpenAIGatewayService) ForwardEmbeddings(
 		writeOpenAIEmbeddingsError(c, http.StatusNotFound, "model_not_found", "Model does not support embeddings")
 		return nil, err
 	}
-	if IsTPMAdmissionError(err) {
-		return nil, err
-	}
 	if err != nil {
+		if rejected := dispatchRejection(ctx, c, account, err, OpsUpstreamErrorEvent{}, openAIModelBindingRejectedBody); rejected != nil {
+			return nil, rejected
+		}
 		safeErr := sanitizeUpstreamErrorMessage(err.Error())
 		setOpsUpstreamError(c, 0, safeErr, "")
 		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{

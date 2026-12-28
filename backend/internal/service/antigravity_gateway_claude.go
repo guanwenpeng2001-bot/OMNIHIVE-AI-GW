@@ -150,6 +150,9 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 		sessionHash:     forwardOpts.sessionHash,
 	})
 	if err != nil {
+		if rejected := dispatchRejection(ctx, c, account, err, OpsUpstreamErrorEvent{}, gatewayModelBindingRejectedBody); rejected != nil {
+			return nil, rejected
+		}
 		// 检查是否是账号切换信号，转换为 UpstreamFailoverError 让 Handler 切换账号
 		if switchErr, ok := IsAntigravityAccountSwitchError(err); ok {
 			return nil, &UpstreamFailoverError{
@@ -239,6 +242,9 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 					groupID:         forwardOpts.groupID,
 					sessionHash:     forwardOpts.sessionHash,
 				})
+				if rejected := dispatchRejection(ctx, c, account, retryErr, OpsUpstreamErrorEvent{}, gatewayModelBindingRejectedBody); rejected != nil {
+					return nil, rejected
+				}
 				if retryErr != nil {
 					appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 						ProxyID:            opsUpstreamProxyID(account),
@@ -369,6 +375,9 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 							groupID:         forwardOpts.groupID,
 							sessionHash:     forwardOpts.sessionHash,
 						})
+						if rejected := dispatchRejection(ctx, c, account, retryErr, OpsUpstreamErrorEvent{}, gatewayModelBindingRejectedBody); rejected != nil {
+							return nil, rejected
+						}
 						if retryErr == nil {
 							retryResp := retryResult.resp
 							if retryResp.StatusCode < 400 {

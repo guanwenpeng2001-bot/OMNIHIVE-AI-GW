@@ -80,6 +80,9 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 	// 发送请求
 	resp, err := doCatalogCheckedGeneration(s.httpUpstream, s.accountRepo, req, proxyURL, account)
 	if err != nil {
+		if rejected := dispatchRejection(ctx, c, account, err, OpsUpstreamErrorEvent{}, gatewayModelBindingRejectedBody); rejected != nil {
+			return nil, rejected
+		}
 		logger.LegacyPrintf("service.antigravity_gateway", "%s upstream request failed: %v", prefix, err)
 		return nil, fmt.Errorf("upstream request failed: %w", err)
 	}

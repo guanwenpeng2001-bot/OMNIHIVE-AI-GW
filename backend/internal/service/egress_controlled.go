@@ -73,7 +73,7 @@ func (e *ControlledEgress) send(req *http.Request, send func(*http.Request) (*ht
 		if req.Context().Err() != nil {
 			return nil, req.Context().Err()
 		}
-		if IsAttemptAdmissionError(err) {
+		if isDispatchAdmissionError(err) {
 			return nil, err
 		}
 		return nil, errEgress
