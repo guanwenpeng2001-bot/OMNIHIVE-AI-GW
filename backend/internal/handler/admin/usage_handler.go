@@ -78,6 +78,26 @@ func (h *UsageHandler) List(c *gin.Context) {
 	}
 	filters.ExactTotal = exactTotal
 
+	snapshot := c.Query("snapshot")
+	if snapshot != "" {
+		var maxID int64
+		var err error
+		if snapshot == "new" {
+			maxID, err = h.usageService.CaptureListSnapshot(c.Request.Context())
+			if err != nil {
+				response.ErrorFrom(c, err)
+				return
+			}
+		} else {
+			maxID, err = strconv.ParseInt(snapshot, 10, 64)
+			if err != nil || maxID < 0 {
+				response.BadRequest(c, "Invalid usage snapshot")
+				return
+			}
+		}
+		filters.PageMaxID = &maxID
+	}
+
 	params := pagination.PaginationParams{
 		Page:      page,
 		PageSize:  pageSize,
@@ -94,7 +114,24 @@ func (h *UsageHandler) List(c *gin.Context) {
 	for i := range records {
 		out = append(out, *dto.UsageLogFromServiceAdmin(&records[i]))
 	}
-	response.Paginated(c, out, result.Total, page, pageSize)
+	if filters.PageMaxID == nil {
+		response.Paginated(c, out, result.Total, page, pageSize)
+		return
+	}
+
+	response.Success(c, struct {
+		response.PaginatedData
+		SnapshotID string `json:"snapshot_id"`
+	}{
+		PaginatedData: response.PaginatedData{
+			Items:    out,
+			Total:    result.Total,
+			Page:     page,
+			PageSize: pageSize,
+			Pages:    max(result.Pages, 1),
+		},
+		SnapshotID: strconv.FormatInt(*filters.PageMaxID, 10),
+	})
 }
 
 // Stats handles getting usage statistics with filters

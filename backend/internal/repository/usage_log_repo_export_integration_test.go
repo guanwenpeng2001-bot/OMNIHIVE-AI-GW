@@ -8,6 +8,7 @@ import (
 	"time"
 
 	dbent "github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/ent"
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/pagination"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/usagestats"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/service"
 	"github.com/stretchr/testify/require"
@@ -113,6 +114,41 @@ func TestUsageLogExportSnapshotRangeExcludesRowsCreatedAfterTheFreeze(t *testing
 
 	require.Equal(t, []int64{inside}, ids)
 	require.NotContains(t, ids, afterFreeze, "rows written after the snapshot freeze stay outside the export")
+	require.NoError(t, tx.Rollback())
+}
+
+func TestAdminUsageSnapshotStaysStableAcrossInserts(t *testing.T) {
+	ctx := t.Context()
+	tx := testEntTx(t)
+	client := tx.Client()
+	repo := newUsageLogRepositoryWithSQL(client, tx)
+	user := mustCreateUser(t, client, &service.User{Email: "usage-pages@test.com"})
+	key := mustCreateApiKey(t, client, &service.APIKey{UserID: user.ID, Key: "usage-pages-fixture", Name: "usage-pages"})
+	account := mustCreateAccount(t, client, &service.Account{Name: "usage-pages"})
+	stamp := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
+	insert := func(model string) int64 {
+		return usageExportFixtureLog(t, tx, repo, user.ID, key.ID, account.ID, stamp, model)
+	}
+	first, second, third := insert("alpha"), insert("beta"), insert("gamma")
+	fence, err := repo.CaptureListSnapshot(ctx)
+	require.NoError(t, err)
+	page := func(n int, boundary *int64, wantTotal int64) []int64 {
+		t.Helper()
+		logs, result, err := repo.ListWithFilters(ctx, pagination.PaginationParams{
+			Page: n, PageSize: 2, SortBy: "created_at", SortOrder: "desc",
+		}, UsageLogFilters{UserID: user.ID, PageMaxID: boundary})
+		require.NoError(t, err)
+		require.Equal(t, wantTotal, result.Total)
+		ids := make([]int64, len(logs))
+		for i := range logs {
+			ids[i] = logs[i].ID
+		}
+		return ids
+	}
+	require.Equal(t, []int64{third, second}, page(1, &fence, 3))
+	newest := insert("delta")
+	require.Equal(t, []int64{first}, page(2, &fence, 3))
+	require.Equal(t, []int64{newest, third}, page(1, nil, 4))
 	require.NoError(t, tx.Rollback())
 }
 

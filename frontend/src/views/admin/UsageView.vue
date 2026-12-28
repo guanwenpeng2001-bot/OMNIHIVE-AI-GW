@@ -350,6 +350,7 @@ const defaultRange = getLast24HoursRangeDates()
 const startDate = ref(defaultRange.start); const endDate = ref(defaultRange.end)
 const filters = ref<AdminUsageQueryParams>({ user_id: undefined, model: undefined, group_id: undefined, request_type: undefined, native_compaction_v2: null, billing_type: null, ...reportQueryContext, start_date: startDate.value, end_date: endDate.value })
 const pagination = reactive({ page: 1, page_size: getPersistedPageSize(), total: 0 })
+let usageSnapshotID: string | undefined
 const sortState = reactive({
   sort_by: 'created_at',
   sort_order: 'desc' as 'asc' | 'desc'
@@ -439,7 +440,8 @@ const buildUsageListParams = (
   }
 }
 
-const loadLogs = async () => {
+const loadLogs = async (renewSnapshot = false) => {
+  if (renewSnapshot) usageSnapshotID = undefined
   abortController?.abort()
   const controller = new AbortController()
   abortController = controller
@@ -448,8 +450,12 @@ const loadLogs = async () => {
   usageLogs.value = []
   pagination.total = 0
   try {
-    const response = await adminAPI.usage.list(buildUsageListParams(pagination.page, pagination.page_size, false), { signal: controller.signal })
+    const response = await adminAPI.usage.list({
+      ...buildUsageListParams(pagination.page, pagination.page_size, false),
+      snapshot: usageSnapshotID ?? 'new'
+    }, { signal: controller.signal })
     if (controller.signal.aborted || abortController !== controller) return
+    usageSnapshotID = response.snapshot_id
     usageLogs.value = response.items
     pagination.total = response.total
   } catch (error: any) {
@@ -605,7 +611,7 @@ const loadChartData = async () => {
 const applyFilters = () => {
   pagination.page = 1
   invalidateModelStatsCache()
-  loadLogs()
+  loadLogs(true)
   loadStats()
   loadModelStats(modelDistributionSource.value, true)
   loadChartData()
@@ -618,7 +624,7 @@ const applyFilters = () => {
 }
 const refreshData = () => {
   invalidateModelStatsCache()
-  loadLogs()
+  loadLogs(true)
   loadStats(true)
   loadModelStats(modelDistributionSource.value, true)
   loadChartData()
@@ -639,7 +645,7 @@ const handleSort = (key: string, order: 'asc' | 'desc') => {
   sortState.sort_by = key
   sortState.sort_order = order
   pagination.page = 1
-  loadLogs()
+  loadLogs(true)
 }
 
 const handleIpGeoBatchFailed = () => {
