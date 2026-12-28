@@ -852,6 +852,72 @@ describe('admin UsageView errors tab filter forwarding', () => {
     vi.useRealTimers()
   })
 
+  it('keeps the latest model and status results when an older request finishes last', async () => {
+    const wrapper = mountRouteFilteredUsageView()
+    await flushPromises()
+    let finishFirst!: (value: unknown) => void
+    listErrorLogs.mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve }))
+    const tabs = wrapper.findAll('[data-testid="usage-detail-tab"]')
+    await tabs[1].trigger('click')
+    const vm = wrapper.vm as any
+    vm.filters.model = 'kimi-k3.2-flash'
+    vm.filters.status_code = 422
+    const row = { id: 42, model: 'kimi-k3.2-flash' }
+    listErrorLogs.mockResolvedValueOnce({ items: [row], total: 1 })
+    wrapper.getComponent(UsageFiltersStub).vm.$emit('change')
+    await flushPromises()
+    expect(listErrorLogs).toHaveBeenLastCalledWith(expect.objectContaining({
+      model: 'kimi-k3.2-flash', status_codes: '422', page: 1,
+    }))
+    finishFirst({ items: [{ id: 34 }], total: 99 })
+    await flushPromises()
+    expect(vm.errRows).toEqual([row])
+    expect(vm.modelNameOptions).toContain(row.model)
+    expect(vm.errTotal).toBe(1)
+    expect(vm.errLoading).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('offers the requested model on mapped errors and falls back to the legacy name', async () => {
+    const wrapper = mountRouteFilteredUsageView()
+    await flushPromises()
+    listErrorLogs.mockResolvedValueOnce({
+      total: 4,
+      items: [
+        { model: 'internal-alias', requested_model: 'public-id' },
+        { model: '', requested_model: 'request-only' },
+        { model: 'legacy-id' },
+        { model: 'blank-request', requested_model: '   ' },
+      ],
+    })
+    await wrapper.findAll('[data-testid="usage-detail-tab"]')[1].trigger('click')
+    await flushPromises()
+    const models = (wrapper.vm as any).modelNameOptions
+    expect(models).toEqual(expect.arrayContaining(['public-id', 'request-only', 'legacy-id', 'blank-request']))
+    expect(models).not.toContain('internal-alias')
+    wrapper.unmount()
+  })
+
+  it('discards an in-flight error query when leaving the tab and reloads on return', async () => {
+    const wrapper = mountRouteFilteredUsageView()
+    await flushPromises()
+    let rejectFirst!: (reason: unknown) => void
+    listErrorLogs.mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject }))
+    const tabs = wrapper.findAll('[data-testid="usage-detail-tab"]')
+    await tabs[1].trigger('click')
+    await tabs[0].trigger('click')
+    const vm = wrapper.vm as any
+    expect(vm.errLoading).toBe(false)
+    showError.mockClear()
+    rejectFirst({ status: 500 })
+    await flushPromises()
+    expect(showError).not.toHaveBeenCalled()
+    await tabs[1].trigger('click')
+    await flushPromises()
+    expect(listErrorLogs).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
   it('forwards model/account_id/group_id to listErrorLogs on the errors tab', async () => {
     const wrapper = mount(UsageView, {
       global: { stubs: {

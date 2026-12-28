@@ -1,6 +1,9 @@
 package service
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // UserErrorRequest 是面向终端用户的"错误请求"精简脱敏视图（白名单）。
 // 严禁包含 account / api_key_prefix / upstream_endpoint / user_email 等
@@ -94,7 +97,7 @@ func ToUserErrorRequest(e *OpsErrorLog) *UserErrorRequest {
 	if e == nil {
 		return nil
 	}
-	model := e.RequestedModel
+	model := strings.TrimSpace(e.RequestedModel)
 	if model == "" {
 		model = e.Model
 	}

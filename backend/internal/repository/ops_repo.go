@@ -170,6 +170,8 @@ func opsInsertErrorLogArgs(input *service.OpsInsertErrorLogInput) []any {
 	}
 }
 
+const opsRequestedModelSQL = `COALESCE(NULLIF(BTRIM(e.requested_model, E' \t\n\r\f\013'), ''), e.model)`
+
 // opsErrorLogsOrderBy builds the ORDER BY clause from a whitelist, mirroring
 // usageLogOrderBy semantics. Unknown SortBy falls back to created_at; e.id is
 // always appended as tiebreaker for stable pagination.
@@ -184,7 +186,7 @@ func opsErrorLogsOrderBy(filter *service.OpsErrorLogFilter) string {
 	var column string
 	switch sortBy {
 	case "model":
-		column = "COALESCE(NULLIF(TRIM(e.requested_model), ''), e.model)"
+		column = opsRequestedModelSQL
 	case "status_code":
 		// 与展示列/过滤保持同义:列表展示 COALESCE(upstream_status_code, status_code, 0),
 		// status_code 过滤也用同一表达式,故排序必须一致——否则 recovered upstream 行
@@ -1021,10 +1023,10 @@ func buildOpsErrorLogsWhere(filter *service.OpsErrorLogFilter) (string, []any) {
 	if m := strings.TrimSpace(filter.Model); m != "" {
 		if filter.ModelFuzzy {
 			args = append(args, "%"+escapeLikePattern(m)+"%")
-			clauses = append(clauses, "COALESCE(e.requested_model, e.model, '') ILIKE $"+itoa(len(args)))
+			clauses = append(clauses, opsRequestedModelSQL+" ILIKE $"+itoa(len(args)))
 		} else {
 			args = append(args, m)
-			clauses = append(clauses, "COALESCE(e.requested_model, e.model, '') = $"+itoa(len(args)))
+			clauses = append(clauses, opsRequestedModelSQL+" = $"+itoa(len(args)))
 		}
 	}
 	if filter.ExcludeCountTokens {

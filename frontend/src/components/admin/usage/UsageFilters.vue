@@ -87,7 +87,15 @@
         <!-- Model Filter -->
         <div class="w-full sm:w-auto sm:min-w-[220px]">
           <label class="input-label">{{ t('usage.model') }}</label>
-          <Select v-model="filters.model" :options="modelOptions" searchable @change="emitChange" />
+          <Select
+            v-model="filters.model"
+            :options="modelOptions"
+            searchable
+            :search-placeholder="mode === 'errors' ? t('routing.modelPlaceholder') : undefined"
+            :creatable="mode === 'errors'"
+            :clearable="mode === 'errors'"
+            @change="emitChange"
+          />
         </div>
 
         <!-- Account Filter (admin scope only) -->
@@ -212,7 +220,7 @@ import { ref, onMounted, onUnmounted, toRef, watch, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
-import { COMMON_ERROR_STATUS_CODES } from '@/utils/errorBadges'
+import { COMMON_ERROR_STATUS_CODES, ERROR_CATEGORY_CODES } from '@/utils/errorBadges'
 import type { SimpleApiKey, SimpleUser } from '@/api/admin/usage'
 
 type ModelValue = Record<string, any>
@@ -298,10 +306,14 @@ const accountResults = ref<SimpleAccount[]>([])
 const showAccountDropdown = ref(false)
 let accountSearchTimeout: ReturnType<typeof setTimeout> | null = null
 
-const modelOptions = computed<SelectOption[]>(() => [
-  { value: null, label: t('admin.usage.allModels') },
-  ...(props.modelOptions ?? []).map((m) => ({ value: m, label: m })),
-])
+const modelOptions = computed<SelectOption[]>(() => {
+  const models = new Set(props.modelOptions)
+  if (filters.value.model) models.add(filters.value.model)
+  return [
+    { value: null, label: t('admin.usage.allModels') },
+    ...Array.from(models, model => ({ value: model, label: model })),
+  ]
+})
 const loadedGroupOptions = ref<SelectOption[]>([{ value: null, label: t('admin.usage.allGroups') }])
 const groupOptions = computed<SelectOption[]>(() =>
   props.scope === 'self' ? (props.groupOptions ?? [{ value: null, label: t('admin.usage.allGroups') }]) : loadedGroupOptions.value
@@ -339,12 +351,9 @@ const errorPhaseOptions = computed<SelectOption[]>(() => [
   { value: 'internal', label: t('admin.ops.errorLog.typeInternal') },
 ])
 
-// 分类码同用户端 /usage 错误筛选;"other" 无法反查为过滤条件,刻意不列
-const errorCategoryCodes = ['auth', 'rate_limit', 'quota', 'invalid_request', 'service_unavailable', 'upstream', 'internal', 'cyber']
-
 const errorCategoryOptions = computed<SelectOption[]>(() => [
   { value: null, label: t('usage.errors.allCategories') },
-  ...errorCategoryCodes.map((c) => ({ value: c, label: t('usage.errors.categories.' + c) })),
+  ...ERROR_CATEGORY_CODES.map((c) => ({ value: c, label: t('usage.errors.categories.' + c) })),
 ])
 
 const statusCodeOptions = computed<SelectOption[]>(() => [
