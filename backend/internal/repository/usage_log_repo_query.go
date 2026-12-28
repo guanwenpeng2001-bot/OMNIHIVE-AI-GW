@@ -95,6 +95,22 @@ func (r *usageLogRepository) Delete(ctx context.Context, id int64) error {
 // UsageLogFilters represents filters for usage log queries
 type UsageLogFilters = usagestats.UsageLogFilters
 
+// CaptureListSnapshot reads the highest currently visible usage ID in scope.
+// Later IDs are excluded regardless of created_at. A transaction that already
+// allocated an ID at or below this boundary can still become visible on commit.
+func (r *usageLogRepository) CaptureListSnapshot(ctx context.Context) (int64, error) {
+	query := "SELECT COALESCE(MAX(id), 0) FROM usage_logs"
+	if where := buildWhere(workspaceUsageConditions(ctx)); where != "" {
+		query += " " + where
+	}
+
+	var maxID int64
+	if err := scanSingleRow(ctx, r.sql, query, nil, &maxID); err != nil {
+		return 0, err
+	}
+	return maxID, nil
+}
+
 // ListWithFilters lists usage logs with optional filters (for admin)
 func (r *usageLogRepository) ListWithFilters(ctx context.Context, params pagination.PaginationParams, filters UsageLogFilters) ([]service.UsageLog, *pagination.PaginationResult, error) {
 	if needsUsageSnapshot(r) {
@@ -126,6 +142,10 @@ func (r *usageLogRepository) ListWithFilters(ctx context.Context, params paginat
 	conditions := workspaceUsageConditions(ctx)
 	args := make([]any, 0, 9)
 	conditions, args = appendUsageLogListConditions(conditions, args, filters)
+	if filters.PageMaxID != nil {
+		conditions = append(conditions, fmt.Sprintf("id <= $%d", len(args)+1))
+		args = append(args, *filters.PageMaxID)
+	}
 
 	whereClause := buildWhere(conditions)
 	var (

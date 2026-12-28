@@ -210,6 +210,7 @@ func (h *GatewayHandler) antigravityImages(c *gin.Context, provider antigravityI
 		h.handleFailoverExhausted(c, lastFailure, service.PlatformAntigravity, false)
 		return
 	}
+	service.SelectOpsFailover(c, lastFailure)
 	h.errorResponse(c, http.StatusBadGateway, "api_error", "Antigravity image request failed after account switches")
 }
 

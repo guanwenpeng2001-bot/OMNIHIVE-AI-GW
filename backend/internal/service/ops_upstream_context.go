@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -250,7 +251,7 @@ func markOpsStreamError(c *gin.Context, streamErr OpsStreamError) {
 		streamErr.Message = ""
 	}
 	if !streamErr.RequestScoped {
-		streamErr.SkipMonitoring = currentOpsFailureSkipMonitoring(c)
+		streamErr.SkipMonitoring = ShouldSkipOpsFailure(c)
 	}
 	snapshotOpsStreamErrorContext(c, &streamErr)
 	if GetOpenAIClientTransport(c) == OpenAIClientTransportWS {
@@ -325,25 +326,66 @@ func snapshotOpsStreamErrorContext(c *gin.Context, streamErr *OpsStreamError) {
 	}
 }
 
-func currentOpsFailureSkipMonitoring(c *gin.Context) bool {
-	if c == nil {
-		return false
-	}
-	if value, ok := c.Get(OpsSkipPassthroughKey); ok {
-		if skip, _ := value.(bool); skip {
-			return true
-		}
-	}
-	if value, ok := c.Get(OpsUpstreamErrorsKey); ok {
-		if events, ok := value.([]*OpsUpstreamErrorEvent); ok {
-			for i := len(events) - 1; i >= 0; i-- {
-				if events[i] != nil {
-					return events[i].SkipMonitoring
-				}
+// OpsFailureEvent returns the event selected by failover, or the last recorded attempt.
+func OpsFailureEvent(events []*OpsUpstreamErrorEvent) *OpsUpstreamErrorEvent {
+	var last *OpsUpstreamErrorEvent
+	for _, event := range events {
+		if event != nil {
+			last = event
+			if event.SelectedForResponse {
+				break
 			}
 		}
 	}
-	return false
+	return last
+}
+
+func opsEvents(c *gin.Context) []*OpsUpstreamErrorEvent {
+	if c == nil {
+		return nil
+	}
+	raw, _ := c.Get(OpsUpstreamErrorsKey)
+	events, _ := raw.([]*OpsUpstreamErrorEvent)
+	return events
+}
+
+func CurrentOpsFailure(c *gin.Context) *OpsUpstreamErrorEvent {
+	return OpsFailureEvent(opsEvents(c))
+}
+
+// SelectOpsFailover preserves the upstream error returned to the client when
+// a later fallback was rejected locally. Keep the attempt history in order.
+func SelectOpsFailover(c *gin.Context, failure *UpstreamFailoverError) {
+	if failure == nil || failure.IsLocalAdmissionFailure() {
+		return
+	}
+	events := opsEvents(c)
+	if !OpsFailureEvent(events).IsLocalAdmissionFailure() {
+		return
+	}
+	for i := len(events) - 1; i >= 0; i-- {
+		event := events[i]
+		if event == nil || event.IsLocalAdmissionFailure() {
+			continue
+		}
+		selected := *event
+		selected.SelectedForResponse = true
+		copyOfEvents := slices.Clone(events)
+		copyOfEvents[i] = &selected
+		c.Set(OpsUpstreamErrorsKey, copyOfEvents)
+		return
+	}
+}
+
+func ShouldSkipOpsFailure(c *gin.Context) bool {
+	if c == nil {
+		return false
+	}
+	if c.GetBool(OpsSkipPassthroughKey) {
+		return true
+	}
+	last := CurrentOpsFailure(c)
+	return last != nil && last.SkipMonitoring
 }
 
 // GetOpsStreamError 返回本请求记录的就地 SSE 错误（若有）。
@@ -460,7 +502,13 @@ type OpsUpstreamErrorEvent struct {
 	// from persisted attempt JSON. The logger consults it only when this event is
 	// the final client-visible failure; recovered attempts remain provider-health
 	// telemetry and do not count as failed requests.
-	SkipMonitoring bool `json:"-"`
+	SkipMonitoring      bool `json:"-"`
+	SelectedForResponse bool `json:"-"`
+}
+
+// IsLocalAdmissionFailure uses the gateway's typed rejection, never provider text.
+func (e *OpsUpstreamErrorEvent) IsLocalAdmissionFailure() bool {
+	return e != nil && e.UpstreamStatusCode == 0 && GatewayFailureReason(e.Kind).isLocalAdmission()
 }
 
 const (
@@ -493,12 +541,7 @@ func appendOpsUpstreamError(c *gin.Context, ev OpsUpstreamErrorEvent) {
 		ev.Message = sanitizeUpstreamErrorMessage(ev.Message)
 	}
 
-	var existing []*OpsUpstreamErrorEvent
-	if v, ok := c.Get(OpsUpstreamErrorsKey); ok {
-		if arr, ok := v.([]*OpsUpstreamErrorEvent); ok {
-			existing = arr
-		}
-	}
+	existing := opsEvents(c)
 
 	checkSkipMonitoringForUpstreamEvent(c, &ev)
 	if privateGatewayContent(c) {

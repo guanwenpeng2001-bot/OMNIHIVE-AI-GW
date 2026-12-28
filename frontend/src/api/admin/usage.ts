@@ -96,6 +96,10 @@ export interface AdminUsageQueryParams extends UsageQueryParams {
   status_code?: number | null
 }
 
+interface AdminUsageListResponse extends PaginatedResponse<AdminUsageLog> {
+  snapshot_id?: string
+}
+
 // ==================== API Functions ====================
 
 /**
@@ -104,10 +108,10 @@ export interface AdminUsageQueryParams extends UsageQueryParams {
  * @returns Paginated list of usage logs
  */
 export async function list(
-  params: AdminUsageQueryParams,
+  params: AdminUsageQueryParams & { snapshot?: string },
   options?: { signal?: AbortSignal }
-): Promise<PaginatedResponse<AdminUsageLog>> {
-  const { data } = await apiClient.get<PaginatedResponse<AdminUsageLog>>('/admin/usage', {
+): Promise<AdminUsageListResponse> {
+  const { data } = await apiClient.get<AdminUsageListResponse>('/admin/usage', {
     params,
     signal: options?.signal
   })

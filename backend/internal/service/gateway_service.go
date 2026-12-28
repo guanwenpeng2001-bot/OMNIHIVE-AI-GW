@@ -747,13 +747,13 @@ func (e *UpstreamFailoverError) IsCredentialFailure() bool {
 	return e != nil && e.Stage == GatewayFailureStageAccountAuth
 }
 
+func (reason GatewayFailureReason) isLocalAdmission() bool {
+	return reason == ModelBindingRejectedReason || reason == LanePricingUnavailableReason || reason == LaneBudgetExceededReason
+}
+
 // IsLocalAdmissionFailure identifies token, binding and pricing checks made before dispatch.
 func (e *UpstreamFailoverError) IsLocalAdmissionFailure() bool {
-	if e == nil {
-		return false
-	}
-	return e.TPM != nil || e.Reason == ModelBindingRejectedReason ||
-		e.Reason == LanePricingUnavailableReason || e.Reason == LaneBudgetExceededReason
+	return e != nil && (e.TPM != nil || e.Reason.isLocalAdmission())
 }
 
 // ShouldReportAccountScheduleFailure limits health penalties to failures attributable to the account.

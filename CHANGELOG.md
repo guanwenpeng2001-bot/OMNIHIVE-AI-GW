@@ -4,6 +4,13 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.45 - 2026-12-28
+
+### Fixed
+
+- Keep the admin usage list stable as new requests arrive. Page changes reuse the current ID boundary. Refreshing, filtering, or sorting loads a new boundary.
+- Attribute missing prices and budget checks to the gateway or the request. When a fallback fails a local check, keep the upstream failure the client received and retain each attempt in order.
+
 ## 0.3.44 - 2026-12-28
 
 ### Fixed

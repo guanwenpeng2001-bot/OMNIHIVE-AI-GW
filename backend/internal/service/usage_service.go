@@ -435,6 +435,17 @@ func (s *UsageService) GetBatchAPIKeyUsageStats(ctx context.Context, apiKeyIDs [
 	return stats, nil
 }
 
+// CaptureListSnapshot returns an insertion boundary for the admin usage list.
+func (s *UsageService) CaptureListSnapshot(ctx context.Context) (int64, error) {
+	repo, ok := s.usageRepo.(interface {
+		CaptureListSnapshot(context.Context) (int64, error)
+	})
+	if !ok {
+		return 0, fmt.Errorf("usage list snapshot is unavailable")
+	}
+	return repo.CaptureListSnapshot(ctx)
+}
+
 // ListWithFilters lists usage logs with admin filters.
 func (s *UsageService) ListWithFilters(ctx context.Context, params pagination.PaginationParams, filters usagestats.UsageLogFilters) ([]UsageLog, *pagination.PaginationResult, error) {
 	logs, result, err := s.usageRepo.ListWithFilters(ctx, params, filters)

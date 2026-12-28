@@ -1,4 +1,6 @@
 import { formatDateTimeWithZone } from '@/utils/format'
+import Pagination from '@/components/common/Pagination.vue'
+import UsageTable from '@/components/admin/usage/UsageTable.vue'
 import UsageStatsCards from '@/components/admin/usage/UsageStatsCards.vue'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
@@ -81,6 +83,10 @@ vi.mock('@/utils/usageExport', () => ({
 }))
 
 vi.mock('write-excel-file/browser', () => ({ default: writeXlsxFile }))
+
+vi.mock('@/components/admin/usage/UsageSettlementStatus.vue', () => ({
+  default: { template: '<div />' },
+}))
 
 vi.mock('@/api/admin/ops', () => ({
   listErrorLogs,
@@ -201,6 +207,60 @@ describe('admin UsageView route filters', () => {
   afterEach(() => {
     Object.keys(routeQuery).forEach((key) => delete routeQuery[key])
     vi.useRealTimers()
+  })
+
+  it('keeps the usage snapshot across page changes and renews it for refresh, filters and sort', async () => {
+    const initialID = '9007199254740993'
+    const refreshedID = '9007199254741001'
+    list.mockResolvedValue({ items: [], total: 40, snapshot_id: initialID })
+    const wrapper = mountRouteFilteredUsageView()
+    await flushPromises()
+
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, snapshot: 'new' }), expect.anything())
+    wrapper.getComponent(Pagination).vm.$emit('update:page', 2)
+    await flushPromises()
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2, snapshot: initialID }), expect.anything())
+
+    wrapper.getComponent(Pagination).vm.$emit('update:page', 1)
+    await flushPromises()
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, snapshot: initialID }), expect.anything())
+
+    list.mockResolvedValue({ items: [], total: 40, snapshot_id: refreshedID })
+    const controls = wrapper.getComponent(UsageFiltersStub)
+    controls.vm.$emit('refresh')
+    await flushPromises()
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, snapshot: 'new' }), expect.anything())
+    wrapper.getComponent(Pagination).vm.$emit('update:pageSize', 10)
+    await flushPromises()
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, page_size: 10, snapshot: refreshedID }), expect.anything())
+
+    controls.vm.$emit('update:modelValue', { model: 'pi' })
+    controls.vm.$emit('change')
+    await flushPromises()
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, model: 'pi', snapshot: 'new' }), expect.anything())
+
+    wrapper.getComponent(UsageTable).vm.$emit('sort', 'model', 'asc')
+    await flushPromises()
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({
+      page: 1, sort_by: 'model', sort_order: 'asc', snapshot: 'new'
+    }), expect.anything())
+    wrapper.unmount()
+  })
+
+  it('ignores a late page response after a new usage snapshot arrives', async () => {
+    let resolveOld!: (value: unknown) => void
+    list.mockReturnValueOnce(new Promise(resolve => { resolveOld = resolve }))
+      .mockResolvedValue({ items: [], total: 40, snapshot_id: '102' })
+    const wrapper = mountRouteFilteredUsageView()
+    await flushPromises()
+    wrapper.getComponent(UsageFiltersStub).vm.$emit('refresh')
+    await flushPromises()
+    resolveOld({ items: [], total: 80, snapshot_id: '101' })
+    await flushPromises()
+    wrapper.getComponent(Pagination).vm.$emit('update:page', 2)
+    await flushPromises()
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2, snapshot: '102' }), expect.anything())
+    wrapper.unmount()
   })
 
   it('restores cached model success and ignores a late failure from another source', async () => {

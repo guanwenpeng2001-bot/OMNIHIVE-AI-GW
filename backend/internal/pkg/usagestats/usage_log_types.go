@@ -309,6 +309,8 @@ type UsageLogFilters struct {
 	EndTime               *time.Time
 	// ExactTotal requests exact COUNT(*) for pagination. Default false for fast large-table paging.
 	ExactTotal bool
+	// PageMaxID is the optional insert boundary for admin detail pagination.
+	PageMaxID *int64
 }
 
 // UsageStats represents usage statistics
