@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,6 +49,10 @@ func (r *visiblePolicyAccountRepo) ListModelCatalogAccounts(_ context.Context, g
 	}
 	return accounts, nil
 }
+func (r *visiblePolicyAccountRepo) GetByID(ctx context.Context, accountID int64) (*Account, error) {
+	return r.GetModelCatalogAccount(ctx, accountID)
+}
+
 func (r *visiblePolicyAccountRepo) GetModelCatalogAccount(_ context.Context, accountID int64) (*Account, error) {
 	for index := range r.accounts {
 		if r.accounts[index].ID == accountID {
@@ -75,7 +82,8 @@ func (r *visiblePolicyGroupRepo) ListActive(context.Context) ([]Group, error) { 
 
 type visiblePolicyChannelRepo struct {
 	ChannelRepository
-	channels []Channel
+	channels  []Channel
+	platforms map[int64]string
 }
 
 func (r *visiblePolicyChannelRepo) ListAll(context.Context) ([]Channel, error) {
@@ -372,6 +380,9 @@ func (r *visiblePolicyChannelRepo) GetGroupPlatforms(_ context.Context, groupIDs
 	platforms := make(map[int64]string, len(groupIDs))
 	for _, groupID := range groupIDs {
 		platforms[groupID] = PlatformOpenAI
+		if platform := r.platforms[groupID]; platform != "" {
+			platforms[groupID] = platform
+		}
 	}
 	return platforms, nil
 }
@@ -521,4 +532,88 @@ func TestProjectKeyCatalogModelPolicy(t *testing.T) {
 	snapshot.KeyExclude = nil
 	snapshot.KeyGroup = GroupModelAllowlist{Enabled: true, Models: []string{"another-model"}}
 	require.False(t, allows())
+}
+
+func TestVisibleModelsCompositeTargetPrecedenceMatchesForward(t *testing.T) {
+	const publicModel = "tenant-fixture"
+	for index, tc := range []struct {
+		name, target, selectedModel    string
+		routingRegion, routingProvider string
+		wantVisible                    bool
+	}{
+		{name: "only channel target selected", target: "explicit-wire", selectedModel: "channel-wire"},
+		{name: "explicit target selected", target: "explicit-wire", selectedModel: "explicit-wire", wantVisible: true},
+		{name: "empty target uses channel", selectedModel: "channel-wire", wantVisible: true},
+		{name: "region mismatch", target: "explicit-wire", selectedModel: "explicit-wire", routingRegion: "eu-west"},
+		{name: "provider mismatch", target: "explicit-wire", selectedModel: "explicit-wire", routingProvider: "other"},
+		{name: "both constraints match", target: "explicit-wire", selectedModel: "explicit-wire", routingRegion: "us-east", routingProvider: "fixture", wantVisible: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			group := Group{ID: 9, Platform: PlatformComposite}
+			account := catalogEvidenceAccount(9460+int64(index), PlatformOpenAI, tc.selectedModel)
+			account.GroupIDs = []int64{group.ID}
+			account.Extra["region"] = "us-east"
+			account.Extra["provider"] = "fixture"
+			routes := &visiblePolicyRouteRepo{routes: []CompositeModelRoute{{
+				GroupID: group.ID, PublicModel: publicModel, MatchType: CompositeRouteMatchExact, Endpoint: CompositeRouteEndpointResponses, Enabled: true,
+				Targets: []CompositeRouteTarget{{TargetPlatform: PlatformOpenAI, UpstreamModel: tc.target, Region: tc.routingRegion, Provider: tc.routingProvider, Enabled: true}},
+			}}}
+			channels := NewChannelService(&visiblePolicyChannelRepo{platforms: map[int64]string{group.ID: group.Platform}, channels: []Channel{{
+				ID: 2, Status: StatusActive, GroupIDs: []int64{group.ID},
+				ModelMapping: map[string]map[string]string{PlatformOpenAI: {publicModel: "channel-wire", "explicit-wire": "channel-wire"}},
+			}}}, nil, nil, nil, nil)
+			upstream := &httpUpstreamRecorder{resp: &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader("{}")),
+			}}
+			repo := &visiblePolicyAccountRepo{accounts: []Account{account}}
+			gateway := &GatewayService{
+				accountRepo: repo, groupRepo: &visiblePolicyGroupRepo{groups: []Group{group}},
+				compositeResolver: NewCompositeRouteResolver(routes), channelService: channels, httpUpstream: upstream,
+			}
+			ctx := WithVisibleModelKeyPolicy(context.Background(), []string{publicModel})
+			decision, err := gateway.compositeResolver.Resolve(ctx, group.ID, publicModel, CompositeRouteEndpointResponses)
+			require.NoError(t, err)
+			require.True(t, decision.Matched)
+			forwardCtx := WithCompositeRouteDecision(ctx, decision)
+			forwardCtx, plan := gateway.CaptureRequestPlan(forwardCtx, GatewayRequestSpec{
+				BillingGroupID: group.ID, Model: publicModel, Protocol: "responses",
+			})
+			installUnlimitedTPMFixture(plan)
+			forwardCtx = WithCompositeTargetSelectionContext(forwardCtx, decision.Targets[0])
+			mapping := channels.ResolveChannelMapping(forwardCtx, group.ID, decision.UpstreamModel)
+			forwardModel := CompositeTargetForwardModel(forwardCtx, &decision.Targets[0], mapping, decision.UpstreamModel)
+			request, err := http.NewRequestWithContext(forwardCtx, http.MethodPost, "https://upstream.invalid/v1/responses",
+				strings.NewReader(fmt.Sprintf("{%q:%q}", "model", forwardModel)))
+			require.NoError(t, err)
+			response, err := gateway.doModelCheckedUpstream(request, "", &account, forwardModel, nil)
+			if tc.wantVisible {
+				require.NoError(t, err)
+				defer response.Body.Close()
+				require.Len(t, upstream.requests, 1)
+				require.JSONEq(t, fmt.Sprintf("{%q:%q}", "model", tc.selectedModel), string(upstream.lastBody))
+				authorized, _ := RequestedPublicModelFromContext(upstream.lastReq.Context())
+				require.Equal(t, publicModel, authorized)
+			} else {
+				require.Empty(t, upstream.requests, "ineligible target reached the transport")
+				require.ErrorIs(t, err, ErrAccountModelUnsupported)
+			}
+
+			list, err := gateway.VisibleModels(ctx, &group.ID, group.Platform)
+			require.NoError(t, err)
+			detail, _, err := gateway.VisibleModelsWithMetadataForDetail(ctx, &group.ID, group.Platform, publicModel)
+			require.NoError(t, err)
+			for _, view := range []VisibleModelSet{list, detail} {
+				if !tc.wantVisible {
+					require.NotContains(t, view.Models, publicModel)
+					require.Empty(t, view.Bindings[publicModel])
+					continue
+				}
+				require.Contains(t, view.Models, publicModel)
+				require.Len(t, view.Bindings[publicModel], 1)
+				require.Equal(t, publicModel, view.Bindings[publicModel][0].PublicModel)
+				require.Equal(t, tc.selectedModel, view.Bindings[publicModel][0].UpstreamModel)
+			}
+		})
+	}
 }

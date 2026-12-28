@@ -262,15 +262,24 @@ func validateAccountForwardModelBinding(ctx context.Context, repo AccountReposit
 		return ErrAccountModelUnsupported
 	}
 	current := account
-	if _, ok := repo.(ModelCatalogAccountRepository); ok {
+	if reader, ok := repo.(ModelCatalogAccountRepository); ok {
 		var err error
-		// Generation-keyed evidence stays exactly as fresh as this re-read: any
-		// catalog write advances the generation probed for the cache key.
-		current, err = modelCatalogAccountEvidence(ctx, repo, account.ID)
+		// A request can carry a frozen catalog revision across a routing change.
+		// Validate both the selected account and its current routing attributes.
+		if target, selected := ActiveCompositeTargetFromContext(ctx); selected && (target.Region != "" || target.Provider != "") {
+			if !compositeTargetAllowsAccount(target, account) {
+				return ErrAccountModelUnsupported
+			}
+			current, err = reader.GetModelCatalogAccount(ctx, account.ID)
+		} else {
+			current, err = modelCatalogAccountEvidence(ctx, repo, account.ID)
+		}
 		if err != nil {
 			return err
 		}
-		if current == nil || current.Platform != account.Platform || current.ModelCatalogState().IdentityRevision != account.ModelCatalogState().IdentityRevision || current.ModelCatalogState().RulesRevision != account.ModelCatalogState().RulesRevision {
+		if current == nil || current.ID != account.ID || current.Platform != account.Platform || current.Type != account.Type ||
+			current.ModelCatalogState().IdentityRevision != account.ModelCatalogState().IdentityRevision ||
+			current.ModelCatalogState().RulesRevision != account.ModelCatalogState().RulesRevision {
 			return ErrAccountModelUnsupported
 		}
 	}

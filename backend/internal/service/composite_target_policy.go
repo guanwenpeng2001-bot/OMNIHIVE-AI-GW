@@ -304,7 +304,7 @@ func (s *OpenAIGatewayService) compositeTargetHasCandidate(ctx context.Context, 
 		return false, ErrCompositeTargetLookup
 	}
 	scheduler := &defaultOpenAIAccountScheduler{service: s}
-	model := compositeTargetUpstreamModel(target, requestedModel)
+	model := compositeTargetForwardModel(targetCtx, &target, ChannelMappingResult{}, requestedModel, s.channelService, groupID)
 	req := OpenAIAccountScheduleRequest{
 		Platform: target.TargetPlatform, GroupID: groupID,
 		RequestedModel: model, RequiredTransport: OpenAIUpstreamTransportAny,
@@ -327,9 +327,6 @@ func (s *OpenAIGatewayService) compositeTargetHasCandidate(ctx context.Context, 
 	for index := range accounts {
 		account := &accounts[index]
 		if scheduler.loadCandidateFailureReason(targetCtx, account, req, nil) != "" {
-			continue
-		}
-		if !compositeTargetAllowsAccount(target, account) {
 			continue
 		}
 		if !accountAllowedByHostedRequest(targetCtx, account) {
@@ -372,23 +369,47 @@ func RemainingCompositeTargets(ctx context.Context) (context.Context, bool) {
 	return ctx, false
 }
 
-// CompositeTargetForwardModel applies an explicit target before channel mapping.
-// An empty target falls back to the channel or public request, never a previous
-// target's model left in the inbound body or resolved context. Account mapping
-// remains the forwarder's responsibility; mapping attribution is not changed.
+// CompositeTargetForwardModel returns the input to account mapping. Planned
+// composite requests use the frozen channel configuration for this target.
+// The supplied mapping remains the fallback for callers without that plan.
 func CompositeTargetForwardModel(ctx context.Context, target *CompositeRouteTarget, mapping ChannelMappingResult, requestedModel string) string {
+	channels, groupID := plannedCompositeTargetChannels(ctx)
+	return compositeTargetForwardModel(ctx, target, mapping, requestedModel, channels, groupID)
+}
+
+func plannedCompositeTargetChannels(ctx context.Context) (*ChannelService, *int64) {
+	if _, known := CompositeRouteSourceFromContext(ctx); known {
+		if plan := GatewayRequestPlanFromContext(ctx); plan != nil && plan.spec.BillingGroupID > 0 {
+			return plan.channels, &plan.spec.BillingGroupID
+		}
+	}
+	return nil, nil
+}
+
+func explicitCompositeTargetModel(ctx context.Context, target CompositeRouteTarget, publicModel string) string {
+	model := strings.TrimSpace(target.UpstreamModel)
+	source, _ := CompositeRouteSourceFromContext(ctx)
+	if model == publicModel && (source == CompositeRouteSourceAccount || source == CompositeRouteSourceDetector) {
+		return ""
+	}
+	return model
+}
+
+func compositeTargetForwardModel(ctx context.Context, target *CompositeRouteTarget, mapping ChannelMappingResult, requestedModel string, channels *ChannelService, groupID *int64) string {
 	if target != nil {
-		if model := strings.TrimSpace(target.UpstreamModel); model != "" {
+		if publicModel, ok := RequestedPublicModelFromContext(ctx); ok {
+			requestedModel = publicModel
+		}
+		if model := explicitCompositeTargetModel(ctx, *target, requestedModel); model != "" {
 			return model
+		}
+		if channels != nil && groupID != nil {
+			targetCtx := WithResolvedTargetPlatform(ctx, target.TargetPlatform)
+			mapping, _ = resolveChannelMappingAndRestriction(targetCtx, channels, groupID, requestedModel)
 		}
 	}
 	if mapping.Mapped {
 		if model := strings.TrimSpace(mapping.MappedModel); model != "" {
-			return model
-		}
-	}
-	if target != nil {
-		if model, ok := RequestedPublicModelFromContext(ctx); ok {
 			return model
 		}
 	}
@@ -447,13 +468,14 @@ func compositeRequestPublicModel(ctx context.Context, decision CompositeRouteDec
 // compositeDecisionForTarget re-points a decision at one ordered target while
 // keeping the full ordered list for downstream handlers. The chosen target is
 // pinned on the decision so same-platform targets stay distinguishable.
-func compositeDecisionForTarget(decision CompositeRouteDecision, target CompositeRouteTarget, requestedModel string) CompositeRouteDecision {
+func (s *GatewayService) compositeDecisionForTarget(ctx context.Context, groupID *int64, decision CompositeRouteDecision, target CompositeRouteTarget, requestedModel string) CompositeRouteDecision {
 	decision.TargetPlatform = target.TargetPlatform
 	decision.AccountType = target.AccountType
-	decision.UpstreamModel = compositeTargetUpstreamModel(target, requestedModel)
 	decision.Targets = append([]CompositeRouteTarget(nil), decision.Targets...)
 	selected := target
 	decision.SelectedTarget = &selected
+	targetCtx := WithCompositeRouteDecision(ctx, decision)
+	decision.UpstreamModel = compositeTargetForwardModel(targetCtx, &target, ChannelMappingResult{}, requestedModel, s.channelService, groupID)
 	return decision
 }
 
@@ -465,20 +487,19 @@ func (s *GatewayService) compositeTargetHasCandidate(ctx context.Context, groupI
 	if compositePlatformExcluded(ctx, target.TargetPlatform) {
 		return false
 	}
-	targetDecision := compositeDecisionForTarget(decision, target, requestedModel)
+	targetDecision := s.compositeDecisionForTarget(ctx, groupID, decision, target, requestedModel)
 	targetCtx := WithCompositeRouteDecision(ctx, targetDecision)
+	model := targetDecision.UpstreamModel
+	forward, _ := openAIForwardModelFromContext(ctx)
+	targetCtx = WithOpenAIForwardModel(targetCtx, model, forward.useCompactModelMapping)
 	accounts, _, err := s.listSchedulableAccounts(targetCtx, groupID, target.TargetPlatform, false)
 	if err != nil {
 		return false
 	}
 	excluded := compositeExcludedAccounts(ctx)
-	model := compositeTargetUpstreamModel(target, requestedModel)
 	for index := range accounts {
 		account := &accounts[index]
 		if _, skip := excluded[account.ID]; skip {
-			continue
-		}
-		if !compositeTargetAllowsAccount(target, account) {
 			continue
 		}
 		if !s.isAccountSchedulableForModelSelection(targetCtx, account, model) {
@@ -517,14 +538,14 @@ func (s *GatewayService) selectCompositeDecisionTarget(ctx context.Context, grou
 	decision.Targets = targets
 	publicModel := compositeRequestPublicModel(ctx, decision)
 	if len(targets) == 1 {
-		return compositeDecisionForTarget(decision, targets[0], publicModel), nil
+		return s.compositeDecisionForTarget(ctx, groupID, decision, targets[0], publicModel), nil
 	}
 	for _, target := range s.orderCompositeTargetsForSticky(ctx, groupID, reserveLastCompositeTarget(ctx, targets), publicModel) {
 		if s.compositeTargetHasCandidate(ctx, groupID, decision, target, publicModel) {
-			return compositeDecisionForTarget(decision, target, publicModel), nil
+			return s.compositeDecisionForTarget(ctx, groupID, decision, target, publicModel), nil
 		}
 	}
-	return compositeDecisionForTarget(decision, targets[len(targets)-1], publicModel), nil
+	return s.compositeDecisionForTarget(ctx, groupID, decision, targets[len(targets)-1], publicModel), nil
 }
 
 // Conversation affinity for composite routes.
@@ -554,7 +575,7 @@ func compositeReservingFinalTarget(ctx context.Context, targets []CompositeRoute
 	return budget.Number > 0 && budget.Remaining == 1
 }
 
-func preferStickyCompositeTarget(ctx context.Context, targets []CompositeRouteTarget, account *Account, publicModel string) []CompositeRouteTarget {
+func preferStickyCompositeTarget(ctx context.Context, targets []CompositeRouteTarget, account *Account, publicModel string, channels *ChannelService, groupID *int64) []CompositeRouteTarget {
 	if len(targets) < 2 || account == nil || !account.IsSchedulable() || compositePlatformExcluded(ctx, account.Platform) {
 		return targets
 	}
@@ -562,7 +583,7 @@ func preferStickyCompositeTarget(ctx context.Context, targets []CompositeRouteTa
 		if !target.Enabled || target.TargetPlatform != account.Platform || !compositeTargetAllowsAccount(target, account) {
 			continue
 		}
-		model := compositeTargetUpstreamModel(target, publicModel)
+		model := compositeTargetForwardModel(ctx, &target, ChannelMappingResult{}, publicModel, channels, groupID)
 		if !account.IsSchedulableForModelWithContext(ctx, model) {
 			continue
 		}
@@ -609,7 +630,7 @@ func (s *GatewayService) orderCompositeTargetsForSticky(ctx context.Context, gro
 	if err != nil || account == nil {
 		return targets
 	}
-	return preferStickyCompositeTarget(ctx, targets, account, publicModel)
+	return preferStickyCompositeTarget(ctx, targets, account, publicModel, s.channelService, groupID)
 }
 
 func (s *OpenAIGatewayService) orderCompositeTargetsForSticky(ctx context.Context, groupID *int64, targets []CompositeRouteTarget, publicModel string) []CompositeRouteTarget {
@@ -631,7 +652,7 @@ func (s *OpenAIGatewayService) orderCompositeTargetsForSticky(ctx context.Contex
 	if err != nil || account == nil {
 		return targets
 	}
-	return preferStickyCompositeTarget(ctx, targets, account, publicModel)
+	return preferStickyCompositeTarget(ctx, targets, account, publicModel, s.channelService, groupID)
 }
 
 func compositeTargetsContainPlatform(targets []CompositeRouteTarget, platform string) bool {

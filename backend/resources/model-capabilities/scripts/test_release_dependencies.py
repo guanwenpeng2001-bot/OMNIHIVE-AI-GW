@@ -30,6 +30,9 @@ PROFILE_VERSION_FILES = (
     "internal/domain/compatible_provider.go",
     "internal/domain/compatible_plan.go",
     "internal/service/compatible_billing_plan.go",
+    "internal/service/gateway_service.go",
+    "internal/service/composite_target_policy.go",
+    "internal/service/model_catalog_eligibility.go",
 )
 PROVIDERS = "internal/domain/data/compatible_providers"
 

@@ -17,6 +17,48 @@ func (r *compositeOwnershipAccountRepo) ListSchedulableByGroupID(context.Context
 	return r.accounts, nil
 }
 
+type ownershipDuringCooldownRepo struct {
+	visiblePolicyAccountRepo
+	ready []Account
+}
+
+func (repo *ownershipDuringCooldownRepo) ListSchedulableByGroupID(context.Context, int64) ([]Account, error) {
+	return repo.ready, nil
+}
+
+func TestCompositeModelOwnershipDuringCooldown(t *testing.T) {
+	const name = "claude-opus-4-6-thinking"
+	owner := Account{
+		ID: 1, Platform: PlatformAntigravity, Status: StatusActive, Schedulable: true, GroupIDs: []int64{7},
+		Extra: map[string]any{UpstreamModelAllowlistExtraKey: AccountModelAllowlist{Enabled: true, Models: []string{name}}},
+	}
+	other := Account{
+		ID: 2, Platform: PlatformAnthropic, Status: StatusActive, Schedulable: true, GroupIDs: []int64{7},
+		Credentials: map[string]any{"model_mapping": map[string]any{name: name}},
+	}
+	repo := &ownershipDuringCooldownRepo{}
+	repo.accounts = []Account{owner}
+	gateway := &GatewayService{accountRepo: repo}
+	resolver := NewCompositeRouteResolver(nil)
+	resolver.SetModelOwnershipResolver(gateway.resolveCompositeModelOwnership)
+
+	t.Run("one declared owner", func(t *testing.T) {
+		decision, err := resolver.Resolve(t.Context(), 7, name, CompositeRouteEndpointMessages)
+		require.NoError(t, err)
+		require.Equal(t, CompositeRouteSourceAccount, decision.Source)
+		require.Equal(t, PlatformAntigravity, decision.TargetPlatform)
+	})
+
+	t.Run("two declared owners, only one ready", func(t *testing.T) {
+		repo.accounts = append(repo.accounts, other)
+		repo.ready = []Account{other}
+		decision, err := resolver.Resolve(t.Context(), 7, name, CompositeRouteEndpointMessages)
+		require.NoError(t, err)
+		require.False(t, decision.Matched)
+		require.Contains(t, decision.Reason, "multiple provider platforms")
+	})
+}
+
 // Scenario: 唯一平台的精确别名可路由
 func TestResolveCompositeModelOwnershipKeepsProviderAccountsIsolated(t *testing.T) {
 	groupID := int64(7)
@@ -81,6 +123,39 @@ func TestResolveCompositeModelOwnershipRequiresNonEmptyExactMappings(t *testing.
 	ownership, err := svc.resolveCompositeModelOwnership(context.Background(), groupID, "grok-public")
 	require.NoError(t, err)
 	require.Equal(t, CompositeModelOwnership{TargetPlatform: PlatformGrok, Matched: true}, ownership)
+}
+
+func TestCompositeModelOwnershipDuringCooldownRespectsGroupAndRevision(t *testing.T) {
+	first := catalogEvidenceAccount(1, PlatformOpenAI, "gpt-5")
+	first.GroupIDs = []int64{7}
+	first.Credentials["model_mapping"] = map[string]any{"shared": "gpt-5"}
+	second := catalogEvidenceAccount(2, PlatformDeepseek, "deepseek-v4-pro")
+	second.GroupIDs = []int64{8}
+	second.Credentials["model_mapping"] = map[string]any{"shared": "deepseek-v4-pro"}
+	repo := &catalogBatchTestRepository{accounts: []Account{first, second}}
+	groups := []Group{{ID: 7, Platform: PlatformComposite}, {ID: 8, Platform: PlatformComposite}}
+	gateway := catalogSnapshotTestGateway(repo, groups)
+	resolver := &VisibleModelResolver{gateway: gateway}
+	ctx, err := resolver.preloadCatalogGroups(t.Context(), groups)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		group    int64
+		platform string
+	}{{7, PlatformOpenAI}, {8, PlatformDeepseek}} {
+		owner, err := gateway.resolveCompositeModelOwnership(ctx, tc.group, "shared")
+		require.NoError(t, err)
+		require.Equal(t, CompositeModelOwnership{Matched: true, TargetPlatform: tc.platform}, owner)
+	}
+	require.Equal(t, int64(1), repo.reads.Load())
+
+	repo.accounts[1].GroupIDs = []int64{7, 8}
+	repo.generation.Add(1)
+	for range 2 {
+		owner, err := gateway.resolveCompositeModelOwnership(t.Context(), 7, "shared")
+		require.NoError(t, err)
+		require.Equal(t, CompositeModelOwnership{Ambiguous: true}, owner)
+	}
+	require.Equal(t, int64(2), repo.reads.Load())
 }
 
 func TestResolveCompositeModelOwnershipAllowsSamePlatformAndRejectsCrossPlatformAliases(t *testing.T) {
