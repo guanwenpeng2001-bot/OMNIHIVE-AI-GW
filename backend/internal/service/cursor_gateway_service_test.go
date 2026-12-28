@@ -254,3 +254,113 @@ func TestCursorVariantFailureCanFallbackBeforeSubmission(t *testing.T) {
 		}
 	}
 }
+
+func TestCursorMessagesSameModelPickerSpelling(t *testing.T) {
+	for _, tc := range []struct {
+		name, model, thinking, want string
+		picker                      []cursor.AvailableModel
+	}{
+		{
+			name:  "short Sonnet 4",
+			model: "claude-sonnet-4",
+			want:  "claude-4-sonnet",
+			picker: []cursor.AvailableModel{
+				{ID: "claude-4-sonnet-thinking"},
+				{ID: "claude-4-sonnet"},
+			},
+		},
+		{
+			name:     "short Sonnet 4.5 with thinking",
+			model:    "claude-sonnet-4-5",
+			thinking: `,"thinking":{"type":"enabled","budget_tokens":1024}`,
+			want:     "claude-4.5-sonnet-thinking",
+			picker: []cursor.AvailableModel{
+				{ID: "claude-4.5-sonnet"},
+				{ID: "claude-4.5-sonnet-thinking"},
+			},
+		},
+		{
+			name:     "exact Cursor root with thinking",
+			model:    "claude-4.5-sonnet",
+			thinking: `,"thinking":{"type":"enabled","budget_tokens":1024}`,
+			want:     "claude-4.5-sonnet-thinking",
+			picker: []cursor.AvailableModel{
+				{ID: "claude-4.5-sonnet"},
+				{ID: "claude-4.5-sonnet-thinking"},
+			},
+		},
+		{
+			name:     "exact Cursor root cannot discard thinking",
+			model:    "claude-4.5-sonnet",
+			thinking: `,"thinking":{"type":"enabled","budget_tokens":1024}`,
+			picker:   []cursor.AvailableModel{{ID: "claude-4.5-sonnet"}},
+		},
+		{
+			name:     "disabled thinking rejects positive effort only",
+			model:    "claude-sonnet-4-5",
+			thinking: `,"thinking":{"type":"disabled"}`,
+			picker:   []cursor.AvailableModel{{ID: "claude-4.5-sonnet-low"}},
+		},
+		{
+			name:  "picker only lists Sonnet 4.6",
+			model: "claude-sonnet-4-5",
+			picker: []cursor.AvailableModel{
+				{ID: "claude-sonnet-4-6", RunSlug: "claude-4.6-sonnet"},
+			},
+		},
+		{
+			name:  "exact Cursor slug",
+			model: "claude-4.5-sonnet-thinking",
+			want:  "claude-4.5-sonnet-thinking",
+			picker: []cursor.AvailableModel{
+				{ID: "claude-4.5-sonnet"},
+				{ID: "claude-4.5-sonnet-thinking"},
+			},
+		},
+		{
+			name:  "picker does not list the requested model",
+			model: "claude-sonnet-4",
+			picker: []cursor.AvailableModel{
+				{ID: "claude-4.5-sonnet"},
+				{ID: "claude-sonnet-4-6"},
+			},
+		},
+		{
+			name:     "picker does not list the requested thinking variant",
+			model:    "claude-sonnet-4-5",
+			thinking: `,"thinking":{"type":"enabled","budget_tokens":1024}`,
+			picker: []cursor.AvailableModel{
+				{ID: "claude-4.5-sonnet"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gateway, account, _ := cursorTestGateway()
+			var submitted []string
+			gateway.native = cursorProbeDriver{
+				models: tc.picker,
+				cursorDriverStub: cursorDriverStub{run: func(_ context.Context, _ cursor.Credentials, _ []cursor.ChatMessage, model string, emit func(cursor.StreamEvent) error) (cursor.TokenUsage, error) {
+					submitted = append(submitted, model)
+					return cursor.TokenUsage{InputTokens: 10, OutputTokens: 1}, emit(cursor.StreamEvent{Type: "text", Text: "OK"})
+				}},
+			}
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			body := []byte(fmt.Sprintf(`{"model":%q,"max_tokens":2048,"messages":[{"role":"user","content":"hi"}]%s}`, tc.model, tc.thinking))
+			result, err := gateway.ForwardAsAnthropic(context.Background(), c, account, body)
+			if tc.want == "" {
+				var failure *UpstreamFailoverError
+				require.ErrorAs(t, err, &failure)
+				require.Equal(t, http.StatusBadRequest, failure.ClientStatusCode)
+				require.Empty(t, submitted)
+				require.False(t, c.Writer.Written())
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, []string{tc.want}, submitted)
+			require.Equal(t, tc.model, result.Model)
+			require.Equal(t, tc.want, result.UpstreamModel)
+			require.Equal(t, http.StatusOK, recorder.Code)
+		})
+	}
+}

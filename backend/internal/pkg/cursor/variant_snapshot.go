@@ -1,10 +1,16 @@
 package cursor
 
+// The PR 6289 picker snapshot ties these Sonnet IDs to their Run spellings.
+var sonnetPickerSpellings = [...]struct{ id, runStem string }{
+	{"claude-sonnet-4", "claude-4-sonnet"},
+	{"claude-sonnet-4-5", "claude-4.5-sonnet"},
+}
+
 // defaultRunSlugTable is a snapshot of AvailableModels field 36 (LegacySlugs).
 // AgentService/Run accepts these parameterized ids, not always the picker Name.
 // Source: PR 6289 snapshot; live picker data takes precedence.
 func defaultRunSlugTable() map[string][]string {
-	return map[string][]string{
+	models := map[string][]string{
 		"grok-4.7": effortFast("cursor-grok-4.7", "low", "medium", "high", "xhigh"),
 		"grok-4.6": effortFast("cursor-grok-4.6", "low", "medium", "high", "xhigh"),
 		"composer-2.5": {
@@ -81,17 +87,9 @@ func defaultRunSlugTable() map[string][]string {
 			"claude-4.5-haiku",
 			"claude-4.5-haiku-thinking",
 		},
-		"claude-sonnet-4-5": {
-			"claude-4.5-sonnet",
-			"claude-4.5-sonnet-thinking",
-		},
 		"gpt-5.1": {
 			"gpt-5.1-low",
 			"gpt-5.1-high",
-		},
-		"claude-sonnet-4": {
-			"claude-4-sonnet",
-			"claude-4-sonnet-thinking",
 		},
 		"kimi-k3": {
 			"kimi-k3-low",
@@ -103,6 +101,10 @@ func defaultRunSlugTable() map[string][]string {
 			"glm-5.2-max",
 		},
 	}
+	for _, names := range sonnetPickerSpellings {
+		models[names.id] = []string{names.runStem, names.runStem + "-thinking"}
+	}
+	return models
 }
 
 func effortFast(stem string, efforts ...string) []string {
