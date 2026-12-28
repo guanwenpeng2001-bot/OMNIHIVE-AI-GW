@@ -1448,6 +1448,11 @@ func isNonRetryableRefreshError(err error) bool {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
+	if infraerrors.Reason(err) == "GROK_OAUTH_TOKEN_REFRESH_FAILED" && GrokOAuthQuotaExhausted(msg) {
+		// Use the same precedence for explicit revocation and recoverable
+		// quota denials as request-time Grok refresh.
+		return classifyGrokCredentialFailure(nil, err).permanent
+	}
 	nonRetryable := []string{
 		"invalid_grant",             // refresh_token 已失效
 		"invalid_refresh_token",     // refresh_token 无效, team 账号工作区被删除会出现

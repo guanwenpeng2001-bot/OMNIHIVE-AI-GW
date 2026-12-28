@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/config"
 	infraerrors "github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/errors"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/xai"
 	"github.com/stretchr/testify/require"
@@ -19,6 +20,67 @@ import (
 
 type grokCredentialPersistingRepo struct {
 	*tokenRefreshAccountRepo
+}
+
+func TestGrokOAuthRefreshTransportPreservesAccountHealth(t *testing.T) {
+	id := int64(3)
+	for _, tt := range []struct {
+		name, detail         string
+		proxy, group         *int64
+		persistent, coolDown bool
+	}{
+		{name: "default egress", detail: "connection refused", persistent: true},
+		{name: "group egress", group: &id, detail: "proxyconnect tcp: connection refused", persistent: true, coolDown: true},
+		{name: "node egress", proxy: &id, detail: "connection refused", persistent: true, coolDown: true},
+		{name: "DNS", detail: "no such host", persistent: true, coolDown: true},
+		{name: "timeout", detail: "context deadline exceeded"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			account := expiredGrokOAuthAccountForCredentialTest(9902)
+			account.ProxyID, account.ProxyGroupID = tt.proxy, tt.group
+			err := GrokOAuthRefreshRequestError(errors.New(tt.detail + " invalid_grant access_denied"))
+			require.False(t, isNonRetryableRefreshError(err))
+			failure := classifyGrokCredentialFailure(account, err)
+			require.False(t, failure.permanent)
+			if tt.proxy == nil {
+				require.Equal(t, GatewayFailureScopeProvider, failure.scope)
+				require.Equal(t, NextAccountStop, failure.action)
+			} else {
+				require.Equal(t, GatewayFailureScopeAccount, failure.scope)
+				require.Equal(t, NextAccountRetry, failure.action)
+				require.True(t, failure.transient)
+			}
+			require.Equal(t, tt.persistent, classifyUpstreamTransportError(err).Persistent)
+			require.Equal(t, tt.coolDown, shouldTempUnscheduleUpstreamTransportError(account, err))
+		})
+	}
+}
+
+func TestTokenRefreshService_GrokQuotaDenialKeepsAccountRecoverable(t *testing.T) {
+	for _, tt := range []struct {
+		name, detail string
+		permanent    bool
+	}{
+		{name: "quota", detail: "access_denied: You have run out of credits"},
+		{name: "weekly quota", detail: "access_denied: included free usage exhausted"},
+		{name: "revoked", detail: "invalid_grant: out of credits", permanent: true},
+		{name: "denied", detail: "access_denied", permanent: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := &poolHealthAccountRepo{pages: map[int64][]Account{0: {grokPoolAccount(1)}}}
+			refresher := &poolHealthRefresher{err: infraerrors.New(http.StatusBadGateway,
+				"GROK_OAUTH_TOKEN_REFRESH_FAILED", "token refresh failed: status 403, body: "+tt.detail)}
+			svc := newPoolHealthService(repo, refresher, config.TokenRefreshConfig{
+				MaxRetries: 1, CandidatePageSize: 10, ProviderConcurrency: 1,
+				ProviderQPS: 10000, AttemptTimeoutSeconds: 1, CycleTimeoutSeconds: 2,
+			})
+			svc.processRefreshContext(t.Context())
+			_, _, disabled, cooldown := repo.snapshot()
+			require.Equal(t, int64(1), refresher.calls.Load())
+			require.Equal(t, tt.permanent, disabled == 1)
+			require.Equal(t, 1, disabled+cooldown)
+		})
+	}
 }
 
 func TestClassifyGrokCredentialFailureBillingExhaustionIsTransient(t *testing.T) {

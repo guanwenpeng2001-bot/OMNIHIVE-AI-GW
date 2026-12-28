@@ -46,23 +46,34 @@ func NewGrokOAuthClient() service.GrokOAuthClient {
 }
 
 func (c *grokOAuthClient) ExchangeCode(ctx context.Context, code, codeVerifier, redirectURI, proxyURL, clientID string) (*xai.TokenResponse, error) {
+	formData := url.Values{}
+	formData.Set("grant_type", "authorization_code")
+	formData.Set("code", code)
+	formData.Set("redirect_uri", xai.EffectiveRedirectURI(redirectURI))
+	formData.Set("code_verifier", codeVerifier)
+	return c.requestToken(ctx, proxyURL, clientID, formData)
+}
+
+func (c *grokOAuthClient) RefreshToken(ctx context.Context, refreshToken, proxyURL, clientID string) (*xai.TokenResponse, error) {
+	formData := url.Values{}
+	formData.Set("grant_type", "refresh_token")
+	formData.Set("refresh_token", refreshToken)
+	return c.requestToken(ctx, proxyURL, clientID, formData)
+}
+
+func (c *grokOAuthClient) requestToken(ctx context.Context, proxyURL, clientID string, formData url.Values) (*xai.TokenResponse, error) {
 	client, err := createGrokReqClient(proxyURL)
 	if err != nil {
-		return nil, infraerrors.Newf(http.StatusBadGateway, "GROK_OAUTH_CLIENT_INIT_FAILED", "create HTTP client: %v", err)
+		return nil, infraerrors.New(http.StatusBadGateway, "GROK_OAUTH_CLIENT_INIT_FAILED", "could not configure the xAI OAuth HTTP client")
 	}
 
 	clientID = strings.TrimSpace(clientID)
 	if clientID == "" {
 		clientID = xai.EffectiveClientID()
 	}
-
-	formData := url.Values{}
-	formData.Set("grant_type", "authorization_code")
 	formData.Set("client_id", clientID)
-	formData.Set("code", code)
-	formData.Set("redirect_uri", xai.EffectiveRedirectURI(redirectURI))
-	formData.Set("code_verifier", codeVerifier)
 
+	exchange := formData.Get("grant_type") == "authorization_code"
 	var tokenResp xai.TokenResponse
 	resp, err := client.R().
 		SetContext(ctx).
@@ -71,44 +82,69 @@ func (c *grokOAuthClient) ExchangeCode(ctx context.Context, code, codeVerifier, 
 		SetSuccessResult(&tokenResp).
 		Post(c.tokenURL)
 	if err != nil {
-		return nil, infraerrors.Newf(http.StatusBadGateway, "GROK_OAUTH_REQUEST_FAILED", "request failed: %v", err)
+		if !exchange {
+			return nil, service.GrokOAuthRefreshRequestError(err)
+		}
+		if ctx.Err() == nil && (resp == nil || resp.Response == nil) {
+			return nil, infraerrors.New(http.StatusBadGateway, grokOAuthNetworkReason(proxyURL), "could not connect to the xAI authorization service")
+		}
+		return nil, infraerrors.New(http.StatusBadGateway, "GROK_OAUTH_REQUEST_FAILED", "xAI authorization request did not complete")
 	}
 	if !resp.IsSuccessState() {
-		return nil, grokOAuthStatusError("GROK_OAUTH_TOKEN_EXCHANGE_FAILED", "token exchange failed", resp)
+		if exchange {
+			return nil, grokOAuthStatusError("GROK_OAUTH_TOKEN_EXCHANGE_FAILED", "token exchange failed", resp)
+		}
+		return nil, grokOAuthStatusError("GROK_OAUTH_TOKEN_REFRESH_FAILED", "token refresh failed", resp)
 	}
 	return &tokenResp, nil
 }
 
-func (c *grokOAuthClient) RefreshToken(ctx context.Context, refreshToken, proxyURL, clientID string) (*xai.TokenResponse, error) {
+func grokOAuthNetworkReason(proxyURL string) string {
+	if strings.TrimSpace(proxyURL) != "" {
+		return "GROK_OAUTH_PROXY_UNAVAILABLE"
+	}
+	return "GROK_OAUTH_DIRECT_UNAVAILABLE"
+}
+
+// NetworkWarning checks public discovery over the selected transport. A single
+// round trip avoids cookies and redirects and never exercises the token grant.
+func (c *grokOAuthClient) NetworkWarning(ctx context.Context, proxyURL string) string {
+	if c.tokenURL != xai.DefaultTokenURL {
+		return ""
+	}
+	warning := grokOAuthNetworkReason(proxyURL)
 	client, err := createGrokReqClient(proxyURL)
 	if err != nil {
-		return nil, infraerrors.Newf(http.StatusBadGateway, "GROK_OAUTH_CLIENT_INIT_FAILED", "create HTTP client: %v", err)
+		return warning
 	}
-
-	clientID = strings.TrimSpace(clientID)
-	if clientID == "" {
-		clientID = xai.EffectiveClientID()
-	}
-
-	formData := url.Values{}
-	formData.Set("grant_type", "refresh_token")
-	formData.Set("client_id", clientID)
-	formData.Set("refresh_token", refreshToken)
-
-	var tokenResp xai.TokenResponse
-	resp, err := client.R().
-		SetContext(ctx).
-		SetHeader("User-Agent", "sub2api-grok-oauth/1.0").
-		SetFormDataFromValues(formData).
-		SetSuccessResult(&tokenResp).
-		Post(c.tokenURL)
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, xai.DiscoveryURL, nil)
 	if err != nil {
-		return nil, infraerrors.Newf(http.StatusBadGateway, "GROK_OAUTH_REQUEST_FAILED", "request failed: %v", err)
+		return warning
 	}
-	if !resp.IsSuccessState() {
-		return nil, grokOAuthStatusError("GROK_OAUTH_TOKEN_REFRESH_FAILED", "token refresh failed", resp)
+	request.Header.Set("Accept", "application/json")
+	resp, err := client.GetClient().Transport.RoundTrip(request)
+	if err != nil {
+		return warning
 	}
-	return &tokenResp, nil
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return warning
+	}
+	const maxDiscoverySize = 256 << 10
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxDiscoverySize+1))
+	if err != nil || len(body) > maxDiscoverySize {
+		return warning
+	}
+	var discovery struct {
+		Issuer        string `json:"issuer"`
+		TokenEndpoint string `json:"token_endpoint"`
+	}
+	if json.Unmarshal(body, &discovery) != nil || strings.TrimSuffix(discovery.Issuer, "/") != xai.OAuthIssuer || discovery.TokenEndpoint != c.tokenURL {
+		return warning
+	}
+	return ""
 }
 
 // LoginWithPassword authenticates against accounts.x.ai and returns an ephemeral SSO cookie.
@@ -212,21 +248,10 @@ func grokOAuthStatusError(code, message string, resp *req.Response) error {
 }
 
 func grokOAuthHasExplicitEntitlementDenial(body string) bool {
-	lower := strings.ToLower(body)
-	// Billing exhaustion is recoverable. xAI may include a generic
-	// access_denied code alongside the quota message, so it must win over the
-	// entitlement marker during token refresh.
-	for _, phrase := range []string{
-		"spending limit",
-		"run out of credits",
-		"out of credits",
-		"credits exhausted",
-		"included free usage",
-	} {
-		if strings.Contains(lower, phrase) {
-			return false
-		}
+	if service.GrokOAuthQuotaExhausted(body) {
+		return false
 	}
+	lower := strings.ToLower(body)
 	compact := strings.NewReplacer(" ", "", "\n", "", "\r", "", "\t", "").Replace(lower)
 	for _, field := range []string{"error", "code", "reason"} {
 		for _, value := range []string{"access_denied", "entitlement_denied", "subscription_required", "no_active_subscription"} {

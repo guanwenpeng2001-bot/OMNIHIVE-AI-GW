@@ -61,9 +61,14 @@ func (s *GrokOAuthService) passwordAuthEnabled() bool {
 }
 
 type GrokAuthURLResult struct {
-	AuthURL   string `json:"auth_url"`
-	SessionID string `json:"session_id"`
-	State     string `json:"state"`
+	AuthURL        string `json:"auth_url"`
+	SessionID      string `json:"session_id"`
+	State          string `json:"state"`
+	NetworkWarning string `json:"network_warning,omitempty"`
+}
+
+type grokOAuthNetworkWarningClient interface {
+	NetworkWarning(ctx context.Context, proxyURL string) string
 }
 
 func (s *GrokOAuthService) GenerateAuthURL(ctx context.Context, proxyID *int64, redirectURI string, proxyGroupIDs ...*int64) (*GrokAuthURLResult, error) {
@@ -104,6 +109,14 @@ func (s *GrokOAuthService) GenerateAuthURL(ctx context.Context, proxyID *int64, 
 		return nil, infraerrors.Newf(http.StatusBadRequest, "GROK_OAUTH_INVALID_AUTHORIZE_URL", "%v", err)
 	}
 
+	var networkWarning string
+	if client, ok := s.oauthClient.(grokOAuthNetworkWarningClient); ok {
+		networkWarning = client.NetworkWarning(ctx, proxyURL)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	s.sessionStore.Set(sessionID, &xai.OAuthSession{
 		State:         state,
 		CodeVerifier:  codeVerifier,
@@ -117,9 +130,10 @@ func (s *GrokOAuthService) GenerateAuthURL(ctx context.Context, proxyID *int64, 
 	})
 
 	return &GrokAuthURLResult{
-		AuthURL:   authURL,
-		SessionID: sessionID,
-		State:     state,
+		AuthURL:        authURL,
+		SessionID:      sessionID,
+		State:          state,
+		NetworkWarning: networkWarning,
 	}, nil
 }
 

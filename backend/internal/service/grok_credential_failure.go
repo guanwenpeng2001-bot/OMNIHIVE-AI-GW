@@ -234,6 +234,34 @@ func grokCredentialAcquisitionContext(ctx context.Context, c *gin.Context) (cont
 	return acquireCtx, cancel, false
 }
 
+// GrokOAuthRefreshRequestError preserves the transport signals used for
+// cooldowns without exposing raw URLs or feeding arbitrary text into the
+// credential and entitlement classifiers.
+func GrokOAuthRefreshRequestError(cause error) error {
+	message := "xAI OAuth refresh request failed"
+	detail := strings.ToLower(cause.Error())
+	if isProxyScopedTransportError(cause) {
+		message += ": proxyconnect"
+	}
+	for _, marker := range persistentUpstreamTransportErrorMarkers {
+		if strings.Contains(detail, marker) {
+			message += ": " + marker
+			break
+		}
+	}
+	return infraerrors.New(http.StatusBadGateway, "GROK_OAUTH_REQUEST_FAILED", message)
+}
+
+// GrokOAuthQuotaExhausted distinguishes a temporary spending limit from an
+// entitlement denial, even when the upstream also reports access_denied.
+func GrokOAuthQuotaExhausted(detail string) bool {
+	lower := strings.ToLower(detail)
+	return strings.Contains(lower, "spending limit") ||
+		strings.Contains(lower, "out of credits") ||
+		strings.Contains(lower, "credits exhausted") ||
+		strings.Contains(lower, "included free usage")
+}
+
 func classifyGrokCredentialFailure(account *Account, err error) grokCredentialFailureClass {
 	stableReason := strings.ToLower(strings.TrimSpace(infraerrors.Reason(err)))
 	message := ""
@@ -256,10 +284,7 @@ func classifyGrokCredentialFailure(account *Account, err error) grokCredentialFa
 		return grokCredentialFailureClass{scope: GatewayFailureScopeAccount, reason: GrokCredentialReasonMissing, action: NextAccountRetry, permanent: true, message: "Grok OAuth credentials are missing or expired"}
 	case contains("invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_reused", "refresh_token_invalidated", "app_session_terminated"):
 		return grokCredentialFailureClass{scope: GatewayFailureScopeAccount, reason: GrokCredentialReasonRevoked, action: NextAccountRetry, permanent: true, message: "Grok OAuth credentials require account action"}
-	case contains("spending limit", "run out of credits", "out of credits", "credits exhausted", "included free usage"):
-		// Billing and rolling free-usage exhaustion recover without replacing the
-		// OAuth credential. Treat refresh failures as transient so the account
-		// remains eligible for a later quota probe.
+	case GrokOAuthQuotaExhausted(message):
 		return grokCredentialFailureClass{scope: GatewayFailureScopeAccount, reason: GrokCredentialReasonRefreshTransient, action: NextAccountRetry, transient: true, message: "Grok OAuth billing quota is temporarily exhausted"}
 	case contains("grok_oauth_entitlement_denied", "entitlement_denied", "access_denied", "subscription required", "no active grok subscription"):
 		return grokCredentialFailureClass{scope: GatewayFailureScopeAccount, reason: GrokCredentialReasonEntitlement, action: NextAccountRetry, permanent: true, message: "Grok OAuth entitlement requires account action"}
