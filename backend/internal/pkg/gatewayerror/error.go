@@ -55,6 +55,9 @@ func Envelope(protocol string, status int, reason, message string) (int, any) {
 		if quota {
 			errorType = "invalid_request_error"
 		}
+		if status == http.StatusServiceUnavailable && reason == "cursor_picker_unavailable" {
+			errorType = "overloaded_error"
+		}
 		return status, gin.H{"type": "error", "error": gin.H{"type": errorType, "message": message, "code": reason}}
 	}
 	if quota {

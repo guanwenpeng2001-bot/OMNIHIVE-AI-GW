@@ -1689,53 +1689,17 @@ func (h *GatewayHandler) handleConcurrencyError(c *gin.Context, err error, slotT
 
 func (h *GatewayHandler) handleFailoverExhausted(c *gin.Context, failoverErr *service.UpstreamFailoverError, platform string, streamStarted bool) {
 	service.SelectOpsFailover(c, failoverErr)
-	if failoverErr != nil && failoverErr.Reason == service.RequestCompatibilityRejectedReason {
-		h.handleStreamingAwareError(c, failoverErr.ClientStatusCode, "invalid_request_error", failoverErr.ClientMessage, streamStarted)
+	if failoverErr != nil && failoverErr.Reason == service.CursorPickerUnavailableReason {
+		h.handleStreamingAwareErrorWithCode(c, failoverErr.ClientStatusCode, "overloaded_error", string(service.CursorPickerUnavailableReason), failoverErr.ClientMessage, streamStarted)
 		return
 	}
-	if failoverErr != nil && failoverErr.Reason == service.ModelBindingRejectedReason {
-		h.handleStreamingAwareError(c, failoverErr.ClientStatusCode, string(service.ModelBindingRejectedReason), failoverErr.ClientMessage, streamStarted)
+	if failoverErr != nil && failoverErr.Reason == service.CursorAccountAuthFailedReason {
+		status, errType, message := h.mapUpstreamError(failoverErr.StatusCode)
+		h.handleStreamingAwareError(c, status, errType, message, streamStarted)
 		return
 	}
-	if failoverErr != nil && failoverErr.Reason == service.CommandCodePlanRestrictedReason {
-		status := failoverErr.ClientStatusCode
-		if status <= 0 {
-			status = http.StatusForbidden
-		}
-		msg := strings.TrimSpace(failoverErr.ClientMessage)
-		if msg == "" {
-			msg = "Model unavailable on the selected plan"
-		}
-		service.SetOpsUpstreamError(c, status, msg, "")
-		h.handleStreamingAwareError(c, status, "permission_error", msg, streamStarted)
-		return
-	}
-	if failoverErr != nil && failoverErr.Reason == service.LanePricingUnavailableReason {
-		status := failoverErr.ClientStatusCode
-		if status <= 0 {
-			status = http.StatusUnprocessableEntity
-		}
-		msg := strings.TrimSpace(failoverErr.ClientMessage)
-		if msg == "" {
-			msg = "No applicable pricing is available for this model"
-		}
-		h.handleStreamingAwareError(c, status, string(service.LanePricingUnavailableReason), msg, streamStarted)
-		return
-	}
-	if failoverErr != nil && failoverErr.Reason == service.LaneBudgetExceededReason {
-		status := failoverErr.ClientStatusCode
-		if status <= 0 {
-			status = http.StatusServiceUnavailable
-		}
-		errType := "api_error"
-		if status == http.StatusTooManyRequests || status == http.StatusPaymentRequired {
-			errType = "rate_limit_error"
-		}
-		msg := strings.TrimSpace(failoverErr.ClientMessage)
-		if msg == "" {
-			msg = "Request budget check unavailable"
-		}
-		h.handleStreamingAwareError(c, status, errType, msg, streamStarted)
+	if mapped := mapRequestFailure(c, failoverErr, "api_error"); mapped != nil {
+		h.handleStreamingAwareError(c, mapped.status, mapped.code, mapped.message, streamStarted)
 		return
 	}
 	if writeExhaustedGatewayTPM(c, failoverErr, streamStarted) {
