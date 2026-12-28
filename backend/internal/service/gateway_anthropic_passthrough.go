@@ -14,10 +14,12 @@ import (
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/ctxkey"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/config"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/logger"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/util/responseheaders"
 	"github.com/tidwall/gjson"
@@ -265,10 +267,14 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 		if err != nil {
 			// 流中断时保留已观测到的 usage 与错误一起返回，避免上游已计量的请求
 			// 完全漏记漏计费（issue #5148）。
-			if partial := partialStreamUsageResult(c, resp, streamResult, input.OriginalModel, input.RequestModel, input.StartTime, err); partial != nil {
-				return partial, err
+			if streamResult == nil {
+				return nil, err
 			}
-			return nil, err
+			partial := partialStreamUsageResult(c, resp, &streamResult.streamingResult, input.OriginalModel, input.RequestModel, input.StartTime, err)
+			if partial != nil {
+				partial.UsageIncomplete = streamResult.recoveredUsage
+			}
+			return partial, err
 		}
 		usage = streamResult.usage
 		firstTokenMs = streamResult.firstTokenMs
@@ -376,6 +382,102 @@ func (s *GatewayService) buildUpstreamRequestAnthropicAPIKeyPassthrough(
 	return req, body, nil
 }
 
+type anthropicPassthroughStreamingResult struct {
+	streamingResult
+	recoveredUsage bool
+}
+
+type anthropicPassthroughUsageStage uint8
+
+const (
+	anthropicUsageAwaitStart anthropicPassthroughUsageStage = iota
+	anthropicUsageAwaitDelta
+	anthropicUsageAwaitStop
+	anthropicUsageComplete
+	anthropicUsageInvalid
+)
+
+type anthropicPassthroughFrame struct {
+	eventName    string
+	data         gjson.Result
+	kind         string
+	hasData      bool
+	multipleData bool
+}
+
+type anthropicPassthroughFrames struct {
+	frame            anthropicPassthroughFrame
+	usageStage       anthropicPassthroughUsageStage
+	sawTerminalEvent bool
+}
+
+// addLine preserves line-based usage and terminal recognition for live passthrough.
+// Recovery also needs the enclosing frame to close and validate at a blank line.
+func (f *anthropicPassthroughFrames) addLine(line string, usage *ClaudeUsage) (data string, isData bool) {
+	if data, ok := extractAnthropicSSEDataLine(line); ok {
+		data = strings.TrimSpace(data)
+		parsed := gjson.Parse(data)
+		kind := parsed.Get("type").String()
+		applySSEUsagePassthrough(parsed, kind, usage)
+		f.sawTerminalEvent = f.sawTerminalEvent || data == "[DONE]" || kind == "message_stop"
+		if f.frame.hasData {
+			f.frame.multipleData = true
+		} else {
+			f.frame.data, f.frame.kind, f.frame.hasData = parsed, kind, true
+		}
+		return data, true
+	}
+	if line == "" {
+		f.finishFrame(usage)
+	} else if name, ok := strings.CutPrefix(strings.TrimSpace(line), "event:"); ok {
+		f.frame.eventName = strings.TrimSpace(name)
+		f.sawTerminalEvent = f.sawTerminalEvent || anthropicStreamEventIsTerminal(f.frame.eventName, "")
+	}
+	return "", false
+}
+
+func (f *anthropicPassthroughFrames) finishFrame(usage *ClaudeUsage) {
+	frame := f.frame
+	f.frame = anthropicPassthroughFrame{}
+	if f.usageStage == anthropicUsageComplete || f.usageStage == anthropicUsageInvalid {
+		return
+	}
+	if frame.eventName == "error" || frame.kind == "error" {
+		f.usageStage = anthropicUsageInvalid
+		return
+	}
+	if !frame.hasData {
+		return
+	}
+	if frame.multipleData || !frame.data.IsObject() || !gjson.Valid(frame.data.Raw) ||
+		frame.kind == "" || (frame.eventName != "" && frame.eventName != frame.kind) {
+		f.usageStage = anthropicUsageInvalid
+		return
+	}
+	switch frame.kind {
+	case "message_start":
+		count, err := strconv.Atoi(frame.data.Get("message.usage.input_tokens").Raw)
+		if f.usageStage != anthropicUsageAwaitStart || err != nil || count < 0 {
+			f.usageStage = anthropicUsageInvalid
+			return
+		}
+		f.usageStage = anthropicUsageAwaitDelta
+	case "message_delta":
+		count, err := strconv.Atoi(frame.data.Get("usage.output_tokens").Raw)
+		if f.usageStage == anthropicUsageAwaitStart || err != nil || count < 0 || count != usage.OutputTokens {
+			f.usageStage = anthropicUsageInvalid
+			return
+		}
+		f.usageStage = anthropicUsageAwaitStop
+	case "message_stop":
+		if f.usageStage != anthropicUsageAwaitStop {
+			f.usageStage = anthropicUsageInvalid
+			return
+		}
+		f.usageStage = anthropicUsageComplete
+	}
+}
+
 func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	ctx context.Context,
 	resp *http.Response,
@@ -383,7 +485,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	account *Account,
 	startTime time.Time,
 	model string,
-) (*streamingResult, error) {
+) (*anthropicPassthroughStreamingResult, error) {
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {
 		observer = beginUpstreamResponseModelObservation(c)
@@ -416,10 +518,8 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 		return nil, errors.New("streaming not supported")
 	}
 
-	usage := &ClaudeUsage{}
-	var firstTokenMs *int
-	clientDisconnected := false
-	sawTerminalEvent := false
+	result := &anthropicPassthroughStreamingResult{streamingResult: streamingResult{usage: &ClaudeUsage{}}}
+	var frames anthropicPassthroughFrames
 
 	scanner := bufio.NewScanner(resp.Body)
 	maxLineSize := defaultMaxLineSize
@@ -502,87 +602,101 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	}
 	inPartialEvent := false
 
-	defer func() { _ = resp.Body.Close() }()
+	bodyClosed := false
+	closeBody := func() {
+		if !bodyClosed {
+			bodyClosed = true
+			_ = resp.Body.Close()
+		}
+	}
+	defer closeBody()
+	cancelStream := func() {
+		// Snapshot before Close, which can unblock the scanner and enqueue more lines.
+		queued := len(events)
+		closeBody()
+		result.clientDisconnect = true
+		// Positive usage already seen by the live path follows baseline settlement.
+		if result.usage.OutputTokens > 0 {
+			return
+		}
+		// Simple mode writes usage directly and has no review receipt.
+		if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
+			return
+		}
+		candidate := *result.usage
+		for i := 0; i < queued && frames.usageStage != anthropicUsageComplete && frames.usageStage != anthropicUsageInvalid; i++ {
+			ev := <-events
+			if ev.err != nil {
+				break
+			}
+			frames.addLine(ev.line, &candidate)
+		}
+		if frames.usageStage == anthropicUsageComplete && candidate != *result.usage {
+			*result.usage = candidate
+			result.recoveredUsage = true
+		}
+	}
 	for {
-		if clientDisconnected || ctx.Err() != nil {
-			return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, context.Canceled
+		if ctx.Err() != nil {
+			cancelStream()
+			return result, context.Canceled
 		}
 		select {
 		case <-ctx.Done():
-			return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, ctx.Err()
+			cancelStream()
+			return result, ctx.Err()
 		case ev, ok := <-events:
 			if !ok {
-				if !clientDisconnected {
-					// 兜底补刷，确保最后一个未以空行结尾的事件也能及时送达客户端。
-					flusher.Flush()
+				// 兜底补刷，确保最后一个未以空行结尾的事件也能及时送达客户端。
+				flusher.Flush()
+				if !frames.sawTerminalEvent {
+					return result, fmt.Errorf("stream usage incomplete: missing terminal event")
 				}
-				if !sawTerminalEvent {
-					if clientDisconnected && streamInterval > 0 {
-						lastRead := time.Unix(0, atomic.LoadInt64(&lastReadAt))
-						if time.Since(lastRead) >= streamInterval {
-							return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, fmt.Errorf("stream usage incomplete after timeout")
-						}
-					}
-					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, fmt.Errorf("stream usage incomplete: missing terminal event")
-				}
-				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, nil
+				return result, nil
 			}
 			if ev.err != nil {
-				if sawTerminalEvent {
-					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, nil
-				}
-				if clientDisconnected {
-					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, fmt.Errorf("stream usage incomplete after disconnect: %w", ev.err)
+				if frames.sawTerminalEvent {
+					return result, nil
 				}
 				if errors.Is(ev.err, context.Canceled) || errors.Is(ev.err, context.DeadlineExceeded) {
-					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, fmt.Errorf("stream usage incomplete: %w", ev.err)
+					result.clientDisconnect = true
+					return result, fmt.Errorf("stream usage incomplete: %w", ev.err)
 				}
 				if errors.Is(ev.err, bufio.ErrTooLong) {
 					logger.LegacyPrintf("service.gateway", "[Anthropic passthrough] SSE line too long: account=%d max_size=%d error=%v", account.ID, maxLineSize, ev.err)
-					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, ev.err
+					return result, ev.err
 				}
-				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, fmt.Errorf("stream read error: %w", ev.err)
+				return result, fmt.Errorf("stream read error: %w", ev.err)
 			}
 
 			line := ev.line
-			if data, ok := extractAnthropicSSEDataLine(line); ok {
-				trimmed := strings.TrimSpace(data)
+			if trimmed, ok := frames.addLine(line, result.usage); ok {
 				if rejected := anthropicStreamRejectionFailover(c, trimmed); rejected != nil {
 					return nil, rejected
 				}
 				observer.ObserveAnthropic([]byte(trimmed))
-				if anthropicStreamEventIsTerminal("", trimmed) {
-					sawTerminalEvent = true
-				}
-				if firstTokenMs == nil && trimmed != "" && trimmed != "[DONE]" && !IsStreamHeartbeatData(trimmed) {
+				if result.firstTokenMs == nil && trimmed != "" && trimmed != "[DONE]" && !IsStreamHeartbeatData(trimmed) {
 					ms := int(time.Since(startTime).Milliseconds())
-					firstTokenMs = &ms
-				}
-				parseSSEUsagePassthrough(data, usage)
-			} else {
-				trimmed := strings.TrimSpace(line)
-				if strings.HasPrefix(trimmed, "event:") && anthropicStreamEventIsTerminal(strings.TrimSpace(strings.TrimPrefix(trimmed, "event:")), "") {
-					sawTerminalEvent = true
+					result.firstTokenMs = &ms
 				}
 			}
 
-			if !clientDisconnected {
-				restored := string(reverseToolNamesIfPresent(c, []byte(line)))
-				if _, err := io.WriteString(w, restored); err != nil {
-					clientDisconnected = true
-					logger.LegacyPrintf("service.gateway", "[Anthropic passthrough] Client disconnected during streaming, canceling upstream with observed usage: account=%d", account.ID)
-				} else if _, err := io.WriteString(w, "\n"); err != nil {
-					clientDisconnected = true
-					logger.LegacyPrintf("service.gateway", "[Anthropic passthrough] Client disconnected during streaming, canceling upstream with observed usage: account=%d", account.ID)
-				} else if line == "" {
-					// 按 SSE 事件边界刷出，减少每行 flush 带来的 syscall 开销。
-					flusher.Flush()
-					lastDataAt = time.Now()
-					resetKeepaliveTimer()
-					inPartialEvent = false
-				} else {
-					inPartialEvent = true
-				}
+			restored := string(reverseToolNamesIfPresent(c, []byte(line)))
+			_, writeErr := io.WriteString(w, restored)
+			if writeErr == nil {
+				_, writeErr = io.WriteString(w, "\n")
+			}
+			if writeErr != nil {
+				cancelStream()
+				logger.LegacyPrintf("service.gateway", "[Anthropic passthrough] Client disconnected during streaming, canceling upstream with observed usage: account=%d", account.ID)
+				return result, context.Canceled
+			}
+			inPartialEvent = line != ""
+			if !inPartialEvent {
+				// 按 SSE 事件边界刷出，减少每行 flush 带来的 syscall 开销。
+				flusher.Flush()
+				lastDataAt = time.Now()
+				resetKeepaliveTimer()
 			}
 
 		case <-intervalCh:
@@ -590,19 +704,13 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 			if time.Since(lastRead) < streamInterval {
 				continue
 			}
-			if clientDisconnected {
-				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, fmt.Errorf("stream usage incomplete after timeout")
-			}
 			logger.LegacyPrintf("service.gateway", "[Anthropic passthrough] Stream data interval timeout: account=%d model=%s interval=%s", account.ID, model, streamInterval)
 			if s.rateLimitService != nil {
 				s.rateLimitService.HandleStreamTimeout(ctx, account, model)
 			}
-			return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, fmt.Errorf("stream data interval timeout")
+			return result, fmt.Errorf("stream data interval timeout")
 
 		case <-keepaliveCh:
-			if clientDisconnected {
-				continue
-			}
 			if inPartialEvent {
 				resetKeepaliveTimer()
 				continue
@@ -612,9 +720,9 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 				continue
 			}
 			if _, err := fmt.Fprint(w, "event: ping\ndata: {\"type\": \"ping\"}\n\n"); err != nil {
-				clientDisconnected = true
+				cancelStream()
 				logger.LegacyPrintf("service.gateway", "[Anthropic passthrough] Client disconnected during keepalive ping, canceling upstream with observed usage: account=%d", account.ID)
-				continue
+				return result, context.Canceled
 			}
 			flusher.Flush()
 			lastDataAt = time.Now()
@@ -645,7 +753,11 @@ func parseSSEUsagePassthrough(data string, usage *ClaudeUsage) {
 	}
 
 	parsed := gjson.Parse(data)
-	switch parsed.Get("type").String() {
+	applySSEUsagePassthrough(parsed, parsed.Get("type").String(), usage)
+}
+
+func applySSEUsagePassthrough(parsed gjson.Result, kind string, usage *ClaudeUsage) {
+	switch kind {
 	case "message_start":
 		msgUsage := parsed.Get("message.usage")
 		if msgUsage.Exists() {
@@ -715,7 +827,7 @@ func parseSSEUsagePassthrough(data string, usage *ClaudeUsage) {
 	// to ClaudeUsage's mutually-exclusive buckets so downstream billing does not
 	// subtract cache tokens from an already-uncached value.
 	usageNode := parsed.Get("usage")
-	if parsed.Get("type").String() == "message_start" {
+	if kind == "message_start" {
 		usageNode = parsed.Get("message.usage")
 	}
 	normalizeAnthropicCompatiblePromptUsage(usageNode, usage)
