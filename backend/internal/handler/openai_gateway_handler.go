@@ -1042,15 +1042,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						failoverClientGone(c)
 						return
 					case attempt.Stop:
-						if attempts.transportBudgetDenied(decision, failoverErr, stop) {
-							h.ensureForwardErrorResponse(c, streamStarted)
-							return
-						}
-						exhaustedErr := attempts.LastFailoverErr
-						if exhaustedErr == nil {
-							exhaustedErr = failoverErr
-						}
-						h.handleFailoverExhausted(c, exhaustedErr, streamStarted)
+						h.handleOpenAIRequestStop(c, &attempts, decision, failoverErr, stop, streamStarted)
 						return
 					case attempt.RetrySame:
 						continue
@@ -1748,8 +1740,8 @@ func (h *OpenAIGatewayHandler) anthropicStreamingAwareError(c *gin.Context, stat
 // handleAnthropicFailoverExhausted maps upstream failover errors to Anthropic format.
 func (h *OpenAIGatewayHandler) handleAnthropicFailoverExhausted(c *gin.Context, failoverErr *service.UpstreamFailoverError, streamStarted bool) {
 	service.SelectOpsFailover(c, failoverErr)
-	if failoverErr != nil && failoverErr.Reason == service.RequestCompatibilityRejectedReason {
-		h.anthropicStreamingAwareError(c, failoverErr.ClientStatusCode, "invalid_request_error", failoverErr.ClientMessage, streamStarted)
+	if mapped := mapRequestFailure(c, failoverErr, "api_error"); mapped != nil {
+		h.anthropicStreamingAwareError(c, mapped.status, mapped.code, mapped.message, streamStarted)
 		return
 	}
 	if failoverErr != nil && failoverErr.Reason == service.CommandCodeCreditExhaustedReason {
@@ -1759,51 +1751,6 @@ func (h *OpenAIGatewayHandler) handleAnthropicFailoverExhausted(c *gin.Context, 
 		} else {
 			c.Data(failoverErr.StatusCode, "application/json", failoverErr.ResponseBody)
 		}
-		return
-	}
-	if failoverErr != nil && failoverErr.Reason == service.ModelBindingRejectedReason {
-		h.anthropicStreamingAwareError(c, failoverErr.ClientStatusCode, string(service.ModelBindingRejectedReason), failoverErr.ClientMessage, streamStarted)
-		return
-	}
-	if failoverErr != nil && failoverErr.Reason == service.CommandCodePlanRestrictedReason {
-		status := failoverErr.ClientStatusCode
-		if status <= 0 {
-			status = http.StatusForbidden
-		}
-		msg := strings.TrimSpace(failoverErr.ClientMessage)
-		if msg == "" {
-			msg = "Model unavailable on the selected plan"
-		}
-		service.SetOpsUpstreamError(c, status, msg, "")
-		h.anthropicStreamingAwareError(c, status, "permission_error", msg, streamStarted)
-		return
-	}
-	if failoverErr != nil && failoverErr.Reason == service.LanePricingUnavailableReason {
-		status := failoverErr.ClientStatusCode
-		if status <= 0 {
-			status = http.StatusUnprocessableEntity
-		}
-		msg := strings.TrimSpace(failoverErr.ClientMessage)
-		if msg == "" {
-			msg = "No applicable pricing is available for this model"
-		}
-		h.anthropicStreamingAwareError(c, status, string(service.LanePricingUnavailableReason), msg, streamStarted)
-		return
-	}
-	if failoverErr != nil && failoverErr.Reason == service.LaneBudgetExceededReason {
-		status := failoverErr.ClientStatusCode
-		if status <= 0 {
-			status = http.StatusServiceUnavailable
-		}
-		errType := "api_error"
-		if status == http.StatusTooManyRequests || status == http.StatusPaymentRequired {
-			errType = "rate_limit_error"
-		}
-		msg := strings.TrimSpace(failoverErr.ClientMessage)
-		if msg == "" {
-			msg = "Request budget check unavailable"
-		}
-		h.anthropicStreamingAwareError(c, status, errType, msg, streamStarted)
 		return
 	}
 	if writeExhaustedGatewayTPM(c, failoverErr, streamStarted) {
@@ -3644,10 +3591,47 @@ func (h *OpenAIGatewayHandler) handleConcurrencyError(c *gin.Context, err error,
 	h.handleStreamingAwareErrorWithCode(c, status, errType, code, message, streamStarted, false)
 }
 
+func (h *OpenAIGatewayHandler) handleOpenAIRequestStop(c *gin.Context, attempts *openAIAttempts, decision attempt.AttemptDecision, failure *service.UpstreamFailoverError, stop string, streamStarted bool) {
+	if attempts.transportBudgetDenied(decision, failure, stop) {
+		if !writeRepeatedPrewriteError(c, failure, streamStarted, "Upstream request failed") {
+			h.ensureForwardErrorResponse(c, streamStarted)
+		}
+		return
+	}
+	if attempts.LastFailoverErr != nil {
+		failure = attempts.LastFailoverErr
+	}
+	h.handleFailoverExhausted(c, failure, streamStarted)
+}
+
+// A later local failure can leave earlier attempts at the tail of the budget.
+// Only the transport failure selected for the final response may decline a retry.
+func writeRepeatedPrewriteError(c *gin.Context, failure *service.UpstreamFailoverError, streamStarted bool, message string) bool {
+	if failure.Reason != service.OpenAIRequestNotSentReason || failure.StatusCode != http.StatusBadGateway || streamStarted {
+		return false
+	}
+	endpoint := GetInboundEndpoint(c)
+	if endpoint != EndpointResponses && endpoint != EndpointChatCompletions {
+		return false
+	}
+	ctx := c.Request.Context()
+	if ctx.Err() != nil || service.StopOpenAICompactSSEKeepaliveCommitted(c) ||
+		c.Writer.Written() || service.IsResponseCommitted(c) ||
+		service.GatewayRequestPlanFromContext(ctx).TPMAdmissionRejection() != nil ||
+		!service.AttemptBudgetFromContext(ctx).RepeatedPrewriteFailure() {
+		return false
+	}
+	emitGatewayTerminal(c, func() {
+		c.Header("X-Should-Retry", "false")
+		gatewayerror.Write(c, http.StatusBadGateway, "upstream_error", message)
+	})
+	return true
+}
+
 func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverErr *service.UpstreamFailoverError, streamStarted bool) {
 	service.SelectOpsFailover(c, failoverErr)
-	if failoverErr != nil && failoverErr.Reason == service.RequestCompatibilityRejectedReason {
-		h.handleStreamingAwareError(c, failoverErr.ClientStatusCode, "invalid_request_error", failoverErr.ClientMessage, streamStarted)
+	if mapped := mapRequestFailure(c, failoverErr, "server_error"); mapped != nil {
+		h.handleStreamingAwareError(c, mapped.status, mapped.code, mapped.message, streamStarted)
 		return
 	}
 	if failoverErr != nil && failoverErr.Reason == service.CommandCodeCreditExhaustedReason {
@@ -3657,51 +3641,6 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		} else {
 			c.Data(failoverErr.StatusCode, "application/json", failoverErr.ResponseBody)
 		}
-		return
-	}
-	if failoverErr != nil && failoverErr.Reason == service.ModelBindingRejectedReason {
-		h.handleStreamingAwareError(c, failoverErr.ClientStatusCode, string(service.ModelBindingRejectedReason), failoverErr.ClientMessage, streamStarted)
-		return
-	}
-	if failoverErr != nil && failoverErr.Reason == service.CommandCodePlanRestrictedReason {
-		status := failoverErr.ClientStatusCode
-		if status <= 0 {
-			status = http.StatusForbidden
-		}
-		msg := strings.TrimSpace(failoverErr.ClientMessage)
-		if msg == "" {
-			msg = "Model unavailable on the selected plan"
-		}
-		service.SetOpsUpstreamError(c, status, msg, "")
-		h.handleStreamingAwareError(c, status, "permission_error", msg, streamStarted)
-		return
-	}
-	if failoverErr != nil && failoverErr.Reason == service.LanePricingUnavailableReason {
-		status := failoverErr.ClientStatusCode
-		if status <= 0 {
-			status = http.StatusUnprocessableEntity
-		}
-		msg := strings.TrimSpace(failoverErr.ClientMessage)
-		if msg == "" {
-			msg = "No applicable pricing is available for this model"
-		}
-		h.handleStreamingAwareError(c, status, string(service.LanePricingUnavailableReason), msg, streamStarted)
-		return
-	}
-	if failoverErr != nil && failoverErr.Reason == service.LaneBudgetExceededReason {
-		status := failoverErr.ClientStatusCode
-		if status <= 0 {
-			status = http.StatusServiceUnavailable
-		}
-		errType := "server_error"
-		if status == http.StatusTooManyRequests || status == http.StatusPaymentRequired {
-			errType = "rate_limit_error"
-		}
-		msg := strings.TrimSpace(failoverErr.ClientMessage)
-		if msg == "" {
-			msg = "Request budget check unavailable"
-		}
-		h.handleStreamingAwareError(c, status, errType, msg, streamStarted)
 		return
 	}
 	if writeExhaustedGatewayTPM(c, failoverErr, streamStarted) {
@@ -3790,6 +3729,9 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 
 	// 使用默认的错误映射
 	status, errType, errMsg := h.mapUpstreamError(statusCode)
+	if writeRepeatedPrewriteError(c, failoverErr, streamStarted, errMsg) {
+		return
+	}
 	copyFailoverRetryAfter(c, failoverErr.ResponseHeaders, status, h.cfg)
 	h.handleStreamingAwareError(c, status, errType, errMsg, streamStarted)
 }

@@ -39,6 +39,21 @@ func newOpenAITransportErrTestContext() (*gin.Context, *httptest.ResponseRecorde
 	return c, rec
 }
 
+func TestOpenAITransportFailoverCarriesPrewriteEvidence(t *testing.T) {
+	for _, unsent := range []bool{true, false} {
+		c, rec := newOpenAITransportErrTestContext()
+		svc := &OpenAIGatewayService{}
+		account := &Account{ID: 1, Platform: PlatformOpenAI}
+		failure := &UpstreamSendError{Cause: errors.New("connection ended"), Unsent: unsent}
+		err := svc.handleOpenAIUpstreamTransportError(c.Request.Context(), c, account, failure, false)
+		var upstream *UpstreamFailoverError
+		require.ErrorAs(t, err, &upstream)
+		require.Equal(t, http.StatusBadGateway, upstream.StatusCode)
+		require.Equal(t, unsent, upstream.Reason == OpenAIRequestNotSentReason)
+		require.Empty(t, rec.Body.String())
+	}
+}
+
 type failingOpenAIHTTPUpstream struct {
 	err       error
 	calls     int

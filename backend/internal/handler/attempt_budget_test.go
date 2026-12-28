@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/gateway/execution/attempt"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/gateway/execution/lifecycle"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/service"
 	"github.com/stretchr/testify/require"
@@ -275,6 +276,140 @@ func TestTerminalRetryHintRetainsEarlierUnknownAttempt(t *testing.T) {
 	second(http.StatusTooManyRequests, nil)
 	require.True(t, (&OpenAIGatewayHandler{}).ensureForwardErrorResponse(c, false))
 	require.Equal(t, "false", rec.Header().Get("X-Should-Retry"))
+}
+
+func recordedOpenAIAttempts(t *testing.T, path string, switches int, statuses ...int) (*gin.Context, *httptest.ResponseRecorder) {
+	t.Helper()
+	c, rec := newHelperTestContext(http.MethodPost, path)
+	t.Cleanup(installAttemptBudget(c))
+	ctx := c.Request.Context()
+	service.ConfigureAttemptBudget(ctx, switches)
+	for index, status := range statuses {
+		finish, err := service.BeginGenerationAttempt(ctx, int64(index+1))
+		require.NoError(t, err)
+		if status == 0 {
+			finish(0, &service.UpstreamSendError{Cause: io.EOF, Unsent: true})
+		} else {
+			finish(status, nil)
+		}
+	}
+	return c, rec
+}
+
+func TestTerminalRetryHintAfterRepeatedPrewriteFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name, path string
+		attempts   []int
+		status     int
+		want       string
+	}{
+		{"responses after exhausted routes", EndpointResponses, []int{403, 0, 0}, 502, "false"},
+		{"chat after exhausted routes", EndpointChatCompletions, []int{0, 0}, 502, "false"},
+		{"one failed connection", EndpointResponses, []int{0}, 502, ""},
+		{"intervening rate limit", EndpointResponses, []int{0, 429, 0}, 502, ""},
+		{"two rate limits", EndpointResponses, []int{429, 429}, 502, ""},
+		{"two upstream responses", EndpointResponses, []int{503, 503}, 502, ""},
+		{"final rejection", EndpointChatCompletions, []int{0, 0, 403}, 502, ""},
+		{"caller forbidden", EndpointResponses, []int{0, 0}, 403, ""},
+		{"temporarily unavailable", EndpointResponses, []int{0, 0}, 503, ""},
+		{"different protocol", EndpointEmbeddings, []int{0, 0}, 502, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, rec := recordedOpenAIAttempts(t, tc.path, len(tc.attempts), tc.attempts...)
+			ctx := c.Request.Context()
+			require.NoError(t, service.CheckAttemptBudget(ctx))
+			require.Empty(t, c.Writer.Header().Get("X-Should-Retry"))
+			h := &OpenAIGatewayHandler{}
+			if tc.status == http.StatusBadGateway {
+				h.handleFailoverExhausted(c, &service.UpstreamFailoverError{
+					StatusCode: tc.status, Reason: service.OpenAIRequestNotSentReason,
+				}, false)
+			} else {
+				h.handleStreamingAwareError(c, tc.status, "upstream_error", "provider failure", false)
+			}
+			res := rec.Result()
+			defer res.Body.Close()
+			require.Equal(t, tc.status, res.StatusCode)
+			require.Equal(t, tc.want, res.Header.Get("X-Should-Retry"))
+			require.Contains(t, rec.Body.String(), "upstream_error")
+		})
+	}
+}
+
+func TestRepeatedPrewriteHintRequiresUncommittedResponse(t *testing.T) {
+	for _, phase := range []string{"heartbeat", "partial", "committed", "stream", "canceled"} {
+		t.Run(phase, func(t *testing.T) {
+			c, rec := recordedOpenAIAttempts(t, EndpointResponses, 1, 0, 0)
+			switch phase {
+			case "canceled":
+				ctx, cancel := context.WithCancel(c.Request.Context())
+				c.Request = c.Request.WithContext(ctx)
+				cancel()
+			case "heartbeat":
+				attemptResponse(c).Heartbeat()
+			case "partial":
+				attemptResponse(c).SetPartial(true)
+			case "committed":
+				service.MarkResponseCommitted(c)
+			case "stream":
+				c.Header("Content-Type", "text/event-stream")
+				_, err := c.Writer.WriteString(": ping\n\n")
+				require.NoError(t, err)
+			}
+			h := &OpenAIGatewayHandler{}
+			h.handleFailoverExhausted(c, &service.UpstreamFailoverError{
+				StatusCode: http.StatusBadGateway, Reason: service.OpenAIRequestNotSentReason,
+			}, false)
+			require.Empty(t, rec.Header().Get("X-Should-Retry"))
+		})
+	}
+}
+
+func TestPrewriteHistoryDoesNotSuppressUnrelatedFailures(t *testing.T) {
+	for _, kind := range []string{"request construction", "other failover", "upstream 503"} {
+		t.Run(kind, func(t *testing.T) {
+			c, rec := recordedOpenAIAttempts(t, EndpointResponses, 2, 0, 0)
+			h := &OpenAIGatewayHandler{}
+			switch kind {
+			case "request construction":
+				require.True(t, h.ensureForwardErrorResponse(c, false))
+			case "other failover":
+				h.handleFailoverExhausted(c, &service.UpstreamFailoverError{StatusCode: 502}, false)
+			case "upstream 503":
+				h.handleFailoverExhausted(c, &service.UpstreamFailoverError{StatusCode: 503}, false)
+			}
+			require.Equal(t, http.StatusBadGateway, rec.Code)
+			res := rec.Result()
+			defer res.Body.Close()
+			require.Empty(t, res.Header.Get("X-Should-Retry"))
+		})
+	}
+}
+
+func TestPrewriteAttemptLimitUsesOriginalFallback(t *testing.T) {
+	for _, reason := range []service.GatewayFailureReason{service.OpenAIRequestNotSentReason, ""} {
+		c, rec := recordedOpenAIAttempts(t, EndpointChatCompletions, 1, 0, 0)
+		h := &OpenAIGatewayHandler{}
+		attempts := newOpenAIAttempts(3)
+		decision := attempt.AttemptDecision{Action: attempt.Stop, Reason: "attempt_limit", Acceptance: attempt.NotSent}
+		failure := &service.UpstreamFailoverError{StatusCode: http.StatusBadGateway, Reason: reason}
+		h.handleOpenAIRequestStop(c, &attempts, decision, failure, "", false)
+		require.Equal(t, http.StatusBadGateway, rec.Code)
+		require.Contains(t, rec.Body.String(), "Upstream request failed")
+		res := rec.Result()
+		res.Body.Close()
+		require.Equal(t, reason != "", res.Header.Get("X-Should-Retry") == "false")
+	}
+}
+
+func TestPrewriteFailuresAllowSuccessfulReplacement(t *testing.T) {
+	c, rec := recordedOpenAIAttempts(t, EndpointResponses, 2, 0, 0)
+	finish, err := service.BeginGenerationAttempt(c.Request.Context(), 3)
+	require.NoError(t, err)
+	finish(http.StatusOK, nil)
+	c.JSON(http.StatusOK, gin.H{"ok": true})
+	require.Empty(t, rec.Header().Get("X-Should-Retry"))
+	require.JSONEq(t, `{"ok":true}`, rec.Body.String())
 }
 
 func TestAttemptLifecycleNativeJSONOnce(t *testing.T) {
