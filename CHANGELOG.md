@@ -4,6 +4,17 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.46 - 2026-12-28
+
+### Fixed
+
+- Keep model ownership stable during account cooldowns. Apply the selected route's model, region and provider consistently in the catalog and before dispatch.
+- Resolve Sonnet 4 and 4.5 picker names and preserve explicit thinking, speed and effort limits across separate variant rows.
+- Release token reservations after proven connection failures. Send a retry warning to clients when an earlier submission may have reached the provider.
+- Preserve complete usage evidence already queued at Anthropic stream cancellation for review.
+- Load group capacity without copying the full model catalog for every membership.
+- Match quickstart examples to the model's actions and protocols and clarify when project key permissions determine access.
+
 ## 0.3.45 - 2026-12-28
 
 ### Fixed
