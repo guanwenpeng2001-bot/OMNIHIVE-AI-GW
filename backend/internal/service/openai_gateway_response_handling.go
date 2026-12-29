@@ -845,20 +845,28 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		line      string
 		err       error
 		processed chan struct{}
+		weight    int64
 	}
 	// 独立 goroutine 读取上游，避免读取阻塞影响 keepalive/超时处理
 	// Guard mode permits one queued token plus the token being processed. With
 	// the guarded scanner cap this bounds scanner/channel retention near 16 MiB;
 	// the timeout-disabled path preserves the legacy depth of 16.
 	events := make(chan scanEvent, openAIFirstOutputEventQueueSize(guardFirstOutput))
+	queueBudget := newSSEQueueBudget(defaultSSEQueueBudgetBytes)
 	done := make(chan struct{})
 	sendEvent := func(ev scanEvent) bool {
+		weight, ok := reserveSSEQueuedEvent(ctx, queueBudget, done, ev.line, ev.err != nil)
+		if !ok {
+			return false
+		}
+		ev.weight = weight
 		if firstOutputScanGuard.Load() {
 			ev.processed = make(chan struct{})
 		}
 		select {
 		case events <- ev:
 		case <-done:
+			queueBudget.release(weight)
 			return false
 		}
 		if ev.processed == nil {
@@ -903,7 +911,12 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	}(scanBuf)
 	defer close(done)
 
+	var pendingEventWeight int64
 	for {
+		if pendingEventWeight > 0 {
+			queueBudget.release(pendingEventWeight)
+			pendingEventWeight = 0
+		}
 		if clientDisconnected || ctx.Err() != nil {
 			clientDisconnected = true
 			return resultWithUsage(), context.Canceled
@@ -913,6 +926,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			clientDisconnected = true
 			return resultWithUsage(), ctx.Err()
 		case ev, ok := <-events:
+			if ev.weight > 0 {
+				pendingEventWeight = ev.weight
+			}
 			if !ok {
 				if stageFirstOutput && eventInProgress {
 					// EOF dispatches the final SSE event even without a trailing blank

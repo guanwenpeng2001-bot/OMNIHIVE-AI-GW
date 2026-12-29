@@ -239,17 +239,26 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 	}
 
 	type scanEvent struct {
-		line string
-		err  error
+		line   string
+		err    error
+		weight int64
 	}
 	// 独立 goroutine 读取上游，避免读取阻塞影响超时处理
 	events := make(chan scanEvent, 16)
+	queueBudget := newSSEQueueBudget(defaultSSEQueueBudgetBytes)
 	done := make(chan struct{})
+	streamCtx := c.Request.Context()
 	sendEvent := func(ev scanEvent) bool {
+		weight, ok := reserveSSEQueuedEvent(streamCtx, queueBudget, done, ev.line, ev.err != nil)
+		if !ok {
+			return false
+		}
+		ev.weight = weight
 		select {
 		case events <- ev:
 			return true
 		case <-done:
+			queueBudget.release(weight)
 			return false
 		}
 	}
@@ -358,7 +367,12 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 	}
 
 	defer func() { _ = resp.Body.Close() }()
+	var pendingEventWeight int64
 	for {
+		if pendingEventWeight > 0 {
+			queueBudget.release(pendingEventWeight)
+			pendingEventWeight = 0
+		}
 		if cw.Disconnected() || c.Request.Context().Err() != nil {
 			return result(true), nil
 		}
@@ -372,6 +386,9 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 					sendErrorEvent("incomplete_stream")
 				}
 				return result(cw.Disconnected()), nil
+			}
+			if ev.weight > 0 {
+				pendingEventWeight = ev.weight
 			}
 			if ev.err != nil {
 				if disconnect, handled := handleStreamReadError(ev.err, cw.Disconnected(), "antigravity gemini"); handled {
@@ -494,18 +511,30 @@ func (s *AntigravityGatewayService) handleGeminiStreamToNonStreaming(c *gin.Cont
 	var collectedTextParts []string // 收集所有文本片段
 
 	type scanEvent struct {
-		line string
-		err  error
+		line   string
+		err    error
+		weight int64
 	}
 
 	// 独立 goroutine 读取上游，避免读取阻塞影响超时处理
 	events := make(chan scanEvent, 16)
+	queueBudget := newSSEQueueBudget(defaultSSEQueueBudgetBytes)
 	done := make(chan struct{})
+	streamCtx := context.Background()
+	if c != nil && c.Request != nil {
+		streamCtx = c.Request.Context()
+	}
 	sendEvent := func(ev scanEvent) bool {
+		weight, ok := reserveSSEQueuedEvent(streamCtx, queueBudget, done, ev.line, ev.err != nil)
+		if !ok {
+			return false
+		}
+		ev.weight = weight
 		select {
 		case events <- ev:
 			return true
 		case <-done:
+			queueBudget.release(weight)
 			return false
 		}
 	}
@@ -542,12 +571,20 @@ func (s *AntigravityGatewayService) handleGeminiStreamToNonStreaming(c *gin.Cont
 		intervalCh = intervalTicker.C
 	}
 
+	var pendingEventWeight int64
 	for {
+		if pendingEventWeight > 0 {
+			queueBudget.release(pendingEventWeight)
+			pendingEventWeight = 0
+		}
 		select {
 		case ev, ok := <-events:
 			if !ok {
 				// 流结束，返回收集的响应
 				goto returnResponse
+			}
+			if ev.weight > 0 {
+				pendingEventWeight = ev.weight
 			}
 			if ev.err != nil {
 				if errors.Is(ev.err, bufio.ErrTooLong) {
@@ -968,18 +1005,30 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, 
 	partial := &antigravityStreamResult{usage: &ClaudeUsage{}, usageIncomplete: true}
 
 	type scanEvent struct {
-		line string
-		err  error
+		line   string
+		err    error
+		weight int64
 	}
 
 	// 独立 goroutine 读取上游，避免读取阻塞影响超时处理
 	events := make(chan scanEvent, 16)
+	queueBudget := newSSEQueueBudget(defaultSSEQueueBudgetBytes)
 	done := make(chan struct{})
+	streamCtx := context.Background()
+	if c != nil && c.Request != nil {
+		streamCtx = c.Request.Context()
+	}
 	sendEvent := func(ev scanEvent) bool {
+		weight, ok := reserveSSEQueuedEvent(streamCtx, queueBudget, done, ev.line, ev.err != nil)
+		if !ok {
+			return false
+		}
+		ev.weight = weight
 		select {
 		case events <- ev:
 			return true
 		case <-done:
+			queueBudget.release(weight)
 			return false
 		}
 	}
@@ -1016,12 +1065,20 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, 
 		intervalCh = intervalTicker.C
 	}
 
+	var pendingEventWeight int64
 	for {
+		if pendingEventWeight > 0 {
+			queueBudget.release(pendingEventWeight)
+			pendingEventWeight = 0
+		}
 		select {
 		case ev, ok := <-events:
 			if !ok {
 				// 流结束，转换并返回响应
 				goto returnResponse
+			}
+			if ev.weight > 0 {
+				pendingEventWeight = ev.weight
 			}
 			if ev.err != nil {
 				if errors.Is(ev.err, bufio.ErrTooLong) {
@@ -1179,7 +1236,7 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 
 	processor := antigravity.NewStreamingProcessor(originalModel)
 	cw := newAntigravityClientWriter(c.Writer, flusher, "antigravity claude")
-	events, stopScanner, maxLineSize := s.startAntigravityCompatScanner(resp.Body)
+	events, stopScanner, maxLineSize := s.startAntigravityCompatScanner(c.Request.Context(), resp.Body)
 	defer stopScanner()
 	defer func() { _ = resp.Body.Close() }()
 
@@ -1212,14 +1269,22 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 		return result(false), err
 	}
 
+	var pendingEventWeight int64
 	for {
+		if pendingEventWeight > 0 {
+			events.release(pendingEventWeight)
+			pendingEventWeight = 0
+		}
 		if cw.Disconnected() || c.Request.Context().Err() != nil {
 			return result(true), nil
 		}
 		select {
 		case <-c.Request.Context().Done():
 			return result(true), nil
-		case ev, open := <-events:
+		case ev, open := <-events.ch:
+			if ev.weight > 0 {
+				pendingEventWeight = ev.weight
+			}
 			if !open || ev.err != nil {
 				if processor.HasFinishReason() {
 					return result(false), nil

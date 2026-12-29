@@ -530,16 +530,24 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	scanner.Buffer(scanBuf[:0], maxLineSize)
 
 	type scanEvent struct {
-		line string
-		err  error
+		line   string
+		err    error
+		weight int64
 	}
 	events := make(chan scanEvent, 16)
+	queueBudget := newSSEQueueBudget(defaultSSEQueueBudgetBytes)
 	done := make(chan struct{})
 	sendEvent := func(ev scanEvent) bool {
+		weight, ok := reserveSSEQueuedEvent(ctx, queueBudget, done, ev.line, ev.err != nil)
+		if !ok {
+			return false
+		}
+		ev.weight = weight
 		select {
 		case events <- ev:
 			return true
 		case <-done:
+			queueBudget.release(weight)
 			return false
 		}
 	}
@@ -610,6 +618,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 		}
 	}
 	defer closeBody()
+	var pendingEventWeight int64
 	cancelStream := func() {
 		// Snapshot before Close, which can unblock the scanner and enqueue more lines.
 		queued := len(events)
@@ -626,6 +635,9 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 		candidate := *result.usage
 		for i := 0; i < queued && frames.usageStage != anthropicUsageComplete && frames.usageStage != anthropicUsageInvalid; i++ {
 			ev := <-events
+			if ev.weight > 0 {
+				queueBudget.release(ev.weight)
+			}
 			if ev.err != nil {
 				break
 			}
@@ -637,6 +649,10 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 		}
 	}
 	for {
+		if pendingEventWeight > 0 {
+			queueBudget.release(pendingEventWeight)
+			pendingEventWeight = 0
+		}
 		if ctx.Err() != nil {
 			cancelStream()
 			return result, context.Canceled
@@ -653,6 +669,9 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 					return result, fmt.Errorf("stream usage incomplete: missing terminal event")
 				}
 				return result, nil
+			}
+			if ev.weight > 0 {
+				pendingEventWeight = ev.weight
 			}
 			if ev.err != nil {
 				if frames.sawTerminalEvent {

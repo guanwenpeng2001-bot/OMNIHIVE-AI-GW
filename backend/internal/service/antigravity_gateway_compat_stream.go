@@ -2,6 +2,7 @@ package service
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -139,8 +140,21 @@ func (a *antigravityResponsesStreamAdapter) emitResponseEvent(event apicompat.Re
 }
 
 type antigravityCompatScanEvent struct {
-	line string
-	err  error
+	line   string
+	err    error
+	weight int64
+}
+
+type antigravityCompatScanQueue struct {
+	ch     <-chan antigravityCompatScanEvent
+	budget *sseQueueBudget
+}
+
+func (q *antigravityCompatScanQueue) release(weight int64) {
+	if q == nil {
+		return
+	}
+	q.budget.release(weight)
 }
 
 type antigravityCompatStreamSession struct {
@@ -330,7 +344,7 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStream(
 	}
 	session := newAntigravityCompatStreamSession(originalModel, startTime, adapter, writer)
 	session.ctx = c
-	events, stopScanner, maxLineSize := s.startAntigravityCompatScanner(resp.Body)
+	events, stopScanner, maxLineSize := s.startAntigravityCompatScanner(c.Request.Context(), resp.Body)
 	defer stopScanner()
 
 	timeout := s.antigravityCompatStreamTimeout()
@@ -344,14 +358,22 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStream(
 	}
 
 	defer func() { _ = resp.Body.Close() }()
+	var pendingEventWeight int64
 	for {
+		if pendingEventWeight > 0 {
+			events.release(pendingEventWeight)
+			pendingEventWeight = 0
+		}
 		if writer.Disconnected() || c.Request.Context().Err() != nil {
 			return session.collectResult(true), nil
 		}
 		select {
 		case <-c.Request.Context().Done():
 			return session.collectResult(true), nil
-		case event, open := <-events:
+		case event, open := <-events.ch:
+			if event.weight > 0 {
+				pendingEventWeight = event.weight
+			}
 			if (!open || event.err != nil) && session.processor.HasFinishReason() {
 				return session.finish()
 			}
@@ -392,8 +414,9 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStream(
 }
 
 func (s *AntigravityGatewayService) startAntigravityCompatScanner(
+	ctx context.Context,
 	body io.Reader,
-) (<-chan antigravityCompatScanEvent, func(), int) {
+) (*antigravityCompatScanQueue, func(), int) {
 	maxLineSize := defaultMaxLineSize
 	if s.settingService != nil && s.settingService.cfg != nil && s.settingService.cfg.Gateway.MaxLineSize > 0 {
 		maxLineSize = s.settingService.cfg.Gateway.MaxLineSize
@@ -403,15 +426,25 @@ func (s *AntigravityGatewayService) startAntigravityCompatScanner(
 	scanner.Buffer(scanBuf[:0], maxLineSize)
 
 	events := make(chan antigravityCompatScanEvent, 16)
+	queueBudget := newSSEQueueBudget(defaultSSEQueueBudgetBytes)
 	done := make(chan struct{})
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	go func() {
 		defer putSSEScannerBuf64K(scanBuf)
 		defer close(events)
 		send := func(event antigravityCompatScanEvent) bool {
+			weight, ok := reserveSSEQueuedEvent(ctx, queueBudget, done, event.line, event.err != nil)
+			if !ok {
+				return false
+			}
+			event.weight = weight
 			select {
 			case events <- event:
 				return true
 			case <-done:
+				queueBudget.release(weight)
 				return false
 			}
 		}
@@ -428,7 +461,7 @@ func (s *AntigravityGatewayService) startAntigravityCompatScanner(
 			send(antigravityCompatScanEvent{err: err})
 		}
 	}()
-	return events, func() { close(done) }, maxLineSize
+	return &antigravityCompatScanQueue{ch: events, budget: queueBudget}, func() { close(done) }, maxLineSize
 }
 
 func (s *AntigravityGatewayService) antigravityCompatStreamTimeout() time.Duration {

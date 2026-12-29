@@ -403,14 +403,28 @@ func (p *ParsedRequest) SystemValue() (any, bool) {
 	return system, true
 }
 
+func sameRequestBodyBytes(a, b []byte) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	if len(a) == 0 {
+		return true
+	}
+	return unsafe.SliceData(a) == unsafe.SliceData(b)
+}
+
 // CloneForBody 为单次账号尝试创建独立 body 视图，避免 failover 复用已改写的 ParsedRequest。
 func (p *ParsedRequest) CloneForBody(body []byte) (*ParsedRequest, error) {
 	if p == nil {
 		return nil, fmt.Errorf("parse request: empty request")
 	}
 	clone := *p
-	clone.Body = NewRequestBodyRef(body)
 	clone.OnUpstreamAccepted = nil
+	if p.Body != nil && sameRequestBodyBytes(p.Body.Bytes(), body) {
+		clone.Body = NewRequestBodyRef(body)
+		return &clone, nil
+	}
+	clone.Body = NewRequestBodyRef(body)
 	if err := refreshGatewayRequestRanges(&clone, clone.protocol); err != nil {
 		return nil, err
 	}
@@ -421,6 +435,9 @@ func (p *ParsedRequest) CloneForBody(body []byte) (*ParsedRequest, error) {
 func (p *ParsedRequest) ReplaceBody(data []byte) error {
 	if p == nil {
 		return fmt.Errorf("parse request: empty request")
+	}
+	if p.Body != nil && sameRequestBodyBytes(p.Body.Bytes(), data) {
+		return nil
 	}
 	if p.Body == nil {
 		p.Body = NewRequestBodyRef(data)

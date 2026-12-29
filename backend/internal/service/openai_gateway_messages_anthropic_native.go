@@ -361,16 +361,24 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 	scanner.Buffer(scanBuf[:0], maxLineSize)
 
 	type scanEvent struct {
-		line string
-		err  error
+		line   string
+		err    error
+		weight int64
 	}
 	events := make(chan scanEvent, 16)
+	queueBudget := newSSEQueueBudget(defaultSSEQueueBudgetBytes)
 	done := make(chan struct{})
 	sendEvent := func(ev scanEvent) bool {
+		weight, ok := reserveSSEQueuedEvent(ctx, queueBudget, done, ev.line, ev.err != nil)
+		if !ok {
+			return false
+		}
+		ev.weight = weight
 		select {
 		case events <- ev:
 			return true
 		case <-done:
+			queueBudget.release(weight)
 			return false
 		}
 	}
@@ -434,7 +442,12 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 	inPartialEvent := false
 
 	defer func() { _ = resp.Body.Close() }()
+	var pendingEventWeight int64
 	for {
+		if pendingEventWeight > 0 {
+			queueBudget.release(pendingEventWeight)
+			pendingEventWeight = 0
+		}
 		if clientDisconnected || ctx.Err() != nil {
 			return s.nativeAnthropicStreamResult(c, resp, usage, firstTokenMs, true, originalModel, billingModel, upstreamModel, reasoningEffort, startTime), context.Canceled
 		}
@@ -442,6 +455,9 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 		case <-ctx.Done():
 			return s.nativeAnthropicStreamResult(c, resp, usage, firstTokenMs, true, originalModel, billingModel, upstreamModel, reasoningEffort, startTime), ctx.Err()
 		case ev, ok := <-events:
+			if ev.weight > 0 {
+				pendingEventWeight = ev.weight
+			}
 			if !ok {
 				if !clientDisconnected {
 					flusher.Flush()

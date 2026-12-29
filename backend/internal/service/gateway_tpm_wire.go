@@ -298,6 +298,13 @@ func estimateTPMFromRecord(body []byte, path string, record CapabilityRecord) TP
 	return TPMEstimate{InputBound: input, OutputBound: output, Candidates: candidates, Verified: true}
 }
 
+func tpmWireFingerprint(accountID int64, path string, body []byte) string {
+	hasher := sha256.New()
+	_, _ = fmt.Fprintf(hasher, "%d:%s:", accountID, path)
+	_, _ = hasher.Write(body)
+	return hex.EncodeToString(hasher.Sum(nil))
+}
+
 func IsTPMAdmissionError(err error) bool {
 	var exceeded *TPMLimitExceeded
 	return errors.As(err, &exceeded) || errors.Is(err, ErrTPMEstimateUnavailable) || errors.Is(err, ErrTPMStateUnavailable) || errors.Is(err, ErrTPMReservationConflict)
@@ -313,8 +320,7 @@ func (p *GatewayRequestPlan) beginTPMSend(ctx context.Context, accountID int64) 
 	sequence := p.tpmSequence
 	p.mu.Unlock()
 	wire, _ := ctx.Value(tpmWireKey{}).(tpmWireRequest)
-	fingerprint := sha256.Sum256(append([]byte(fmt.Sprintf("%d:%s:", accountID, wire.path)), wire.body...))
-	_, err := p.ReserveTPMAttempt(ctx, sequence, accountID, hex.EncodeToString(fingerprint[:]), p.estimateTPMWire(ctx, accountID))
+	_, err := p.ReserveTPMAttempt(ctx, sequence, accountID, tpmWireFingerprint(accountID, wire.path, wire.body), p.estimateTPMWire(ctx, accountID))
 	if err != nil {
 		p.mu.Lock()
 		p.tpmRejection = err
