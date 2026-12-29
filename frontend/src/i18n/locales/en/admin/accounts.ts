@@ -1989,7 +1989,20 @@ export default {
           failedToExchangeCode: 'Failed to exchange Grok authorization code',
           failedToValidateRT: 'Failed to validate Grok refresh token',
           failedToConvertSSO: 'Failed to convert Grok SSO cookie',
+          retryAuthorization: 'Please generate a new authorization link and authorize again.',
+          warnings: {
+            GROK_OAUTH_DIRECT_UNAVAILABLE:
+              'The server’s direct connection check to the xAI authorization service failed. You can continue authorization; check the server network if the exchange fails.',
+            GROK_OAUTH_PROXY_UNAVAILABLE:
+              'The selected network route failed the connection check to the xAI authorization service. You can continue authorization; check the selected route if the exchange fails.'
+          },
           errors: {
+            GROK_OAUTH_DIRECT_UNAVAILABLE:
+              'The server’s direct connection to the xAI authorization service failed. Check the server network and try again.',
+            GROK_OAUTH_PROXY_UNAVAILABLE:
+              'The selected network route could not reach the xAI authorization service. Check the selected route and try again.',
+            GROK_OAUTH_REQUEST_FAILED:
+              'Could not connect to the xAI authorization service. Check the server or selected network route and try again.',
             GROK_OAUTH_SESSION_NOT_FOUND:
               'Grok OAuth session was not found or has expired. Generate a new auth URL and paste the newest callback URL.',
             GROK_OAUTH_INVALID_STATE:

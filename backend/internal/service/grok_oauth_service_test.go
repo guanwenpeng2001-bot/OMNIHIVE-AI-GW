@@ -7,6 +7,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/url"
 	"testing"
 	"time"
 
@@ -23,11 +25,19 @@ type grokOAuthClientStub struct {
 	loginPassword       string
 	exchangeCalls       int
 	exchangeRedirectURI string
+	exchangeVerifier    string
+	exchangeProxyURLs   []string
+	exchangeErr         error
 }
 
-func (s *grokOAuthClientStub) ExchangeCode(_ context.Context, _, _, redirectURI, _, _ string) (*xai.TokenResponse, error) {
+func (s *grokOAuthClientStub) ExchangeCode(_ context.Context, _, verifier, redirectURI, proxyURL, _ string) (*xai.TokenResponse, error) {
 	s.exchangeCalls++
 	s.exchangeRedirectURI = redirectURI
+	s.exchangeVerifier = verifier
+	s.exchangeProxyURLs = append(s.exchangeProxyURLs, proxyURL)
+	if s.exchangeErr != nil {
+		return nil, s.exchangeErr
+	}
 	return &xai.TokenResponse{AccessToken: "access-token"}, nil
 }
 
@@ -43,6 +53,125 @@ func (s *grokOAuthClientStub) LoginWithPassword(_ context.Context, email, passwo
 
 func (s *grokOAuthClientStub) ConvertSSOToBuild(context.Context, string, string) (*xai.TokenResponse, error) {
 	return s.ssoResponse, nil
+}
+
+type grokOAuthNetworkWarningStub struct {
+	grokOAuthClientStub
+	warning   string
+	probeURLs []string
+	cancel    context.CancelFunc
+}
+
+func (s *grokOAuthNetworkWarningStub) NetworkWarning(_ context.Context, proxyURL string) string {
+	s.probeURLs = append(s.probeURLs, proxyURL)
+	if s.cancel != nil {
+		s.cancel()
+	}
+	return s.warning
+}
+
+func TestGrokOAuthServiceCanceledProbeDoesNotIssueAuthorization(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client := &grokOAuthNetworkWarningStub{warning: "GROK_OAUTH_DIRECT_UNAVAILABLE", cancel: cancel}
+	svc := NewGrokOAuthService(nil, client)
+	t.Cleanup(svc.Stop)
+	result, err := svc.GenerateAuthURL(ctx, nil, "")
+	require.ErrorIs(t, err, context.Canceled)
+	require.Nil(t, result)
+}
+
+func TestGrokOAuthServiceNetworkWarningAllowsFreshSessionAfterExchangeFailure(t *testing.T) {
+	ctx := t.Context()
+	client := &grokOAuthNetworkWarningStub{warning: "GROK_OAUTH_DIRECT_UNAVAILABLE"}
+	svc := NewGrokOAuthService(nil, client)
+	t.Cleanup(svc.Stop)
+
+	first, err := svc.GenerateAuthURL(ctx, nil, "")
+	require.NoError(t, err)
+	require.Zero(t, client.exchangeCalls)
+	client.exchangeErr = io.EOF
+	initialExchange := &GrokExchangeCodeInput{SessionID: first.SessionID, Code: "fixture-first-code", State: first.State}
+
+	token, err := svc.ExchangeCode(ctx, initialExchange)
+	require.ErrorIs(t, err, io.EOF)
+	require.Nil(t, token)
+	require.Equal(t, []string{""}, client.exchangeProxyURLs)
+
+	_, err = svc.ExchangeCode(ctx, initialExchange)
+	require.ErrorContains(t, err, "GROK_OAUTH_SESSION_NOT_FOUND")
+	require.Equal(t, []string{""}, client.exchangeProxyURLs)
+
+	client.warning = ""
+	client.exchangeErr = nil
+	fresh, err := svc.GenerateAuthURL(ctx, nil, "")
+	require.NoError(t, err)
+	require.NotEqual(t, first.SessionID, fresh.SessionID)
+	require.NotEqual(t, first.State, fresh.State)
+	firstURL, err := url.Parse(first.AuthURL)
+	require.NoError(t, err)
+	freshURL, err := url.Parse(fresh.AuthURL)
+	require.NoError(t, err)
+	require.Equal(t, "S256", freshURL.Query().Get("code_challenge_method"))
+	require.Equal(t, fresh.State, freshURL.Query().Get("state"))
+	require.NotEqual(t, firstURL.Query().Get("code_challenge"), freshURL.Query().Get("code_challenge"))
+
+	token, err = svc.ExchangeCode(ctx, &GrokExchangeCodeInput{
+		SessionID: fresh.SessionID, Code: "fixture-fresh-code", State: fresh.State,
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, token.AccessToken)
+	require.Equal(t, xai.GenerateCodeChallenge(client.exchangeVerifier), freshURL.Query().Get("code_challenge"))
+	require.Equal(t, []string{"", ""}, client.exchangeProxyURLs)
+
+	payload, err := json.Marshal(first)
+	require.NoError(t, err)
+	require.Contains(t, string(payload), `"network_warning":"GROK_OAUTH_DIRECT_UNAVAILABLE"`)
+	payload, err = json.Marshal(fresh)
+	require.NoError(t, err)
+	require.NotContains(t, string(payload), "network_warning")
+	require.Equal(t, []string{"", ""}, client.probeURLs)
+}
+
+func TestGrokOAuthServiceNetworkWarningUsesSessionEgress(t *testing.T) {
+	node := &Proxy{ID: 41, Protocol: "http", Host: "node.test", Port: 8080}
+	runtime, groups, _, account := runtimeFixture()
+	for _, tc := range []struct {
+		name      string
+		proxyID   *int64
+		groupID   *int64
+		validURLs []string
+	}{
+		{name: "node", proxyID: &node.ID, validURLs: []string{"http://node.test:8080"}},
+		{name: "group", groupID: account.ProxyGroupID, validURLs: []string{"http://proxy.test:11", "http://proxy.test:12", "http://proxy.test:13"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &grokOAuthNetworkWarningStub{warning: "GROK_OAUTH_PROXY_UNAVAILABLE"}
+			svc := NewGrokOAuthService(&grokCredentialProxyRepoStub{proxy: node}, client)
+			svc.egressRuntime = runtime
+			t.Cleanup(svc.Stop)
+
+			auth, err := svc.GenerateAuthURL(t.Context(), tc.proxyID, "", tc.groupID)
+			require.NoError(t, err)
+			if tc.groupID != nil {
+				_, err = svc.ExchangeCode(t.Context(), &GrokExchangeCodeInput{
+					SessionID: auth.SessionID, Code: "fixture-code", State: auth.State, ProxyID: &node.ID,
+				})
+				require.ErrorIs(t, err, ErrProxyBindingConflict)
+				require.Empty(t, client.exchangeProxyURLs)
+			}
+			_, err = svc.ExchangeCode(t.Context(), &GrokExchangeCodeInput{
+				SessionID: auth.SessionID, Code: "fixture-code", State: auth.State, ProxyGroupID: tc.groupID,
+			})
+			require.NoError(t, err)
+			require.Len(t, client.exchangeProxyURLs, 1)
+			require.Contains(t, tc.validURLs, client.exchangeProxyURLs[0])
+			require.Equal(t, client.exchangeProxyURLs, client.probeURLs)
+			if tc.groupID != nil {
+				require.Equal(t, 1, groups.reads)
+			}
+		})
+	}
 }
 
 func TestGrokOAuthServiceRefreshTokenPreservesOriginalRefreshTokenWhenNotRotated(t *testing.T) {

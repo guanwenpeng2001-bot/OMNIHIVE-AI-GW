@@ -13,6 +13,7 @@ export interface GrokAuthUrlResponse {
   auth_url: string
   session_id: string
   state: string
+  network_warning?: 'GROK_OAUTH_DIRECT_UNAVAILABLE' | 'GROK_OAUTH_PROXY_UNAVAILABLE'
 }
 
 export interface GrokAuthUrlRequest {

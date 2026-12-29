@@ -2,7 +2,9 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -55,8 +57,15 @@ func (h *GrokOAuthHandler) GetCapabilities(c *gin.Context) {
 
 func (h *GrokOAuthHandler) GenerateAuthURL(c *gin.Context) {
 	var req GrokGenerateAuthURLRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		req = GrokGenerateAuthURLRequest{}
+	decoder := json.NewDecoder(c.Request.Body)
+	err := decoder.Decode(&req)
+	if err == nil {
+		// After the request, accept only end-of-input.
+		_, err = decoder.Token()
+	}
+	if err != io.EOF {
+		response.BadRequest(c, "Invalid JSON request")
+		return
 	}
 	result, err := h.grokOAuthService.GenerateAuthURL(c.Request.Context(), req.ProxyID, req.RedirectURI, req.ProxyGroupID)
 	if err != nil {

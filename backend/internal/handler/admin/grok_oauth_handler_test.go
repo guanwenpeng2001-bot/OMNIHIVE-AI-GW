@@ -4,10 +4,12 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -233,6 +235,106 @@ func (c *grokOAuthHandlerClient) LoginWithPassword(_ context.Context, email, _ s
 
 func (c *grokOAuthHandlerClient) ConvertSSOToBuild(context.Context, string, string) (*xai.TokenResponse, error) {
 	return &xai.TokenResponse{AccessToken: "access-token", RefreshToken: "refresh-token", ExpiresIn: 3600}, nil
+}
+
+type grokOAuthHandlerNetworkWarningStub struct {
+	grokOAuthHandlerClient
+	warning   string
+	probeURLs []string
+}
+
+func (s *grokOAuthHandlerNetworkWarningStub) NetworkWarning(_ context.Context, proxyURL string) string {
+	s.probeURLs = append(s.probeURLs, proxyURL)
+	return s.warning
+}
+
+type grokOAuthHandlerProxyRepoStub struct {
+	service.ProxyRepository
+	proxy *service.Proxy
+}
+
+func (r *grokOAuthHandlerProxyRepoStub) GetByID(_ context.Context, id int64) (*service.Proxy, error) {
+	if id != r.proxy.ID {
+		return nil, service.ErrProxyNotFound
+	}
+	return r.proxy, nil
+}
+
+func TestGrokOAuthHandlerGenerateAuthURLBindingAndWarning(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const path = "/api/v1/admin/grok/oauth/auth-url"
+	const redirectURI = "http://127.0.0.1:56122/callback"
+	const directWarning = "GROK_OAUTH_DIRECT_UNAVAILABLE"
+	const proxyWarning = "GROK_OAUTH_PROXY_UNAVAILABLE"
+	proxyRepo := &grokOAuthHandlerProxyRepoStub{proxy: &service.Proxy{ID: 41, Protocol: "http", Host: "node.test", Port: 8080}}
+	pending := credentialDraftTestStore(t)
+
+	for _, tc := range []struct {
+		name          string
+		body          string
+		warning       string
+		legacy        bool
+		wantStatus    int
+		wantProbeURLs []string
+		wantRedirect  string
+	}{
+		{name: "empty body", warning: directWarning, wantStatus: http.StatusOK, wantProbeURLs: []string{""}},
+		{name: "whitespace body", body: " \n\t", wantStatus: http.StatusOK, wantProbeURLs: []string{""}},
+		{name: "healthy direct", body: `{}`, wantStatus: http.StatusOK, wantProbeURLs: []string{""}},
+		{name: "legacy client", body: `{}`, legacy: true, wantStatus: http.StatusOK},
+		{name: "explicit proxy and redirect", body: `{"proxy_id":41,"redirect_uri":"` + redirectURI + `"}`, warning: proxyWarning, wantStatus: http.StatusOK, wantProbeURLs: []string{"http://node.test:8080"}, wantRedirect: redirectURI},
+		{name: "malformed", body: `{"proxy_id":41,`, wantStatus: http.StatusBadRequest},
+		{name: "wrong group type", body: `{"proxy_group_id":"7"}`, wantStatus: http.StatusBadRequest},
+		{name: "trailing JSON", body: `{"proxy_id":41} {}`, wantStatus: http.StatusBadRequest},
+		{name: "trailing garbage", body: `{"proxy_id":41} x`, wantStatus: http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &grokOAuthHandlerNetworkWarningStub{warning: tc.warning}
+			var oauthClient service.GrokOAuthClient = client
+			if tc.legacy {
+				oauthClient = &grokOAuthHandlerClient{}
+			}
+			oauthService := service.NewGrokOAuthService(proxyRepo, oauthClient)
+			t.Cleanup(oauthService.Stop)
+			handler := NewGrokOAuthHandler(oauthService, nil, nil, nil)
+			handler.SetCredentialDraftService(pending)
+			router := gin.New()
+			router.POST(path, handler.GenerateAuthURL)
+
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(tc.body))
+			if tc.body != "" {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			require.Equal(t, tc.wantStatus, rec.Code)
+			require.Equal(t, tc.wantProbeURLs, client.probeURLs)
+			if tc.wantStatus != http.StatusOK {
+				require.Empty(t, rec.Result().Cookies())
+				return
+			}
+
+			var envelope struct {
+				Data map[string]any `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &envelope))
+			require.NotEmpty(t, envelope.Data["session_id"])
+			require.NotEmpty(t, envelope.Data["state"])
+			require.NotEmpty(t, envelope.Data["auth_url"])
+			require.Len(t, rec.Result().Cookies(), 1)
+			require.True(t, rec.Result().Cookies()[0].HttpOnly)
+			if tc.warning == "" {
+				require.NotContains(t, envelope.Data, "network_warning")
+			} else {
+				require.Equal(t, tc.warning, envelope.Data["network_warning"])
+			}
+			if tc.wantRedirect != "" {
+				authURL, err := url.Parse(envelope.Data["auth_url"].(string))
+				require.NoError(t, err)
+				require.Equal(t, tc.wantRedirect, authURL.Query().Get("redirect_uri"))
+			}
+		})
+	}
 }
 
 func TestGrokOAuthHandlerValidateSSOTokenReturnsTokenInfo(t *testing.T) {

@@ -128,6 +128,7 @@
         :session-id="currentSessionId"
         :loading="currentLoading"
         :error="currentError"
+        :network-warning="isGrok ? grokOAuth.networkWarning.value : ''"
         :show-help="isAnthropic"
         :show-proxy-warning="isAnthropic"
         :show-cookie-option="isAnthropic"
@@ -744,8 +745,9 @@ const handleExchangeCode = async () => {
       })
     } catch (error: unknown) {
       if (error === reauthorizationPending) return
-      grokOAuth.error.value = extractApiErrorMessage(error, '') || t('admin.accounts.oauth.authFailed')
-      appStore.showError(grokOAuth.error.value)
+      if (grokOAuth.sessionId.value !== sessionId) return
+      grokOAuth.resetState()
+      grokOAuth.error.value = `${extractApiErrorMessage(error, '') || t('admin.accounts.oauth.authFailed')}\n${t('admin.accounts.oauth.grok.retryAuthorization')}`
     }
   } else {
     // Claude OAuth flow

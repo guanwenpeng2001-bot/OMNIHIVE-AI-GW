@@ -1,35 +1,51 @@
-import { oauthProxyPayload, type OAuthProxySelection } from '@/utils/accountProxy'
-import { useOAuthRequestState } from './useOAuthRequestState'
+import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
 import type { GrokTokenInfo } from '@/api/admin/grok'
-import { extractApiErrorMessage, extractI18nErrorMessage } from '@/utils/apiError'
+import { oauthProxyPayload, type OAuthProxySelection } from '@/utils/accountProxy'
+import { extractI18nErrorMessage } from '@/utils/apiError'
+import { useOAuthRequestState } from './useOAuthRequestState'
 
 export function useGrokOAuth() {
   const { t } = useI18n()
 
-  const { authUrl, sessionId, state, loading, error, resetState, beginRequest } = useOAuthRequestState()
+  const { authUrl, sessionId, state, loading, error, resetState: resetRequestState, beginRequest } = useOAuthRequestState()
+  const networkWarning = ref('')
 
-  const generateAuthUrl = async (proxyId: OAuthProxySelection | undefined): Promise<boolean> => {
-    const request = beginRequest()
+  const clearAttempt = () => {
     authUrl.value = ''
     sessionId.value = ''
     state.value = ''
-    error.value = ''
+    networkWarning.value = ''
+  }
+
+  const resetState = () => {
+    resetRequestState()
+    networkWarning.value = ''
+  }
+
+  const generateAuthUrl = async (proxyId: OAuthProxySelection | undefined): Promise<boolean> => {
+    const request = beginRequest()
+    clearAttempt()
 
     try {
-      const payload: Record<string, unknown> = {}
-      Object.assign(payload, oauthProxyPayload(proxyId))
-
-      const response = await request.wait(adminAPI.grok.generateAuthUrl(payload))
+      const response = await request.wait(adminAPI.grok.generateAuthUrl(oauthProxyPayload(proxyId)))
       authUrl.value = response.auth_url
       sessionId.value = response.session_id
       state.value = response.state
+      networkWarning.value = response.network_warning
+        ? t(`admin.accounts.oauth.grok.warnings.${response.network_warning}`)
+        : ''
       return true
     } catch (err: unknown) {
       if (!request.isCurrent()) return false
-      error.value = extractApiErrorMessage(err, t('admin.accounts.oauth.grok.failedToGenerateUrl'))
-      request.fail(error.value, true)
+      const message = extractI18nErrorMessage(
+        err,
+        t,
+        'admin.accounts.oauth.grok.errors',
+        t('admin.accounts.oauth.grok.failedToGenerateUrl')
+      )
+      request.fail(message, false)
       return false
     } finally {
       request.finish()
@@ -42,6 +58,7 @@ export function useGrokOAuth() {
     state: string
     proxyId?: OAuthProxySelection
   }): Promise<GrokTokenInfo | null> => {
+    if (loading.value) return null
     const code = params.code?.trim()
     if (!code || !params.sessionId || !params.state) {
       error.value = t('admin.accounts.oauth.grok.missingExchangeParams')
@@ -49,26 +66,24 @@ export function useGrokOAuth() {
     }
 
     const request = beginRequest()
-    error.value = ''
 
     try {
-      const payload: Record<string, unknown> = {
+      return await request.wait(adminAPI.grok.exchangeCode({
         session_id: params.sessionId,
         state: params.state,
-        code
-      }
-      Object.assign(payload, oauthProxyPayload(params.proxyId))
-
-      return await request.wait(adminAPI.grok.exchangeCode(payload as any))
+        code,
+        ...oauthProxyPayload(params.proxyId)
+      }))
     } catch (err: unknown) {
       if (!request.isCurrent()) return null
-      error.value = extractI18nErrorMessage(
+      const message = extractI18nErrorMessage(
         err,
         t,
         'admin.accounts.oauth.grok.errors',
         t('admin.accounts.oauth.grok.failedToExchangeCode')
       )
-      request.fail(error.value, true)
+      clearAttempt()
+      request.fail(`${message}\n${t('admin.accounts.oauth.grok.retryAuthorization')}`, false)
       return null
     } finally {
       request.finish()
@@ -198,6 +213,7 @@ export function useGrokOAuth() {
     state,
     loading,
     error,
+    networkWarning,
     resetState,
     generateAuthUrl,
     exchangeAuthCode,
