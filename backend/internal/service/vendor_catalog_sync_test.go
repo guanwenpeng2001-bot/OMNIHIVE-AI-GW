@@ -17,6 +17,11 @@ func TestLoadDefaultVendorCatalogSpecValid(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, spec.Vendors)
 	require.NotEmpty(t, spec.RelayPriority)
+	antigravityIdx := slices.Index(spec.RelayPriority, "antigravity")
+	cursorIdx := slices.Index(spec.RelayPriority, "cursor")
+	require.GreaterOrEqual(t, antigravityIdx, 0, "default relay_priority must include antigravity")
+	require.GreaterOrEqual(t, cursorIdx, 0, "default relay_priority must include cursor")
+	require.Less(t, antigravityIdx, cursorIdx, "antigravity must rank ahead of cursor in relay_priority")
 
 	seen := make(map[string]struct{}, len(spec.Vendors))
 	for _, v := range spec.Vendors {

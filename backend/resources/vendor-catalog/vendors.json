@@ -1,7 +1,7 @@
 {
   "relay_priority": [
-    "cursor",
     "antigravity",
+    "cursor",
     "workbuddy",
     "commandcode",
     "openrouter",
