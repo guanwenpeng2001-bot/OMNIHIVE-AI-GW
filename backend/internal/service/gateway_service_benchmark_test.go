@@ -28,6 +28,24 @@ func BenchmarkGenerateSessionHash_Metadata(b *testing.B) {
 	}
 }
 
+func BenchmarkCloneForBody_LargeAnthropicMessages(b *testing.B) {
+	body := buildLargeAnthropicMessagesBody(256*1024, false)
+	parsed, err := ParseGatewayRequest(NewRequestBodyRef(body), domain.PlatformAnthropic)
+	if err != nil {
+		b.Fatalf("解析 Anthropic 请求失败: %v", err)
+	}
+	b.SetBytes(int64(len(body)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		clone, cloneErr := parsed.CloneForBody(parsed.Body.Bytes())
+		if cloneErr != nil {
+			b.Fatalf("clone failed: %v", cloneErr)
+		}
+		benchmarkIntSink = len(clone.MessagesRaw())
+	}
+}
+
 func BenchmarkParseGatewayRequest_LargeAnthropicMessages(b *testing.B) {
 	for _, size := range benchmarkBodySizes() {
 		b.Run(size.name, func(b *testing.B) {

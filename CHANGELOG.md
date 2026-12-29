@@ -7,6 +7,9 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 ### Fixed
 
 - Prefer Antigravity over Cursor in the default relay priority so Gemini 4 and Claude requests use the working Antigravity account first.
+- Reuse an already parsed Messages body on later account attempts and skip a second JSON scan when Bedrock compatibility leaves the body unchanged.
+- Bound queued SSE lines by byte size on Anthropic passthrough, OpenAI Messages, Responses, and Antigravity streams so a slow client cannot retain unbounded upstream output.
+- Hash token-admission fingerprints without copying the outbound request body.
 
 ## 0.3.48 - 2026-12-29
 

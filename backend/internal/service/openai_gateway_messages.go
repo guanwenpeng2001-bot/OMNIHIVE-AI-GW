@@ -900,33 +900,56 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 	defer stopTimeout()
 
 	type scanEvent struct {
-		line string
-		err  error
+		line   string
+		err    error
+		weight int64
 	}
 	events := make(chan scanEvent, 16)
+	queueBudget := newSSEQueueBudget(defaultSSEQueueBudgetBytes)
 	done := make(chan struct{})
+	streamCtx := context.Background()
+	if c != nil && c.Request != nil {
+		streamCtx = c.Request.Context()
+	}
+	sendEvent := func(ev scanEvent) bool {
+		weight, ok := reserveSSEQueuedEvent(streamCtx, queueBudget, done, ev.line, ev.err != nil)
+		if !ok {
+			return false
+		}
+		ev.weight = weight
+		select {
+		case events <- ev:
+			return true
+		case <-done:
+			queueBudget.release(weight)
+			return false
+		}
+	}
 	go func() {
 		defer close(events)
 		for scanner.Scan() {
-			select {
-			case events <- scanEvent{line: scanner.Text()}:
-			case <-done:
+			if !sendEvent(scanEvent{line: scanner.Text()}) {
 				return
 			}
 		}
 		if err := scanner.Err(); err != nil {
-			select {
-			case events <- scanEvent{err: err}:
-			case <-done:
-			}
+			_ = sendEvent(scanEvent{err: err})
 		}
 	}()
 	defer close(done)
 
 	var parser openAICompatSSEFrameParser
+	var pendingEventWeight int64
 	for {
+		if pendingEventWeight > 0 {
+			queueBudget.release(pendingEventWeight)
+			pendingEventWeight = 0
+		}
 		select {
 		case ev, ok := <-events:
+			if ev.weight > 0 {
+				pendingEventWeight = ev.weight
+			}
 			if !ok {
 				if frame, ok := parser.Finish(); ok {
 					payload := openAICompatPayloadWithEventType(frame.Data, frame.EventType)
@@ -1323,18 +1346,30 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 
 	// ── With keepalive: goroutine + channel + select ──
 	type scanEvent struct {
-		line string
-		err  error
+		line   string
+		err    error
+		weight int64
 	}
 	events := make(chan scanEvent, 16)
+	queueBudget := newSSEQueueBudget(defaultSSEQueueBudgetBytes)
 	done := make(chan struct{})
+	streamCtx := context.Background()
+	if c != nil && c.Request != nil {
+		streamCtx = c.Request.Context()
+	}
 	var lastReadAt int64
 	atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
 	sendEvent := func(ev scanEvent) bool {
+		weight, ok := reserveSSEQueuedEvent(streamCtx, queueBudget, done, ev.line, ev.err != nil)
+		if !ok {
+			return false
+		}
+		ev.weight = weight
 		select {
 		case events <- ev:
 			return true
 		case <-done:
+			queueBudget.release(weight)
 			return false
 		}
 	}
@@ -1363,8 +1398,13 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 	}
 	lastDataAt := time.Now()
 	var parser openAICompatSSEFrameParser
+	var pendingEventWeight int64
 
 	for {
+		if pendingEventWeight > 0 {
+			queueBudget.release(pendingEventWeight)
+			pendingEventWeight = 0
+		}
 		if clientDisconnected || c.Request.Context().Err() != nil {
 			clientDisconnected = true
 			return resultWithUsage(), context.Canceled
@@ -1374,6 +1414,9 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 			clientDisconnected = true
 			return resultWithUsage(), c.Request.Context().Err()
 		case ev, ok := <-events:
+			if ev.weight > 0 {
+				pendingEventWeight = ev.weight
+			}
 			if !ok {
 				// Upstream closed
 				if frame, ok := parser.Finish(); ok {

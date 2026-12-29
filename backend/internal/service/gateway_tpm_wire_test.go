@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
@@ -158,4 +160,13 @@ func TestGatewayTPM_MissingAuthoritativeStorageFailsClosed(t *testing.T) {
 	plan := NewGatewayRequestPlan(GatewayRequestSpec{WorkspaceID: 1, APIKeyID: 2, ExecutionID: "unavailable"})
 	_, err := BeginGenerationAttempt(WithGatewayRequestPlan(context.Background(), plan), 4)
 	require.True(t, errors.Is(err, ErrTPMStateUnavailable))
+}
+
+func TestTPMWireFingerprintMatchesPrefixedBodyHash(t *testing.T) {
+	body := []byte(`{"model":"gpt-5.4","input":"hello"}`)
+	got := tpmWireFingerprint(42, "/v1/responses", body)
+	sum := sha256.Sum256(append([]byte("42:/v1/responses:"), body...))
+	require.Equal(t, hex.EncodeToString(sum[:]), got)
+	require.NotEqual(t, got, tpmWireFingerprint(43, "/v1/responses", body))
+	require.NotEqual(t, got, tpmWireFingerprint(42, "/v1/chat/completions", body))
 }

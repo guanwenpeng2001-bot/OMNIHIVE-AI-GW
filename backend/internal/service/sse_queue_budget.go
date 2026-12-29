@@ -38,6 +38,21 @@ func sseEventWeight(line string) int64 {
 	return weight
 }
 
+func sseQueuedEventWeight(line string, failed bool) int64 {
+	if failed {
+		return sseQueueEventOverhead
+	}
+	return sseEventWeight(line)
+}
+
+func reserveSSEQueuedEvent(ctx context.Context, budget *sseQueueBudget, done <-chan struct{}, line string, failed bool) (int64, bool) {
+	weight := sseQueuedEventWeight(line, failed)
+	if err := budget.reserve(ctx, done, weight); err != nil {
+		return 0, false
+	}
+	return weight, true
+}
+
 func (b *sseQueueBudget) reserve(ctx context.Context, done <-chan struct{}, n int64) error {
 	if b == nil || n <= 0 {
 		return nil
