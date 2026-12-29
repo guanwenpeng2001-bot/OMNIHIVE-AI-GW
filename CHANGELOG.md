@@ -4,6 +4,14 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.48 - 2026-12-29
+
+### Fixed
+
+- Restart a Grok authorization after a failed code exchange. Clear the consumed link and callback, block duplicate exchanges, and ask the administrator to generate a new grant.
+- Check the public xAI discovery endpoint over the selected outbound connection before authorization. Keep the link usable when the check fails and report a direct or selected-route network error if the exchange cannot connect.
+- Treat Grok spending-limit and credit denials as recoverable even when xAI also reports access denied.
+
 ## 0.3.47 - 2026-12-28
 
 ### Fixed
