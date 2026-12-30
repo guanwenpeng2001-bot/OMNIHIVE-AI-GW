@@ -5,8 +5,10 @@ package handler
 import (
 	"bytes"
 	"context"
+	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/config"
@@ -324,4 +326,34 @@ func TestOpenAIAttemptsNextExcludesPlatformOnCompatibilityFailover(t *testing.T)
 	require.Equal(t, "switch_account", string(decision.Action))
 	require.Contains(t, attempts.FailedAccountIDs, int64(19))
 	require.Contains(t, attempts.FailedPlatforms, service.PlatformWorkBuddy)
+}
+
+func TestOpenAIAttemptsKeepsSameAccountRetryDuringOAuth429Storm(t *testing.T) {
+	attempts := newOpenAIAttempts(10)
+	attempts.SwitchCount = 3
+	oai := service.NewOpenAIGatewayService(nil, nil, nil, nil, nil, nil, nil, &config.Config{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	account := &service.Account{ID: 22, Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth}
+	failure := &service.UpstreamFailoverError{
+		StatusCode:               http.StatusTooManyRequests,
+		RetryableOnSameAccount:   true,
+		SameAccountRetryDeadline: time.Now().Add(time.Minute),
+		SameAccountRetryDelay:    time.Millisecond,
+	}
+
+	decision := attempts.next(context.Background(), oai, account, failure, true, "")
+	require.Equal(t, "retry_same_account", string(decision.Action))
+	require.Equal(t, 3, attempts.SwitchCount)
+}
+
+func TestOpenAIAttemptsStopsOAuth429StormOnlyAfterSwitch(t *testing.T) {
+	attempts := newOpenAIAttempts(10)
+	attempts.SwitchCount = 2
+	oai := service.NewOpenAIGatewayService(nil, nil, nil, nil, nil, nil, nil, &config.Config{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	account := &service.Account{ID: 23, Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth}
+	failure := &service.UpstreamFailoverError{StatusCode: http.StatusTooManyRequests}
+
+	decision := attempts.next(context.Background(), oai, account, failure, false, "")
+	require.Equal(t, "stop", string(decision.Action))
+	require.Equal(t, "oauth_switch_limit", decision.Reason)
+	require.Equal(t, 3, attempts.SwitchCount)
 }

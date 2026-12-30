@@ -312,6 +312,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 						)
 						return
 					}
+					switchCountBefore := failoverState.SwitchCount
 					switch failoverState.HandleFailoverError(requestCtx, nil, account.ID, account.Platform, effectiveSameAccountRetryLimit(failoverErr, account), failoverErr) {
 					case FailoverCanceled:
 						failoverClientGone(c)
@@ -320,7 +321,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
-					if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, failoverState.SwitchCount, &oauth429FailoverState) {
+					if failoverState.SwitchCount > switchCountBefore && h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, failoverState.SwitchCount, &oauth429FailoverState) {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}

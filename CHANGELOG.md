@@ -4,6 +4,13 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+### Fixed
+
+- Keep Chat Completions failover available after heartbeat-only stream bytes, matching Messages and Responses.
+- Close the previous upstream response before an OpenAI compact model fallback retry so the connection is released immediately.
+- Apply the OpenAI OAuth 429 switch limit only after an account switch, and clear sticky affinity when that limit ends the request.
+- Lock a key-budget reservation before publishing its pending settlement receipt so expiry cannot reclaim the hold first.
+
 ## 0.3.49 - 2026-12-30
 
 ### Fixed

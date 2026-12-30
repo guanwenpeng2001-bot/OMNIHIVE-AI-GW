@@ -87,6 +87,16 @@ func insertUsageSettlementReceipt(ctx context.Context, executor *sql.Tx, receipt
 	if err != nil {
 		return nil, err
 	}
+	if receipt.State != service.UsageSettlementNeedsReview {
+		// Lock the reservation before publishing the pending receipt. An expiry
+		// worker waiting on this row then observes the committed owner in its
+		// next statement instead of reclaiming a hold whose receipt is still
+		// uncommitted.
+		if _, err := executor.ExecContext(ctx, `SELECT id FROM api_key_budget_reservations WHERE api_key_id=$2 AND user_id=$3 AND (id=$1 OR ($1=0 AND request_id=$4)) FOR UPDATE`,
+			receipt.Command.BudgetReservationID, receipt.Key.APIKeyID, receipt.Key.UserID, receipt.Key.RequestID); err != nil {
+			return nil, err
+		}
+	}
 	// This commit precedes settlement. ON CONFLICT never overwrites frozen input.
 	result, err := executor.ExecContext(ctx, `INSERT INTO usage_settlement_receipts
 (request_id,api_key_id,user_id,account_id,request_fingerprint,usage_json,billing_command,pricing_state,pricing_snapshot,resolution_state,completion_state,state)
@@ -103,13 +113,6 @@ ON CONFLICT (request_id,api_key_id) DO NOTHING`, receipt.Key.RequestID, receipt.
 	}
 	if receipt.State == service.UsageSettlementNeedsReview {
 		if err := releaseReviewHolds(ctx, executor, receipt); err != nil {
-			return nil, err
-		}
-	} else {
-		// Publish the receipt while holding its reservation, so an expiry worker
-		// waiting on this row will see the pending owner in its next statement.
-		if _, err := executor.ExecContext(ctx, `SELECT id FROM api_key_budget_reservations WHERE api_key_id=$2 AND user_id=$3 AND (id=$1 OR ($1=0 AND request_id=$4)) FOR UPDATE`,
-			receipt.Command.BudgetReservationID, receipt.Key.APIKeyID, receipt.Key.UserID, receipt.Key.RequestID); err != nil {
 			return nil, err
 		}
 	}
