@@ -97,6 +97,58 @@ func TestUpstreamModelMismatchTreatsGrokBuildRuntimeIDsAsAliases(t *testing.T) {
 	}
 }
 
+func TestUpstreamModelMismatchTreatsGeminiThinkingTierBaseResponseAsSameModel(t *testing.T) {
+	tests := []struct {
+		name          string
+		sentModel     string
+		responseModel string
+	}{
+		{name: "carbon high", sentModel: "gemini-4-carbon-high", responseModel: "gemini-4-carbon"},
+		{name: "neon medium", sentModel: "gemini-4-neon-medium", responseModel: "gemini-4-neon"},
+		{name: "bare request resolved to high", sentModel: "gemini-4-neon-high", responseModel: "gemini-4-neon"},
+		{name: "neon xhigh", sentModel: "gemini-4-neon-xhigh", responseModel: "gemini-4-neon"},
+		{name: "hydrogen low", sentModel: "gemini-4-hydrogen-low", responseModel: "gemini-4-hydrogen"},
+		{name: "flash tiered", sentModel: "gemini-3.8-flash-tiered", responseModel: "gemini-3.8-flash"},
+		{name: "case and models prefix", sentModel: "models/Gemini-4-Neon-HIGH", responseModel: " gemini-4-neon "},
+		{name: "helium high reports gemini-4 alias", sentModel: "gemini-helium-high", responseModel: "gemini-4-helium"},
+		{name: "helium reports official base", sentModel: "gemini-helium-high", responseModel: "gemini-helium"},
+		{name: "gemini-4 helium tier reports official base", sentModel: "gemini-4-helium-high", responseModel: "gemini-helium"},
+		{name: "helium case and models prefix", sentModel: "models/Gemini-Helium-HIGH", responseModel: " models/gemini-4-helium "},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mismatch := upstreamModelMismatch(tt.sentModel, tt.responseModel)
+			require.NotNil(t, mismatch)
+			require.False(t, *mismatch)
+		})
+	}
+}
+
+func TestUpstreamModelMismatchKeepsRealGeminiSubstitutions(t *testing.T) {
+	tests := []struct {
+		name          string
+		sentModel     string
+		responseModel string
+	}{
+		{name: "different tier", sentModel: "gemini-4-neon-high", responseModel: "gemini-4-neon-low"},
+		{name: "different family", sentModel: "gemini-4-carbon-high", responseModel: "gemini-4-neon"},
+		{name: "downgraded generation", sentModel: "gemini-4-neon-high", responseModel: "gemini-3.8-flash"},
+		{name: "bare sent suffixed response", sentModel: "gemini-4-neon", responseModel: "gemini-4-neon-high"},
+		{name: "unknown suffix", sentModel: "gemini-4-neon-ultra", responseModel: "gemini-4-neon"},
+		{name: "helium different tier", sentModel: "gemini-helium-high", responseModel: "gemini-4-helium-low"},
+		{name: "helium eap is not aliased", sentModel: "gemini-helium-high", responseModel: "gemini-4-helium-eap"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mismatch := upstreamModelMismatch(tt.sentModel, tt.responseModel)
+			require.NotNil(t, mismatch)
+			require.True(t, *mismatch)
+		})
+	}
+}
+
 func TestUpstreamModelMismatchDoesNotCollapseDifferentModels(t *testing.T) {
 	tests := []struct {
 		name          string

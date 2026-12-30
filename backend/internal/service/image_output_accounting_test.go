@@ -230,6 +230,40 @@ func TestOpenAIImageOutputCounter_AddDataArray_FromVariousSources(t *testing.T) 
 	}
 }
 
+func TestOpenAIImageOutputCounter_CompletedItemWithPartialImagesParamStillCounts(t *testing.T) {
+	sseBody := `data: {"type":"response.output_item.done","item":{"id":"img_1","type":"image_generation_call","status":"completed","partial_images":2,"revised_prompt":"Diagram showing a partial_image pipeline","size":"1024x1024","result":"iVBORw0KGgo="}}
+
+data: {"type":"response.completed","response":{"id":"resp_1","output":[{"id":"img_1","type":"image_generation_call","status":"completed","partial_images":2,"revised_prompt":"Diagram showing a partial_image pipeline","size":"1024x1024","result":"iVBORw0KGgo="}]}}
+
+data: [DONE]`
+
+	counter := newOpenAIImageOutputCounter()
+	counter.AddSSEBody(sseBody)
+	if got := counter.Count(); got != 1 {
+		t.Fatalf("expected 1 completed image, got %d", got)
+	}
+	sizes := counter.Sizes()
+	if len(sizes) != 1 || sizes[0] != "1024x1024" {
+		t.Fatalf("expected size 1024x1024, got %v", sizes)
+	}
+}
+
+func TestOpenAIImageOutputCounter_PartialPreviewItemsRemainFiltered(t *testing.T) {
+	sseBody := `data: {"type":"response.image_generation_call.partial_image","item_id":"img_1","partial_image_index":0,"partial_image_b64":"AAAA"}
+
+data: {"type":"response.output_item.done","item":{"id":"img_2","type":"image_generation_call","status":"partial_image","result":"BBBB"}}
+
+data: {"type":"response.output_item.done","item":{"id":"img_3","type":"image_generation_call","status":"in_progress","result":"CCCC"}}
+
+data: {"type":"response.output_item.done","item":{"id":"img_4","type":"image_generation_call","status":"completed","partial_image_b64":"DDDD","result":"EEEE"}}
+
+data: [DONE]`
+
+	if got := countOpenAIImageOutputsFromSSEBody(sseBody); got != 0 {
+		t.Fatalf("expected 0 completed images, got %d", got)
+	}
+}
+
 func TestOpenAIImageOutputCounter_AddJSONResponse_Exported(t *testing.T) {
 	tests := []struct {
 		name string
