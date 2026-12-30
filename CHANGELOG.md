@@ -4,6 +4,8 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.49 - 2026-12-30
+
 ### Fixed
 
 - Prefer Antigravity over Cursor in the default relay priority so Gemini 4 and Claude requests use the working Antigravity account first.
