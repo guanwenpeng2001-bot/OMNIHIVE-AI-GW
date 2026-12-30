@@ -28,7 +28,7 @@ func geminiImageResponse(parts string) string {
 	return `{"candidates":[{"content":{"role":"model","parts":[` + parts + `]},"finishReason":"STOP"}]}`
 }
 
-func TestCountGeminiInlineImageOutputs(t *testing.T) {
+func TestCountGeminiImageOutputs(t *testing.T) {
 	cases := []struct {
 		name    string
 		payload string
@@ -81,11 +81,28 @@ func TestCountGeminiInlineImageOutputs(t *testing.T) {
 		{name: "empty payload", payload: "", want: 0},
 		{name: "invalid json", payload: "not-json", want: 0},
 		{name: "error response", payload: `{"error":{"code":429,"message":"quota"}}`, want: 0},
+		{
+			name:    "fileData only",
+			payload: geminiImageResponse(`{"fileData":{"mimeType":"image/png","fileUri":"https://example.invalid/img.png"}}`),
+			want:    1,
+		},
+		{
+			name: "mirrored inlineData and fileData",
+			payload: geminiImageResponse(`{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},` +
+				`{"fileData":{"mimeType":"image/png","fileUri":"https://example.invalid/img.png"}}`),
+			want: 1,
+		},
+		{
+			name: "thought image is ignored",
+			payload: geminiImageResponse(`{"thought":true,"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},` +
+				`{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}}`),
+			want: 1,
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.want, countGeminiInlineImageOutputs([]byte(tc.payload)))
+			require.Equal(t, tc.want, countGeminiImageOutputs([]byte(tc.payload)))
 		})
 	}
 }

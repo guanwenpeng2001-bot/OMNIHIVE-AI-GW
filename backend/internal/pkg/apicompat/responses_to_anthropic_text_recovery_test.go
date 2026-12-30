@@ -472,10 +472,10 @@ func TestResponsesEventToAnthropicEvents_DeclinesTerminalRecoveryWithoutMessageT
 	}{
 		{"no response payload", nil},
 		{"no message item", &ResponsesResponse{Status: "completed", Output: []ResponsesOutput{{Type: "reasoning"}}}},
-		{"message without output_text", &ResponsesResponse{Status: "completed", Output: []ResponsesOutput{{
+		{"message without output_text or refusal text", &ResponsesResponse{Status: "completed", Output: []ResponsesOutput{{
 			Type:    "message",
 			Role:    "assistant",
-			Content: []ResponsesContentPart{{Type: "refusal", Text: "refused"}},
+			Content: []ResponsesContentPart{{Type: "refusal"}},
 		}}}},
 		{"empty output_text", &ResponsesResponse{Status: "completed", Output: responsesMessageOutput("")}},
 	} {

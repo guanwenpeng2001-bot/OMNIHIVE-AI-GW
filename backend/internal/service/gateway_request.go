@@ -174,6 +174,10 @@ const claudeCodeLongContextModelSuffix = "[1m]"
 
 // Claude Code treats [1m] as a client-side context selector and normally removes it
 // before provider requests. Normalize leaked suffixes, including its duplicated form.
+func NormalizeClaudeCodeLongContextModel(model string) string {
+	return normalizeClaudeCodeLongContextModel(model)
+}
+
 func normalizeClaudeCodeLongContextModel(model string) string {
 	for len(model) > len(claudeCodeLongContextModelSuffix) &&
 		strings.EqualFold(model[len(model)-len(claudeCodeLongContextModelSuffix):], claudeCodeLongContextModelSuffix) {

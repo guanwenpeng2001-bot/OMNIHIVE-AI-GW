@@ -829,6 +829,17 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 	writeError compatErrorWriter,
 	requestedModel ...string,
 ) (*OpenAIForwardResult, error) {
+	return s.handleCompatErrorResponseWithCode(resp, c, account, writeError, nil, requestedModel...)
+}
+
+func (s *OpenAIGatewayService) handleCompatErrorResponseWithCode(
+	resp *http.Response,
+	c *gin.Context,
+	account *Account,
+	writeError compatErrorWriter,
+	writeCodedError func(*gin.Context, int, string, string, string),
+	requestedModel ...string,
+) (*OpenAIForwardResult, error) {
 	body := s.readUpstreamErrorBody(resp)
 	body = s.redactAgentIdentitySensitiveBody(context.Background(), account, body)
 
@@ -1006,6 +1017,33 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 		errType = "api_error"
 	}
 
-	writeError(c, resp.StatusCode, errType, upstreamMsg)
+	var code string
+	if writeCodedError != nil && resp.StatusCode == http.StatusBadRequest {
+		code = publicCompatBadRequestCode(body)
+	}
+	if code != "" {
+		writeCodedError(c, resp.StatusCode, errType, upstreamMsg, code)
+	} else {
+		writeError(c, resp.StatusCode, errType, upstreamMsg)
+	}
 	return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
+}
+
+// publicCompatBadRequestCode exposes only known structured client error codes.
+// A message prefix or an arbitrary provider-specific string is not forwarded.
+func publicCompatBadRequestCode(body []byte) string {
+	if !gjson.ValidBytes(body) {
+		return ""
+	}
+	field := gjson.GetBytes(body, "error.code")
+	if field.Type != gjson.String {
+		return ""
+	}
+	code := strings.TrimSpace(field.Str)
+	switch code {
+	case "upstream_error", "invalid_function_parameters", "unsupported_parameter", "unknown_parameter", "invalid_prompt":
+		return code
+	default:
+		return ""
+	}
 }

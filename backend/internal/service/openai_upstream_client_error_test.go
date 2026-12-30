@@ -110,6 +110,36 @@ func TestFailoverOpenAIUpstreamHTTPError_ModelNotFoundIsNextAccountEligible(t *t
 //
 // 归一成 502 时下游网关（CCH 等）会把确定性的 Schema 错误当成临时上游故障重试，
 // issue #5479 实测 30 个失败请求被放大成 60 次上游调用。
+func TestHandleAnthropicErrorResponse_PublicBadRequestCode(t *testing.T) {
+	const message = "[code=upstream_error] The request could not be completed."
+	for _, tc := range []struct {
+		name  string
+		field string
+		want  string
+	}{
+		{"upstream failure", `"code":"upstream_error",`, "upstream_error"},
+		{"parameter error", `"code":"unsupported_parameter",`, "unsupported_parameter"},
+		{"invalid tool schema", `"code":"invalid_function_parameters",`, "invalid_function_parameters"},
+		{"message prefix only", "", ""},
+		{"unknown code", `"code":"internal_request_123",`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, rec := newOpenAIUpstreamErrorTestContext(t)
+			c.Request.URL.Path = "/v1/messages"
+			svc := &OpenAIGatewayService{cfg: &config.Config{}}
+			_, err := svc.handleAnthropicErrorResponse(
+				newOpenAIUpstreamErrorResponse(http.StatusBadRequest, `{"error":{`+tc.field+`"message":"`+message+`"}}`),
+				c, newOpenAIUpstreamErrorTestAccount(), "test-model",
+			)
+			require.Error(t, err)
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+			require.Equal(t, "invalid_request_error", gjson.Get(rec.Body.String(), "error.type").String())
+			require.Equal(t, message, gjson.Get(rec.Body.String(), "error.message").String())
+			require.Equal(t, tc.want, gjson.Get(rec.Body.String(), "error.code").String())
+		})
+	}
+}
+
 func TestHandleErrorResponse_Deterministic400IsNotRewrappedAs502(t *testing.T) {
 	c, rec := newOpenAIUpstreamErrorTestContext(t)
 	svc := &OpenAIGatewayService{cfg: &config.Config{}}

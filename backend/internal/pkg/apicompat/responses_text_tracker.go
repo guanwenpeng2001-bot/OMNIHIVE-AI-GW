@@ -134,6 +134,48 @@ func (t *responsesTextTracker) terminalText(r *ResponsesResponse, emit func(stri
 	}
 }
 
+// terminalRefusal recovers refusal explanations that only appeared in the
+// terminal snapshot. Chat Completions keeps refusal on a separate field, so
+// this stays off the assistant-text walk.
+func (t *responsesTextTracker) terminalRefusal(r *ResponsesResponse, emit func(string)) {
+	if r == nil {
+		return
+	}
+	hadText := len(t.text) > 0
+	anonymous := false
+	knownIDs := make(map[string]bool)
+	for key := range t.text {
+		if key.id == "" {
+			anonymous = true
+		} else {
+			knownIDs[key.id] = true
+		}
+	}
+	for i, item := range r.Output {
+		if item.Type != "message" || (hadText && item.ID == "") || (anonymous && !knownIDs[item.ID]) {
+			continue
+		}
+		for j, part := range item.Content {
+			if part.Type != "refusal" {
+				continue
+			}
+			text := responsesRefusalText(part)
+			if text == "" {
+				continue
+			}
+			if !hadText && item.ID == "" {
+				key := t.key(i, j, "")
+				builder := &strings.Builder{}
+				_, _ = builder.WriteString(text)
+				t.text[key], t.done[key] = builder, true
+				emit(text)
+			} else {
+				emit(t.recover(i, j, item.ID, text))
+			}
+		}
+	}
+}
+
 // ResponsesStreamEventFailed also recognizes failures carried by WS response.done.
 func ResponsesStreamEventFailed(e *ResponsesStreamEvent) bool {
 	return e.Type == "error" || e.Type == "response.cancelled" || e.Type == "response.canceled" ||

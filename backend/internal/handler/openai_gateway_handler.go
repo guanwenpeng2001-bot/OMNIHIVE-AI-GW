@@ -1320,6 +1320,10 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		return
 	}
 	reqModel := modelResult.String()
+	if model := openAIMessagesRequestModel(apiKey, reqModel); model != reqModel {
+		reqModel = model
+		body = h.gatewayService.ReplaceModelInBody(body, reqModel)
+	}
 	finishExecution, admitted := beginJournaledExecution(c, h.gatewayService, apiKey, reqModel, "anthropic", body, h.maxAccountSwitches, func(c *gin.Context, status int, errType, message string) {
 		h.anthropicErrorResponse(c, status, errType, message)
 	})
@@ -4572,6 +4576,18 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey 
 // logical WS turn has finished.
 func clearCyberPolicyTurnState(c *gin.Context) {
 	clearCyberPolicyAttemptState(c, true)
+}
+
+// openAIMessagesRequestModel strips Claude Code's client-side [1m] selector.
+// Composite routes already chose the name, so that suffix stays intact.
+func openAIMessagesRequestModel(apiKey *service.APIKey, model string) string {
+	if apiKey != nil && apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite {
+		return model
+	}
+	if normalized := service.NormalizeClaudeCodeLongContextModel(model); strings.TrimSpace(normalized) != "" {
+		return normalized
+	}
+	return model
 }
 
 func clearCyberPolicyAttemptState(c *gin.Context, resetRecorded bool) {
