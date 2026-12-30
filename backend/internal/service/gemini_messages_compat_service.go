@@ -1483,7 +1483,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 			streamRes, err = s.handleNativeJSONStreamingResponse(c, resp, startTime, isOAuth, strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream"), account, requestID)
 		}
 		if err != nil {
-			return nil, err
+			return geminiNativeIncompleteForwardResult(requestID, resp.Header, originalModel, mappedModel, true, startTime, streamRes), err
 		}
 		usage = streamRes.usage
 		firstTokenMs = streamRes.firstTokenMs
@@ -1496,7 +1496,8 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 				}
 			})
 			if err != nil {
-				return nil, s.writeGoogleError(c, http.StatusBadGateway, "Failed to read upstream stream")
+				result := geminiNativeIncompleteForwardResult(requestID, resp.Header, originalModel, mappedModel, false, startTime, &geminiNativeStreamResult{usage: usageObj})
+				return result, s.writeGoogleError(c, http.StatusBadGateway, "Failed to read upstream stream")
 			}
 			s.finalizeGeminiSSESignal(c, account, false, requestID, best, stats.dataEvents > 0, stats.fallback)
 			b, _ := json.Marshal(collected)
@@ -2264,7 +2265,7 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 			break
 		}
 		if err != nil {
-			return nil, nil, stats, err
+			return nil, usage, stats, err
 		}
 	}
 
@@ -2510,13 +2511,32 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 			break
 		}
 		if err != nil {
-			return nil, err
+			return &geminiNativeStreamResult{usage: usage, firstTokenMs: firstTokenMs}, err
 		}
 	}
 
 	s.finalizeGeminiSSESignal(c, account, true, upstreamRequestID, best, sawDataEvent, fallback)
 
 	return &geminiNativeStreamResult{usage: usage, firstTokenMs: firstTokenMs}, nil
+}
+
+func geminiNativeIncompleteForwardResult(requestID string, headers http.Header, originalModel, mappedModel string, stream bool, startTime time.Time, streamRes *geminiNativeStreamResult) *ForwardResult {
+	result := &ForwardResult{
+		RequestID:       requestID,
+		UpstreamHeaders: headers,
+		UsageIncomplete: true,
+		Model:           originalModel,
+		UpstreamModel:   mappedModel,
+		Stream:          stream,
+		Duration:        time.Since(startTime),
+	}
+	if streamRes != nil {
+		if streamRes.usage != nil {
+			result.Usage = *streamRes.usage
+		}
+		result.FirstTokenMs = streamRes.firstTokenMs
+	}
+	return result
 }
 
 // ForwardAIStudioGET forwards a GET request to AI Studio (generativelanguage.googleapis.com) for

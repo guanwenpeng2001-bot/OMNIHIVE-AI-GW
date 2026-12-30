@@ -265,6 +265,14 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 		return nil, fmt.Errorf("marshal responses request: %w", err)
 	}
 
+	if liteBody, liteErr := normalizeOpenAIResponsesLiteIfRequested(c, account, responsesBody); liteErr != nil {
+		setOpsUpstreamError(c, http.StatusBadRequest, liteErr.Error(), "")
+		writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", liteErr.Error())
+		return nil, liteErr
+	} else {
+		responsesBody = liteBody
+	}
+
 	if account.UsesOpenAICodexProtocol() && account.Platform != PlatformGrok {
 		var reqBody map[string]any
 		if err := json.Unmarshal(responsesBody, &reqBody); err != nil {

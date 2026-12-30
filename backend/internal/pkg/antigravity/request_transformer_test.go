@@ -98,6 +98,40 @@ func TestBuildParts_ThinkingBlockWithoutSignature(t *testing.T) {
 	}
 }
 
+func TestBuildParts_FailedToolResultUsesErrorKeyForGemini(t *testing.T) {
+	content := json.RawMessage(`[
+		{"type":"tool_result","tool_use_id":"t1","content":"permission denied","is_error":true}
+	]`)
+
+	t.Run("gemini failed result uses error", func(t *testing.T) {
+		parts, _, err := buildParts(content, map[string]string{"t1": "Bash"}, true)
+		require.NoError(t, err)
+		require.Len(t, parts, 1)
+		require.NotNil(t, parts[0].FunctionResponse)
+		require.Equal(t, "permission denied", parts[0].FunctionResponse.Response["error"])
+		_, hasResult := parts[0].FunctionResponse.Response["result"]
+		require.False(t, hasResult)
+	})
+
+	t.Run("claude failed result keeps result", func(t *testing.T) {
+		parts, _, err := buildParts(content, map[string]string{"t1": "Bash"}, false)
+		require.NoError(t, err)
+		require.Len(t, parts, 1)
+		require.NotNil(t, parts[0].FunctionResponse)
+		require.Equal(t, "permission denied", parts[0].FunctionResponse.Response["result"])
+		_, hasError := parts[0].FunctionResponse.Response["error"]
+		require.False(t, hasError)
+	})
+
+	t.Run("gemini empty failed result keeps fallback text", func(t *testing.T) {
+		parts, _, err := buildParts(json.RawMessage(`[
+			{"type":"tool_result","tool_use_id":"t1","content":"","is_error":true}
+		]`), map[string]string{"t1": "Bash"}, true)
+		require.NoError(t, err)
+		require.Equal(t, "Tool execution failed with no output.", parts[0].FunctionResponse.Response["error"])
+	})
+}
+
 func TestBuildParts_ToolUseSignatureHandling(t *testing.T) {
 	content := `[
 		{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}, "signature": "sig_tool_abc"}

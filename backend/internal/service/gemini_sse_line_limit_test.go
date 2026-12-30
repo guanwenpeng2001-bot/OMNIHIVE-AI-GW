@@ -24,10 +24,10 @@ func boundedGeminiReaders(svc *GeminiMessagesCompatService) map[string]func(*gin
 	return map[string]func(*gin.Context, *http.Response) (*ClaudeUsage, error){
 		"native": func(c *gin.Context, resp *http.Response) (*ClaudeUsage, error) {
 			r, err := svc.handleNativeStreamingResponse(c, resp, time.Now(), false, &Account{ID: 1}, "")
-			if err != nil {
+			if r == nil {
 				return nil, err
 			}
-			return r.usage, nil
+			return r.usage, err
 		},
 		"messages": func(c *gin.Context, resp *http.Response) (*ClaudeUsage, error) {
 			r, err := svc.handleStreamingResponse(c, resp, time.Now(), "gemini-2.5-pro")
@@ -65,9 +65,10 @@ func TestGeminiStreamsRejectOversizedUpstreamLines(t *testing.T) {
 					resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(prefix + oversized + ending))}
 					usage, err := read(c, resp)
 					require.ErrorIs(t, err, bufio.ErrTooLong)
-					if name == "messages" {
-						// The local Messages bridge returns observed usage alongside
-						// read errors. Preserve this partial billing receipt.
+					if name == "messages" || name == "native" || name == "collector" {
+						// Stream bridges and the SSE collector return observed usage
+						// alongside read errors so a cancelled or truncated Gemini
+						// stream can still settle the tokens already seen.
 						require.NotNil(t, usage)
 						if prefix != "" {
 							require.Equal(t, 10, usage.InputTokens)
@@ -124,12 +125,8 @@ func TestGeminiForwardCollectorsUseConfiguredLineLimit(t *testing.T) {
 				result, err = svc.ForwardNative(context.Background(), c, account, "gemini-2.5-pro", "generateContent", false, []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`))
 			}
 			require.Error(t, err)
-			if endpoint == "native" {
-				require.Nil(t, result)
-			} else {
-				require.NotNil(t, result)
-				require.True(t, result.UsageIncomplete)
-			}
+			require.NotNil(t, result)
+			require.True(t, result.UsageIncomplete)
 			require.True(t, body.closed)
 			require.Positive(t, body.bytes)
 			require.LessOrEqual(t, body.bytes, 512)
@@ -262,7 +259,9 @@ func TestCollectGeminiSSEObservedLimitPreservesOAuthAndObservation(t *testing.T)
 		if oversized {
 			require.ErrorIs(t, err, bufio.ErrTooLong)
 			require.Nil(t, collected)
-			require.Nil(t, usage)
+			require.NotNil(t, usage)
+			require.Equal(t, 10, usage.InputTokens)
+			require.Equal(t, 4, usage.OutputTokens)
 		} else {
 			require.NoError(t, err)
 			require.Equal(t, "hello", extractGeminiParts(collected)[0]["text"])

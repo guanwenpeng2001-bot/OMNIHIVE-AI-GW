@@ -323,6 +323,25 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	}
 	logger.L().Debug("openai chat_completions: model mapping applied", logFields...)
 
+	if liteBody, liteErr := normalizeOpenAIResponsesLiteIfRequested(c, account, responsesBody); liteErr != nil {
+		param := openAIResponsesLiteErrorParam(liteErr)
+		setOpsUpstreamError(c, http.StatusBadRequest, liteErr.Error(), "")
+		if c != nil && c.Writer != nil && c.Writer.Written() {
+			if _, err := fmt.Fprint(c.Writer, buildChatStreamErrorSSE("invalid_request_error", liteErr.Error())); err == nil {
+				_, _ = fmt.Fprint(c.Writer, "data: [DONE]\n\n")
+				c.Writer.Flush()
+			}
+		} else if c != nil {
+			MarkResponseCommitted(c)
+			c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{
+				"type": "invalid_request_error", "message": liteErr.Error(), "param": param,
+			}})
+		}
+		return nil, liteErr
+	} else {
+		responsesBody = liteBody
+	}
+
 	if account.UsesOpenAICodexProtocol() {
 		var reqBody map[string]any
 		if err := json.Unmarshal(responsesBody, &reqBody); err != nil {

@@ -174,13 +174,12 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 						return nil, errors.New("tool_result references an unknown or already completed tool_use id")
 					}
 					delete(toolUseIDToName, toolUseID)
+					response := geminiFunctionResponseFromToolResult(bm)
 					parts = append(parts, map[string]any{
 						"functionResponse": map[string]any{
-							"id":   toolUseID,
-							"name": name,
-							"response": map[string]any{
-								"content": extractClaudeContentText(bm["content"]),
-							},
+							"id":       toolUseID,
+							"name":     name,
+							"response": response,
 						},
 					})
 				case "image", "document":
@@ -215,6 +214,18 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 		})
 	}
 	return out, nil
+}
+
+func geminiFunctionResponseFromToolResult(block map[string]any) map[string]any {
+	text := extractClaudeContentText(block["content"])
+	isError, _ := block["is_error"].(bool)
+	if !isError {
+		return map[string]any{"content": text}
+	}
+	if strings.TrimSpace(text) == "" {
+		text = "Tool execution failed with no output."
+	}
+	return map[string]any{"error": text}
 }
 
 func extractClaudeContentText(v any) string {

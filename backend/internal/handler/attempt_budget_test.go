@@ -54,7 +54,7 @@ func TestAttemptBudgetWriterCommitBlocksReplay(t *testing.T) {
 
 func TestAttemptBudgetKeepaliveAllowsGeneration(t *testing.T) {
 	for _, frames := range [][]string{
-		{""}, {" \n\t"}, {": keepalive\n\n"},
+		{""}, {" \n\t"}, {": keepalive\n\n"}, {"data:\n\n"}, {"data: \n\n"},
 		{": split", " comment\n", "\n"},
 		{"event: pi", "ng\ndata: {\"type\":", "\"ping\"}\n\n"},
 		{"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"\"}}\n\n"},

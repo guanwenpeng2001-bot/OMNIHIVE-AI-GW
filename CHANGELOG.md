@@ -4,6 +4,13 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+### Fixed
+
+- Normalize Responses Lite payloads on Chat Completions and Messages conversion so Codex OAuth requests with `X-OpenAI-Internal-Codex-Responses-Lite` no longer fail upstream with HTTP 400.
+- Keep observed Gemini `usageMetadata` when a native `/v1beta` stream or collector stops early, matching Messages and Chat Completions incomplete-usage settlement.
+- Send failed Anthropic `tool_result` blocks to Gemini models under `functionResponse.response.error`, while Claude Antigravity models keep `result`.
+- Treat empty SSE `data:` frames as heartbeats so a keepalive-only attempt can still fail over.
+
 ## 0.3.53 - 2026-12-31
 
 ### Fixed

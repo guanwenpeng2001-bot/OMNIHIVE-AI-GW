@@ -89,7 +89,7 @@ func (w *attemptCommitWriter) classifyLine(line string) bool {
 			}
 			return false
 		}
-		if w.response.State() >= lifecycle.SemanticOutput || w.isHeartbeatData(data) {
+		if data == "" || w.response.State() >= lifecycle.SemanticOutput || w.isHeartbeatData(data) {
 			return false
 		}
 	}

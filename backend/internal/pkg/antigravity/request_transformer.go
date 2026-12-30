@@ -571,12 +571,19 @@ func buildParts(content json.RawMessage, toolIDToName map[string]string, allowDu
 
 			// 解析 content
 			resultContent := parseToolResultContent(block.Content, block.IsError)
+			responseKey := "result"
+			// Gemini models read a failed tool result from response.error.
+			// Claude models keep response.result because Google does not document
+			// how the error key is forwarded to Claude.
+			if allowDummyThought && block.IsError {
+				responseKey = "error"
+			}
 
 			parts = append(parts, GeminiPart{
 				FunctionResponse: &GeminiFunctionResponse{
 					Name: funcName,
 					Response: map[string]any{
-						"result": resultContent,
+						responseKey: resultContent,
 					},
 					ID: block.ToolUseID,
 				},
