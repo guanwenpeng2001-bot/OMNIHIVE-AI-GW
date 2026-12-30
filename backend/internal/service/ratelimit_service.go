@@ -1339,6 +1339,13 @@ func (s *RateLimitService) handle429(ctx context.Context, account *Account, head
 			}
 		}
 
+		// Prefer an explicit upstream Retry-After, then OpenAI-style reset
+		// headers, before the short fallback. Magpie, new-api and sub2api all
+		// honor Retry-After so a 60s provider window is not retried after 5s.
+		if s.applyHeader429Reset(ctx, account, headers) {
+			return
+		}
+
 		// Anthropic 平台：没有限流重置时间的 429 可能是非真实限流（如 Extra usage required），
 		// 不适合按 5h/7d 窗口长时间封禁；但完全不标记会导致账号永不冷却，
 		// 调度器让每个请求反复撞同一批持续 429 的账号（failover 预算被白白烧掉，
@@ -1382,6 +1389,79 @@ func (s *RateLimitService) handle429(ctx context.Context, account *Account, head
 	}
 
 	slog.Info("account_rate_limited", "account_id", account.ID, "reset_at", resetAt)
+}
+
+func (s *RateLimitService) applyHeader429Reset(ctx context.Context, account *Account, headers http.Header) bool {
+	if resetUnix := ParseHTTPHeaderRetryAfterResetAt(headers); resetUnix != nil {
+		s.markAccountRateLimited(ctx, account, time.Unix(*resetUnix, 0), "retry_after")
+		return true
+	}
+	if account != nil && account.Platform == PlatformOpenAI {
+		if resetUnix := parseOpenAIRateLimitResetHeaders(headers); resetUnix != nil {
+			s.markAccountRateLimited(ctx, account, time.Unix(*resetUnix, 0), "x_ratelimit_reset")
+			return true
+		}
+	}
+	return false
+}
+
+func (s *RateLimitService) markAccountRateLimited(ctx context.Context, account *Account, resetAt time.Time, source string) {
+	s.notifyAccountSchedulingBlocked(account, resetAt, "429")
+	if err := s.accountRepo.SetRateLimited(ctx, account.ID, resetAt); err != nil {
+		slog.Warn("rate_limit_set_failed", "account_id", account.ID, "error", err)
+		return
+	}
+	slog.Info("account_rate_limited", "account_id", account.ID, "platform", account.Platform, "reset_at", resetAt, "reset_in", time.Until(resetAt).Truncate(time.Second), "source", source)
+}
+
+// parseOpenAIRateLimitResetHeaders reads x-ratelimit-reset-requests/tokens.
+// Values may be relative seconds, a unix epoch, a millisecond epoch, or a Go duration.
+func parseOpenAIRateLimitResetHeaders(headers http.Header) *int64 {
+	if headers == nil {
+		return nil
+	}
+	var latest *int64
+	now := time.Now().Unix()
+	for _, key := range []string{"X-Ratelimit-Reset-Requests", "X-Ratelimit-Reset-Tokens"} {
+		if reset := parseOpenAIRateLimitResetHeader(headers.Get(key)); reset != nil && *reset > now {
+			if latest == nil || *reset > *latest {
+				latest = reset
+			}
+		}
+	}
+	return latest
+}
+
+func parseOpenAIRateLimitResetHeader(raw string) *int64 {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	if value, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		switch {
+		case value >= 1_000_000_000_000:
+			value = value / 1000
+		case value >= 1_000_000_000:
+		default:
+			if value <= 0 {
+				return nil
+			}
+			value = time.Now().Unix() + value
+		}
+		return &value
+	}
+	if duration, err := time.ParseDuration(raw); err == nil && duration > 0 {
+		if duration < time.Second {
+			duration = time.Second
+		}
+		value := time.Now().Add(duration).Unix()
+		return &value
+	}
+	if parsed, err := time.Parse(time.RFC3339, raw); err == nil {
+		value := parsed.Unix()
+		return &value
+	}
+	return nil
 }
 
 func (s *RateLimitService) apply429FallbackRateLimit(ctx context.Context, account *Account, reason string) {

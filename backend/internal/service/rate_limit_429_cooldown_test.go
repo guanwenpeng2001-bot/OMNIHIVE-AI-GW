@@ -136,6 +136,34 @@ func TestHandle429_AnthropicNoResetTimeFallbackDisabledSkipsMark(t *testing.T) {
 	require.Zero(t, accountRepo.rateLimitCalls)
 }
 
+func TestHandle429_RetryAfterHeaderSetsCooldown(t *testing.T) {
+	accountRepo := &rateLimit429AccountRepoStub{}
+	svc := NewRateLimitService(accountRepo, nil, &config.Config{}, nil, nil)
+	account := &Account{ID: 47, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+
+	before := time.Now()
+	svc.handle429(context.Background(), account, http.Header{"Retry-After": []string{"120"}}, []byte(`{"error":{"message":"slow down"}}`))
+	after := time.Now()
+
+	require.Equal(t, 1, accountRepo.rateLimitCalls)
+	require.WithinDuration(t, before.Add(120*time.Second), accountRepo.lastRateLimitReset, 2*time.Second)
+	require.WithinDuration(t, after.Add(120*time.Second), accountRepo.lastRateLimitReset, 2*time.Second)
+}
+
+func TestHandle429_OpenAIResetHeadersSetCooldown(t *testing.T) {
+	accountRepo := &rateLimit429AccountRepoStub{}
+	svc := NewRateLimitService(accountRepo, nil, &config.Config{}, nil, nil)
+	account := &Account{ID: 48, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+
+	before := time.Now()
+	svc.handle429(context.Background(), account, http.Header{"X-Ratelimit-Reset-Requests": []string{"90"}}, []byte(`{"error":{"message":"slow down"}}`))
+	after := time.Now()
+
+	require.Equal(t, 1, accountRepo.rateLimitCalls)
+	require.WithinDuration(t, before.Add(90*time.Second), accountRepo.lastRateLimitReset, 2*time.Second)
+	require.WithinDuration(t, after.Add(90*time.Second), accountRepo.lastRateLimitReset, 2*time.Second)
+}
+
 func TestHandle429_FallbackUsesDefaultSecondsWhenSettingServiceMissing(t *testing.T) {
 	accountRepo := &rateLimit429AccountRepoStub{}
 	cfg := &config.Config{}

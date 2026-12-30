@@ -7,6 +7,9 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 ### Fixed
 
 - Keep the account model catalog advisory lock held until Apply finishes, even if the request is cancelled, so a retry is not rejected as a catalog conflict.
+- Keep Gemini thought parts out of Chat Completions `content` and emit them as `reasoning_content`, including streamed replies.
+- Map Gemini and Antigravity content-filter finish reasons to Anthropic `refusal` and Chat Completions `content_filter`, and fail empty `MALFORMED_FUNCTION_CALL` replies instead of reporting a successful stop.
+- Honor upstream `Retry-After` and OpenAI `x-ratelimit-reset-*` headers when cooling down a rate-limited account, including Gemini API-key 429s that previously waited until the daily reset.
 
 ## 0.3.51 - 2026-12-30
 

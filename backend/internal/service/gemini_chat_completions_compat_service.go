@@ -471,7 +471,11 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsNonStreamingResponseF
 
 	chatResp, usage, err := geminiResponseToChatCompletions(geminiResp, originalModel, respBody, nil)
 	if err != nil {
-		return nil, s.writeChatCompletionsError(c, http.StatusBadGateway, "upstream_error", "Failed to parse upstream response")
+		message := "Failed to parse upstream response"
+		if strings.Contains(err.Error(), "MALFORMED_FUNCTION_CALL") {
+			message = err.Error()
+		}
+		return usage, s.writeChatCompletionsError(c, http.StatusBadGateway, "upstream_error", message)
 	}
 
 	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
@@ -489,6 +493,9 @@ func geminiResponseToChatCompletions(
 		return nil, nil, err
 	}
 	claudeRespMap, usage := convertGeminiToClaudeMessage(geminiResp, originalModel, rawData, true)
+	if err := geminiMalformedEmptyReplyError(geminiResp, claudeRespMap); err != nil {
+		return nil, usage, err
+	}
 	if usageOverride != nil && (usageOverride.InputTokens > 0 || usageOverride.OutputTokens > 0 || usageOverride.CacheReadInputTokens > 0) {
 		usage = usageOverride
 		if usageMap, ok := claudeRespMap["usage"].(map[string]any); ok {
@@ -586,10 +593,12 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 	hasUsage := false
 	finishReason := ""
 	sawToolUse := false
+	sawVisibleContent := false
 	nextBlockIndex := 0
 	openBlockIndex := -1
 	openBlockType := ""
 	seenText := ""
+	seenThinking := ""
 	openToolIndex := -1
 	openToolName := ""
 	openToolID := ""
@@ -640,6 +649,8 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 						}
 						if fr := extractGeminiFinishReason(geminiResp); fr != "" {
 							finishReason = fr
+						} else if blockReason := apicompat.GeminiPromptBlockReason(geminiResp); blockReason != "" {
+							finishReason = blockReason
 						}
 						if u := extractGeminiUsage(rawBytes); u != nil {
 							usage = *u
@@ -653,36 +664,45 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 										return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs}, context.Canceled
 									}
 								}
-								delta, newSeen := computeGeminiTextDelta(seenText, text)
-								seenText = newSeen
+								thought, _ := part["thought"].(bool)
+								kind, seen := "text", &seenText
+								deltaType := "text_delta"
+								if thought {
+									kind, seen = "thinking", &seenThinking
+									deltaType = "thinking_delta"
+								}
+								delta, newSeen := computeGeminiTextDelta(*seen, text)
+								*seen = newSeen
 								if delta == "" {
 									continue
 								}
-								if openBlockType != "text" {
+								if openBlockType != kind {
 									if closeOpenBlock() {
 										return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs}, context.Canceled
 									}
 									idx := nextBlockIndex
 									nextBlockIndex++
 									openBlockIndex = idx
-									openBlockType = "text"
+									openBlockType = kind
+									block := &apicompat.AnthropicContentBlock{Type: kind}
 									if emitAnthropicEvent(&apicompat.AnthropicStreamEvent{
-										Type:  "content_block_start",
-										Index: &idx,
-										ContentBlock: &apicompat.AnthropicContentBlock{
-											Type: "text",
-											Text: "",
-										},
+										Type:         "content_block_start",
+										Index:        &idx,
+										ContentBlock: block,
 									}) {
 										return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs}, context.Canceled
 									}
 								}
+								deltaEvent := &apicompat.AnthropicDelta{Type: deltaType}
+								if thought {
+									deltaEvent.Thinking = delta
+								} else {
+									deltaEvent.Text = delta
+									sawVisibleContent = true
+								}
 								if emitAnthropicEvent(&apicompat.AnthropicStreamEvent{
-									Type: "content_block_delta",
-									Delta: &apicompat.AnthropicDelta{
-										Type: "text_delta",
-										Text: delta,
-									},
+									Type:  "content_block_delta",
+									Delta: deltaEvent,
 								}) {
 									return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs}, context.Canceled
 								}
@@ -719,6 +739,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 									openToolName = name
 									openToolID = geminiFunctionCallID(fc)
 									sawToolUse = true
+									sawVisibleContent = true
 									if emitAnthropicEvent(&apicompat.AnthropicStreamEvent{
 										Type:  "content_block_start",
 										Index: &idx,
@@ -782,11 +803,13 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 	if closeOpenTool() {
 		return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs}, nil
 	}
-
-	stopReason := mapGeminiFinishReasonToClaudeStopReason(finishReason)
-	if sawToolUse {
-		stopReason = "tool_use"
+	if apicompat.GeminiMalformedFunctionCallWithoutContent(finishReason, sawVisibleContent) {
+		writeSSE(c.Writer, "error", map[string]any{"error": map[string]any{"type": "upstream_error", "message": "upstream returned MALFORMED_FUNCTION_CALL"}})
+		flusher.Flush()
+		return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs}, errors.New("upstream returned MALFORMED_FUNCTION_CALL")
 	}
+
+	stopReason := apicompat.GeminiMessagesStopReason(finishReason, sawToolUse)
 	anthState.InputTokens = usage.InputTokens
 	anthState.CacheReadInputTokens = usage.CacheReadInputTokens
 	if emitAnthropicEvent(&apicompat.AnthropicStreamEvent{

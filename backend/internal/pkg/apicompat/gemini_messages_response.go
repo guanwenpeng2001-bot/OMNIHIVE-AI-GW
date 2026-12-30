@@ -57,10 +57,11 @@ func GeminiToMessages(geminiResp map[string]any, model, messageID string, includ
 		}
 	}
 
-	stopReason := GeminiFinishReasonToMessagesStopReason(GeminiFinishReason(geminiResp))
-	if sawToolUse {
-		stopReason = "tool_use"
+	finishReason := GeminiFinishReason(geminiResp)
+	if finishReason == "" {
+		finishReason = GeminiPromptBlockReason(geminiResp)
 	}
+	stopReason := GeminiMessagesStopReason(finishReason, sawToolUse)
 
 	return map[string]any{
 		"id":            messageID,
@@ -72,6 +73,13 @@ func GeminiToMessages(geminiResp map[string]any, model, messageID string, includ
 		"stop_sequence": nil,
 		"usage":         usage,
 	}
+}
+
+// GeminiMessagesHaveVisibleOutput reports whether converted Messages content
+// includes assistant text or a tool call. Thinking-only replies do not count.
+func GeminiMessagesHaveVisibleOutput(claudeResp map[string]any) bool {
+	blocks, _ := claudeResp["content"].([]any)
+	return geminiContentBlocksHaveVisibleOutput(blocks)
 }
 
 func IsGeminiInlineImageMIMEType(mimeType string) bool {
@@ -102,13 +110,65 @@ func GeminiFinishReason(geminiResp map[string]any) string {
 	return ""
 }
 
+// GeminiPromptBlockReason returns promptFeedback.blockReason when the prompt
+// was rejected before generation.
+func GeminiPromptBlockReason(geminiResp map[string]any) string {
+	feedback, _ := geminiResp["promptFeedback"].(map[string]any)
+	if feedback == nil {
+		return ""
+	}
+	reason, _ := feedback["blockReason"].(string)
+	return strings.TrimSpace(reason)
+}
+
 func GeminiFinishReasonToMessagesStopReason(finishReason string) string {
 	switch strings.ToUpper(strings.TrimSpace(finishReason)) {
 	case "MAX_TOKENS":
 		return "max_tokens"
-	case "STOP":
+	case "STOP", "":
 		return "end_turn"
+	case "SAFETY", "RECITATION", "LANGUAGE", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII",
+		"IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION":
+		return "refusal"
 	default:
 		return "end_turn"
 	}
+}
+
+// GeminiMessagesStopReason maps a Gemini finish or prompt-block reason onto an
+// Anthropic stop_reason. Content-filter refusals win over tool_use so clients
+// do not continue a blocked turn as a successful tool call.
+func GeminiMessagesStopReason(finishReason string, sawToolUse bool) string {
+	stopReason := GeminiFinishReasonToMessagesStopReason(finishReason)
+	if stopReason == "refusal" {
+		return stopReason
+	}
+	if sawToolUse {
+		return "tool_use"
+	}
+	return stopReason
+}
+
+// GeminiMalformedFunctionCallWithoutContent reports an empty invalid tool-call
+// finish. Retrying another account is useful; reporting end_turn is not.
+func GeminiMalformedFunctionCallWithoutContent(finishReason string, sawVisibleContent bool) bool {
+	return strings.EqualFold(strings.TrimSpace(finishReason), "MALFORMED_FUNCTION_CALL") && !sawVisibleContent
+}
+
+func geminiContentBlocksHaveVisibleOutput(blocks []any) bool {
+	for _, block := range blocks {
+		item, ok := block.(map[string]any)
+		if !ok {
+			continue
+		}
+		switch item["type"] {
+		case "text":
+			if text, _ := item["text"].(string); strings.TrimSpace(text) != "" {
+				return true
+			}
+		case "tool_use":
+			return true
+		}
+	}
+	return false
 }
