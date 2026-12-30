@@ -1098,3 +1098,24 @@ func TestChatCompletionsHeartbeatOnlyOutputStillFailovers(t *testing.T) {
 	action := fs.handleHTTPFailure(c, nil, account, before, &service.UpstreamFailoverError{StatusCode: http.StatusBadGateway})
 	require.Equal(t, FailoverContinue, action)
 }
+
+func TestGeminiNativeSemanticOutputStopsFailover(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse", nil)
+	cleanup := installAttemptBudget(c)
+	defer cleanup()
+	c.Header("Content-Type", "text/event-stream")
+	c.Writer.WriteHeaderNow()
+	before := c.Writer.Size()
+	_, err := c.Writer.WriteString("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello\"}]}}]}\n\n")
+	require.NoError(t, err)
+	c.Writer.Flush()
+	require.False(t, gatewayStreamHasOnlyHeartbeats(c))
+
+	fs := NewFailoverState(2, false)
+	account := &service.Account{ID: 12, Platform: service.PlatformGemini}
+	action := fs.handleHTTPFailure(c, nil, account, before, &service.UpstreamFailoverError{StatusCode: http.StatusBadGateway})
+	require.Equal(t, FailoverExhausted, action)
+}

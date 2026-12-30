@@ -3484,6 +3484,31 @@ data: {"type":"response.failed","error":{"message":"This content was flagged"}}
 		require.False(t, reported)
 	})
 
+	t.Run("heartbeat-only snapshot still needs fallback", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, EndpointChatCompletions, nil)
+		c.Header("Content-Type", "text/event-stream")
+		c.Writer.WriteHeaderNow()
+		_, _ = c.Writer.WriteString(":\n\n")
+		c.Writer.Flush()
+		c.Set("openai_stream_keepalive_bytes", len(":\n\n"))
+		before := service.OpenAICompactKeepaliveAdjustedWrittenSize(c)
+		require.Equal(t, -1, before)
+
+		reported := openAIForwardErrorAlreadyCommunicated(c, before, errors.New("upstream response failed: This content was flagged"))
+		require.False(t, reported)
+
+		rawBefore := c.Writer.Size()
+		require.Greater(t, rawBefore, 0)
+		_, _ = c.Writer.WriteString(":\n\n")
+		c.Writer.Flush()
+		c.Set("openai_stream_keepalive_bytes", 2*len(":\n\n"))
+		require.Equal(t, -1, service.OpenAICompactKeepaliveAdjustedWrittenSize(c))
+		require.True(t, openAIForwardErrorAlreadyCommunicated(c, rawBefore, errors.New("upstream response failed: This content was flagged")))
+		require.False(t, openAIForwardErrorAlreadyCommunicated(c, before, errors.New("upstream response failed: This content was flagged")))
+	})
+
 	// H-2: cyber_policy 命中且响应已写出时，即便 err 前缀不在白名单（非流式 400 cyber
 	// 返回 "openai cyber_policy:"、透传账号返回 "upstream error:"），也须判定已透传，避免
 	// ensureForwardErrorResponse 在已写出的完整响应尾部追加 SSE 污染响应体。

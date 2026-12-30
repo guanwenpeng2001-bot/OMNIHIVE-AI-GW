@@ -53,49 +53,87 @@ func (body *tpmFailureBody) Close() error {
 	})
 	return body.ReadCloser.Close()
 }
+func parseTPMUsageInt(value gjson.Result, required bool) (int64, bool) {
+	if !value.Exists() {
+		return 0, !required
+	}
+	if value.Type != gjson.Number {
+		return 0, false
+	}
+	quantity, err := strconv.ParseInt(value.Raw, 10, 64)
+	return quantity, err == nil && quantity >= 0
+}
+
+func firstTPMUsageField(obj gjson.Result, paths []string) gjson.Result {
+	for _, path := range paths {
+		if value := obj.Get(path); value.Exists() {
+			return value
+		}
+	}
+	return gjson.Result{}
+}
+
+func normalizedGeminiTPMUsage(usage gjson.Result) (UsageTokens, bool) {
+	prompt, promptOK := parseTPMUsageInt(usage.Get("promptTokenCount"), false)
+	candidates, candidatesOK := parseTPMUsageInt(usage.Get("candidatesTokenCount"), false)
+	cached, cachedOK := parseTPMUsageInt(usage.Get("cachedContentTokenCount"), false)
+	thoughts, thoughtsOK := parseTPMUsageInt(usage.Get("thoughtsTokenCount"), false)
+	if !promptOK || !candidatesOK || !cachedOK || !thoughtsOK {
+		return UsageTokens{}, false
+	}
+	if cached > prompt {
+		return UsageTokens{}, false
+	}
+	quantities := UsageTokens{
+		InputTokens:     int(prompt - cached),
+		OutputTokens:    int(candidates + thoughts),
+		CacheReadTokens: int(cached),
+	}
+	_, err := TPMUsageTokens(quantities)
+	return quantities, err == nil
+}
+
 func normalizedTPMFailureUsage(payload []byte) (UsageTokens, bool) {
 	if !json.Valid(payload) {
 		return UsageTokens{}, false
+	}
+	if gemini := gjson.GetBytes(payload, "usageMetadata"); gemini.Exists() {
+		return normalizedGeminiTPMUsage(gemini)
 	}
 	usage := gjson.GetBytes(payload, "usage")
 	if !usage.Exists() {
 		usage = gjson.GetBytes(payload, "response.usage")
 	}
+	if !usage.Exists() {
+		if gemini := gjson.GetBytes(payload, "response.usageMetadata"); gemini.Exists() {
+			return normalizedGeminiTPMUsage(gemini)
+		}
+		return UsageTokens{}, false
+	}
 	input, output := usage.Get("input_tokens"), usage.Get("output_tokens")
-	cached, created := usage.Get("cache_read_input_tokens"), usage.Get("cache_creation_input_tokens")
-	inclusive := false
+	cached := firstTPMUsageField(usage, openAIReadCounterPaths)
+	created := firstTPMUsageField(usage, openAIWriteCounterPaths)
+	inclusive := usage.Get("prompt_tokens").Exists() ||
+		usage.Get("prompt_tokens_details").Exists() ||
+		usage.Get("input_tokens_details").Exists()
 	if usage.Get("prompt_tokens").Exists() {
 		input = usage.Get("prompt_tokens")
 		output = usage.Get("completion_tokens")
-		cached = usage.Get("prompt_tokens_details.cached_tokens")
-		inclusive = true
 	}
-	if detail := usage.Get("input_tokens_details.cached_tokens"); detail.Exists() {
-		cached = detail
-		inclusive = true
-	}
-	parse := func(value gjson.Result, required bool) (int64, bool) {
-		if !value.Exists() {
-			return 0, !required
-		}
-		if value.Type != gjson.Number {
-			return 0, false
-		}
-		quantity, err := strconv.ParseInt(value.Raw, 10, 64)
-		return quantity, err == nil && quantity >= 0
-	}
-	inputCount, inputOK := parse(input, true)
-	outputCount, outputOK := parse(output, true)
-	cacheCount, cacheOK := parse(cached, false)
-	createCount, createOK := parse(created, false)
+	inputCount, inputOK := parseTPMUsageInt(input, true)
+	outputCount, outputOK := parseTPMUsageInt(output, true)
+	cacheCount, cacheOK := parseTPMUsageInt(cached, false)
+	createCount, createOK := parseTPMUsageInt(created, false)
 	if !inputOK || !outputOK || !cacheOK || !createOK {
 		return UsageTokens{}, false
 	}
 	if inclusive {
-		if cacheCount > inputCount {
-			return UsageTokens{}, false
+		cachedAndCreated := cacheCount + createCount
+		if cachedAndCreated < cacheCount || cachedAndCreated > inputCount {
+			inputCount = 0
+		} else {
+			inputCount -= cachedAndCreated
 		}
-		inputCount -= cacheCount
 	}
 	quantities := UsageTokens{InputTokens: int(inputCount), OutputTokens: int(outputCount), CacheReadTokens: int(cacheCount), CacheCreationTokens: int(createCount)}
 	_, err := TPMUsageTokens(quantities)

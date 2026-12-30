@@ -589,6 +589,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			requestCtx = service.WithAccountSwitchCount(requestCtx, fs.SwitchCount, h.metadataBridgeEnabled())
 		}
 		sessionGroupID := derefGroupID(apiKey.GroupID)
+		writerSizeBeforeForward := c.Writer.Size()
 		if account.Platform == service.PlatformAntigravity && account.Type != service.AccountTypeAPIKey {
 			result, err = h.antigravityGatewayService.ForwardGemini(
 				requestCtx,
@@ -613,7 +614,10 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			}
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
-				failoverAction := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
+				// Heartbeat comments and JSON whitespace are not semantic output, so
+				// native Gemini must keep the same failover window as Messages.
+				failoverAction := fs.handleHTTPFailure(c, h.gatewayService, account, writerSizeBeforeForward, failoverErr)
+				streamStarted = streamStarted || streamTransportCommitted(c)
 				switch failoverAction {
 				case FailoverContinue:
 					continue
@@ -721,10 +725,19 @@ func parseGeminiModelAction(rest string) (model string, action string, err error
 	return "", "", &pathParseError{"invalid model action path"}
 }
 
+func writeGeminiFailoverExhaustedError(c *gin.Context, status int, message string) {
+	if streamTransportCommitted(c) {
+		service.MarkOpsStreamError(c, "upstream_error", message, status)
+		writeGatewayStreamTerminal(c, status, "upstream_error", "", message)
+		return
+	}
+	googleError(c, status, message)
+}
+
 func (h *GatewayHandler) handleGeminiFailoverExhausted(c *gin.Context, failoverErr *service.UpstreamFailoverError) {
 	service.SelectOpsFailover(c, failoverErr)
 	if failoverErr != nil && failoverErr.Reason == service.ModelBindingRejectedReason {
-		googleError(c, failoverErr.ClientStatusCode, failoverErr.ClientMessage)
+		writeGeminiFailoverExhaustedError(c, failoverErr.ClientStatusCode, failoverErr.ClientMessage)
 		return
 	}
 	if failoverErr != nil && failoverErr.Reason == service.LanePricingUnavailableReason {
@@ -736,7 +749,7 @@ func (h *GatewayHandler) handleGeminiFailoverExhausted(c *gin.Context, failoverE
 		if msg == "" {
 			msg = "No applicable pricing is available for this model"
 		}
-		googleError(c, status, msg)
+		writeGeminiFailoverExhaustedError(c, status, msg)
 		return
 	}
 	if failoverErr != nil && failoverErr.Reason == service.LaneBudgetExceededReason {
@@ -748,14 +761,14 @@ func (h *GatewayHandler) handleGeminiFailoverExhausted(c *gin.Context, failoverE
 		if msg == "" {
 			msg = "Request budget check unavailable"
 		}
-		googleError(c, status, msg)
+		writeGeminiFailoverExhaustedError(c, status, msg)
 		return
 	}
-	if writeExhaustedGatewayTPM(c, failoverErr, false) {
+	if writeExhaustedGatewayTPM(c, failoverErr, streamTransportCommitted(c)) {
 		return
 	}
 	if failoverErr == nil {
-		googleError(c, http.StatusBadGateway, "Upstream request failed")
+		writeGeminiFailoverExhaustedError(c, http.StatusBadGateway, "Upstream request failed")
 		return
 	}
 
@@ -783,7 +796,7 @@ func (h *GatewayHandler) handleGeminiFailoverExhausted(c *gin.Context, failoverE
 				c.Set(service.OpsSkipPassthroughKey, true)
 			}
 
-			googleError(c, respCode, msg)
+			writeGeminiFailoverExhaustedError(c, respCode, msg)
 			return
 		}
 	}
@@ -794,7 +807,7 @@ func (h *GatewayHandler) handleGeminiFailoverExhausted(c *gin.Context, failoverE
 
 	// 使用默认的错误映射
 	status, message := mapGeminiUpstreamError(statusCode)
-	googleError(c, status, message)
+	writeGeminiFailoverExhaustedError(c, status, message)
 }
 
 func mapGeminiUpstreamError(statusCode int) (int, string) {
