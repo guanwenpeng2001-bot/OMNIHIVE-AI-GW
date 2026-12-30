@@ -4,6 +4,8 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.57 - 2026-12-31
+
 ### Fixed
 
 - Keep Claude OAuth account fingerprints on Claude Code identities so a first request from curl or another SDK no longer persists that client's User-Agent and Stainless headers.
