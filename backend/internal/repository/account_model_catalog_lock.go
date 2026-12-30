@@ -40,12 +40,21 @@ func upgradeLegacyCatalogBeforeCredentials(ctx context.Context, client *dbent.Cl
 
 // Hold a transaction-scoped advisory lock through discovery and commit. It is
 // released even if the process exits; no lease can expire during an upstream call.
+// The lock transaction is detached from caller cancellation so a timed-out Apply
+// cannot return while PostgreSQL still holds the advisory lock.
 func (r *accountRepository) TryLockAccountModelCatalog(ctx context.Context, id int64) (func(), error) {
-	tx, err := r.client.Tx(ctx)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	lockCtx := context.WithoutCancel(ctx)
+	tx, err := r.client.Tx(lockCtx)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT pg_try_advisory_xact_lock(hashtextextended('account_model_catalog:' || $1::text, 0))", id)
+	rows, err := tx.QueryContext(lockCtx, "SELECT pg_try_advisory_xact_lock(hashtextextended('account_model_catalog:' || $1::text, 0))", id)
 	if err != nil {
 		_ = tx.Rollback()
 		return nil, err

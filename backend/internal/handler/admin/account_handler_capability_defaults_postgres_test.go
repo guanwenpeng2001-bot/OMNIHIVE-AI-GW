@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,11 +20,11 @@ import (
 
 type capabilityPoolUpstream struct {
 	entered chan int64
-	block   bool
+	block   atomic.Bool
 }
 
 func (u *capabilityPoolUpstream) Do(req *http.Request, _ string, id int64, _ int) (*http.Response, error) {
-	if u.block {
+	if u.block.Load() {
 		select {
 		case u.entered <- id:
 		case <-req.Context().Done():
@@ -53,7 +54,8 @@ func TestAccountModelCatalogApplyPostgresPoolBudget(t *testing.T) {
 				accounts[i], err = repo.GetByID(context.Background(), row.ID)
 				require.NoError(t, err)
 			}
-			upstream := &capabilityPoolUpstream{entered: make(chan int64, 2), block: true}
+			upstream := &capabilityPoolUpstream{entered: make(chan int64, 2)}
+			upstream.block.Store(true)
 			cfg := &config.Config{}
 			cfg.Database.MaxOpenConns = size
 			svc := service.NewAccountTestService(repo, nil, nil, nil, nil, upstream, cfg, nil)
@@ -91,7 +93,7 @@ func TestAccountModelCatalogApplyPostgresPoolBudget(t *testing.T) {
 			}
 			require.Eventually(t, func() bool { return db.Stats().InUse == 0 }, time.Second, 10*time.Millisecond)
 			require.NoError(t, db.PingContext(context.Background()))
-			upstream.block = false
+			upstream.block.Store(false)
 			// Reuse the same service: permits and advisory locks must both be released.
 			for _, account := range accounts {
 				go func(a *service.Account) {

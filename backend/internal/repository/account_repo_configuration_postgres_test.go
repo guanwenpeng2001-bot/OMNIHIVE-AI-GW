@@ -331,11 +331,23 @@ func TestAccountConfigurationPostgres(t *testing.T) {
 		require.NoError(t, repo.CommitAccountModelCatalog(commitCtx, account.ID, account.ModelCatalogBaseline(), nil, account.ModelCatalogState(), nil, false))
 		require.Equal(t, 1, db.Stats().InUse, "CAS released its second connection while discovery lock remains held")
 		cancel()
+		_, err = repo.TryLockAccountModelCatalog(ctx, account.ID)
+		require.ErrorIs(t, err, service.ErrAccountModelCatalogConflict, "caller cancellation must not drop the discovery lock")
 		release()
 		require.Eventually(t, func() bool { return db.Stats().InUse == 0 }, time.Second, 10*time.Millisecond)
 		again, err := repo.TryLockAccountModelCatalog(ctx, account.ID)
 		require.NoError(t, err)
 		again()
+		for range 50 {
+			lockCtx, cancel := context.WithCancel(ctx)
+			release, err := repo.TryLockAccountModelCatalog(lockCtx, account.ID)
+			require.NoError(t, err)
+			cancel()
+			release()
+			again, err := repo.TryLockAccountModelCatalog(ctx, account.ID)
+			require.NoError(t, err)
+			again()
+		}
 	})
 	t.Run("allowlist_concurrent_admins_have_one_winner", func(t *testing.T) {
 		account := create(t)
