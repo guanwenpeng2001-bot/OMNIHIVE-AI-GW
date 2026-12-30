@@ -4,6 +4,8 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.52 - 2026-12-30
+
 ### Fixed
 
 - Keep the account model catalog advisory lock held until Apply finishes, even if the request is cancelled, so a retry is not rejected as a catalog conflict.
