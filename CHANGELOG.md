@@ -4,6 +4,13 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+### Fixed
+
+- Strip the Claude Code `[1m]` model suffix on OpenAI-compatible `/v1/messages` so leaked long-context selectors no longer miss mappings or fail upstream.
+- Keep Responses refusal explanations on Chat Completions `refusal` fields and Messages `stop_reason=refusal`, including streamed snapshot-only refusals.
+- Preserve known upstream HTTP 400 error codes on Messages responses, such as `unsupported_parameter` and `invalid_function_parameters`.
+- Count Gemini `fileData` image outputs and treat mirrored `inlineData`/`fileData` parts as one billable image.
+
 ## 0.3.54 - 2026-12-31
 
 ### Fixed

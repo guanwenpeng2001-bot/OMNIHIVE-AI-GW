@@ -23,6 +23,7 @@ func ResponsesToAnthropic(resp *ResponsesResponse, model string) *AnthropicRespo
 	}
 
 	var blocks []AnthropicContentBlock
+	var refused bool
 
 	for _, item := range resp.Output {
 		switch item.Type {
@@ -45,10 +46,11 @@ func ResponsesToAnthropic(resp *ResponsesResponse, model string) *AnthropicRespo
 			}
 		case "message":
 			for _, part := range item.Content {
-				if part.Type == "output_text" && part.Text != "" {
+				refused = refused || part.Type == "refusal"
+				if text := anthropicMessageText(part); text != "" {
 					blocks = append(blocks, AnthropicContentBlock{
 						Type: "text",
-						Text: part.Text,
+						Text: text,
 					})
 				}
 			}
@@ -86,7 +88,7 @@ func ResponsesToAnthropic(resp *ResponsesResponse, model string) *AnthropicRespo
 	}
 	out.Content = blocks
 
-	out.StopReason = AnthropicStopReasonPtr(responsesStatusToAnthropicStopReason(resp.Status, resp.IncompleteDetails, blocks))
+	out.StopReason = AnthropicStopReasonPtr(responsesStatusToAnthropicStopReason(resp.Status, resp.IncompleteDetails, blocks, refused))
 
 	if resp.Usage != nil {
 		out.Usage = anthropicUsageFromResponsesUsage(resp.Usage)
@@ -118,21 +120,51 @@ func anthropicUsageFromResponsesUsage(usage *ResponsesUsage) AnthropicUsage {
 	}
 }
 
-func responsesStatusToAnthropicStopReason(status string, details *ResponsesIncompleteDetails, blocks []AnthropicContentBlock) string {
-	switch status {
-	case "incomplete":
-		if details != nil && details.Reason == "max_output_tokens" {
-			return "max_tokens"
-		}
-		return "end_turn"
-	case "completed":
-		if containsAnthropicToolUseBlock(blocks) {
-			return "tool_use"
-		}
-		return "end_turn"
-	default:
-		return "end_turn"
+// Messages has no separate refusal content block. Preserve the explanation as
+// visible text and signal the refusal in stop_reason.
+func responseHasRefusal(resp *ResponsesResponse) bool {
+	if resp == nil {
+		return false
 	}
+	for _, item := range resp.Output {
+		if item.Type != "message" {
+			continue
+		}
+		for _, part := range item.Content {
+			if part.Type == "refusal" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func anthropicMessageText(part ResponsesContentPart) string {
+	switch part.Type {
+	case "output_text":
+		return part.Text
+	case "refusal":
+		return responsesRefusalText(part)
+	}
+	return ""
+}
+
+func responsesStatusToAnthropicStopReason(status string, details *ResponsesIncompleteDetails, blocks []AnthropicContentBlock, refused bool) string {
+	if status == "incomplete" && details != nil {
+		switch details.Reason {
+		case "max_output_tokens":
+			return "max_tokens"
+		case "content_filter":
+			return "refusal"
+		}
+	}
+	if refused {
+		return "refusal"
+	}
+	if status == "completed" && containsAnthropicToolUseBlock(blocks) {
+		return "tool_use"
+	}
+	return "end_turn"
 }
 
 func containsAnthropicToolUseBlock(blocks []AnthropicContentBlock) bool {
@@ -192,6 +224,7 @@ type ResponsesEventToAnthropicState struct {
 	// emitted as signature_delta before the thinking block is closed.
 	PendingThinkingSignature string
 	HasToolCall              bool
+	refused                  bool
 
 	// OutputIndexToBlockIdx maps Responses output_index → Anthropic content block index.
 	OutputIndexToBlockIdx map[int]int
@@ -238,17 +271,31 @@ func ResponsesEventToAnthropicEvents(
 		return resToAnthHandleCreated(evt, state)
 	case "response.output_item.added":
 		return resToAnthHandleOutputItemAdded(evt, state)
-	case "response.output_text.delta":
+	case "response.output_text.delta", "response.refusal.delta":
 		return resToAnthHandleTextDelta(evt, state)
 	case "response.content_part.done":
-		if evt.Part == nil || evt.Part.Type != "output_text" {
+		if evt.Part == nil {
 			return nil
 		}
 		copy := *evt
-		copy.Text = evt.Part.Text
+		switch evt.Part.Type {
+		case "output_text":
+			copy.Text = evt.Part.Text
+		case "refusal":
+			copy.Type = "response.refusal.done"
+			copy.Text = responsesRefusalText(*evt.Part)
+		default:
+			return nil
+		}
 		return resToAnthHandleTextDone(&copy, state)
 	case "response.output_text.done":
 		return resToAnthHandleTextDone(evt, state)
+	case "response.refusal.done":
+		copy := *evt
+		if copy.Text == "" {
+			copy.Text = copy.Refusal
+		}
+		return resToAnthHandleTextDone(&copy, state)
 	case "response.function_call_arguments.delta",
 		// custom/freeform 工具的输入增量与 function_call 参数增量同形。
 		"response.custom_tool_call_input.delta":
@@ -286,7 +333,9 @@ func FinalizeResponsesAnthropicStream(state *ResponsesEventToAnthropicState) []A
 	events = append(events, closeCurrentBlock(state)...)
 
 	stopReason := "end_turn"
-	if state.HasToolCall {
+	if state.refused {
+		stopReason = "refusal"
+	} else if state.HasToolCall {
 		stopReason = "tool_use"
 	}
 
@@ -416,6 +465,9 @@ func resToAnthHandleOutputItemAdded(evt *ResponsesStreamEvent, state *ResponsesE
 }
 
 func resToAnthHandleTextDelta(evt *ResponsesStreamEvent, state *ResponsesEventToAnthropicState) []AnthropicStreamEvent {
+	if evt.Type == "response.refusal.delta" {
+		state.refused = true
+	}
 	return resToAnthEmitText(state.textTracker.delta(evt), state)
 }
 
@@ -478,6 +530,9 @@ func resToAnthHandleTextDone(evt *ResponsesStreamEvent, state *ResponsesEventToA
 		return resToAnthHandleBlockDone(state)
 	}
 
+	if evt.Type == "response.refusal.done" {
+		state.refused = true
+	}
 	events := resToAnthRecoverText(evt.Text, resToAnthTextPartOf(evt), state)
 	return append(events, resToAnthHandleBlockDone(state)...)
 }
@@ -609,8 +664,13 @@ func resToAnthHandleOutputItemDone(evt *ResponsesStreamEvent, state *ResponsesEv
 	if evt.Item.Type == "message" {
 		var events []AnthropicStreamEvent
 		for index, part := range evt.Item.Content {
-			if part.Type == "output_text" {
+			switch part.Type {
+			case "output_text":
 				text := state.textTracker.recover(evt.OutputIndex, index, evt.Item.ID, part.Text)
+				events = append(events, resToAnthEmitText(text, state)...)
+			case "refusal":
+				state.refused = true
+				text := state.textTracker.recover(evt.OutputIndex, index, evt.Item.ID, responsesRefusalText(part))
 				events = append(events, resToAnthEmitText(text, state)...)
 			}
 		}
@@ -699,6 +759,13 @@ func resToAnthRecoverTerminalText(evt *ResponsesStreamEvent, state *ResponsesEve
 	state.textTracker.terminalText(evt.Response, func(text string) {
 		events = append(events, resToAnthEmitText(text, state)...)
 	})
+	state.textTracker.terminalRefusal(evt.Response, func(text string) {
+		state.refused = true
+		events = append(events, resToAnthEmitText(text, state)...)
+	})
+	if responseHasRefusal(evt.Response) {
+		state.refused = true
+	}
 	if len(events) > 0 {
 		events = append(events, closeCurrentBlock(state)...)
 	}
@@ -730,15 +797,18 @@ func resToAnthHandleCompleted(evt *ResponsesStreamEvent, state *ResponsesEventTo
 			state.CacheReadInputTokens = usage.CacheReadInputTokens
 			state.CacheCreationInputTokens = usage.CacheCreationInputTokens
 		}
-		switch evt.Response.Status {
-		case "incomplete":
-			if evt.Response.IncompleteDetails != nil && evt.Response.IncompleteDetails.Reason == "max_output_tokens" {
+		if evt.Response.Status == "incomplete" && evt.Response.IncompleteDetails != nil {
+			switch evt.Response.IncompleteDetails.Reason {
+			case "max_output_tokens":
 				stopReason = "max_tokens"
+			case "content_filter":
+				stopReason = "refusal"
 			}
-		case "completed":
-			if state.HasToolCall {
-				stopReason = "tool_use"
-			}
+		}
+		if state.refused {
+			stopReason = "refusal"
+		} else if evt.Response.Status == "completed" && state.HasToolCall && stopReason != "max_tokens" {
+			stopReason = "tool_use"
 		}
 	}
 
