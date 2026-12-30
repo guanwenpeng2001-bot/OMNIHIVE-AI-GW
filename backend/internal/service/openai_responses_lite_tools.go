@@ -1,9 +1,12 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
+
+	"github.com/gin-gonic/gin"
 )
 
 type openAIResponsesLiteValidationError struct {
@@ -276,4 +279,31 @@ func normalizeOpenAIResponsesLitePayloadForAccount(body []byte, account *Account
 		return normalizeOpenAIResponsesLiteToolsPayload(body)
 	}
 	return normalizeOpenAIResponsesLiteParallelToolCallsPayload(body)
+}
+
+func openAIResponsesLiteRequested(c *gin.Context, account *Account) bool {
+	return c != nil && account != nil && account.IsOpenAI() && isOpenAIResponsesLiteHeader(c.GetHeader(responsesLiteHeader))
+}
+
+func normalizeOpenAIResponsesLiteIfRequested(c *gin.Context, account *Account, body []byte) ([]byte, error) {
+	if !openAIResponsesLiteRequested(c, account) {
+		return body, nil
+	}
+	liteBody, changed, err := normalizeOpenAIResponsesLitePayloadForAccount(body, account)
+	if err != nil {
+		return body, err
+	}
+	if changed {
+		return liteBody, nil
+	}
+	return body, nil
+}
+
+func openAIResponsesLiteErrorParam(err error) string {
+	param := "tools"
+	var validationErr *openAIResponsesLiteValidationError
+	if errors.As(err, &validationErr) && strings.TrimSpace(validationErr.param) != "" {
+		param = validationErr.param
+	}
+	return param
 }

@@ -58,7 +58,7 @@ func (s *GeminiMessagesCompatService) handleNativeJSONStreamingResponse(ctx *gin
 		reader := newUpstreamFrameReader(response.Body, defaultMaxLineSize, ctx.Request.Context(), 300*time.Second)
 		defer reader.Close()
 		if err := write([]byte("[")); err != nil {
-			return nil, err
+			return result, err
 		}
 		separator := ""
 		for reader.Scan() {
@@ -70,23 +70,23 @@ func (s *GeminiMessagesCompatService) handleNativeJSONStreamingResponse(ctx *gin
 			if oauth {
 				unwrapped, err := unwrapGeminiResponse(body)
 				if err != nil {
-					return nil, err
+					return result, err
 				}
 				body = unwrapped
 			}
 			if !json.Valid(body) {
-				return nil, errors.New("invalid upstream JSON stream")
+				return result, errors.New("invalid upstream JSON stream")
 			}
 			observe(body)
 			body, _ = sanitizeGoogleErrorPayload(body)
 			if err := write([]byte(separator + string(body))); err != nil {
-				return nil, err
+				return result, err
 			}
 			separator = ","
 			ctx.Writer.Flush()
 		}
 		if err := reader.Err(); err != nil {
-			return nil, err
+			return result, err
 		}
 		err := write([]byte("]"))
 		closed = err == nil
@@ -103,40 +103,40 @@ func (s *GeminiMessagesCompatService) handleNativeJSONStreamingResponse(ctx *gin
 	}
 	token, err := decoder.Token()
 	if err != nil {
-		return nil, err
+		return result, err
 	}
 	if token != json.Delim('[') {
-		return nil, errors.New("upstream JSON stream must be an array")
+		return result, errors.New("upstream JSON stream must be an array")
 	}
 	if err := flushParsed(); err != nil {
-		return nil, err
+		return result, err
 	}
 	for decoder.More() {
 		var body json.RawMessage
 		if err := decoder.Decode(&body); err != nil {
-			return nil, err
+			return result, err
 		}
 		observe(body)
 		if sanitized, changed := sanitizeGoogleErrorPayload(body); changed {
 			parsed := pending.Next(int(decoder.InputOffset() - consumed))
 			prefix := parsed[:len(parsed)-len(body)]
 			if err := write(prefix); err != nil {
-				return nil, err
+				return result, err
 			}
 			if err := write(sanitized); err != nil {
-				return nil, err
+				return result, err
 			}
 			consumed = decoder.InputOffset()
 		} else if err := flushParsed(); err != nil {
-			return nil, err
+			return result, err
 		}
 		ctx.Writer.Flush()
 	}
 	if _, err := decoder.Token(); err != nil {
-		return nil, err
+		return result, err
 	}
 	if err := flushParsed(); err != nil {
-		return nil, err
+		return result, err
 	}
 	closed = true
 	return result, nil
@@ -192,7 +192,7 @@ func (s *GeminiMessagesCompatService) handleNativeJSONAsSSE(ctx *gin.Context, re
 				finish()
 				return result, nil
 			}
-			return nil, err
+			return result, err
 		}
 		leading = prefix[0]
 		if !strings.ContainsRune(" \r\n\t", rune(leading)) {
@@ -238,22 +238,22 @@ func (s *GeminiMessagesCompatService) handleNativeJSONAsSSE(ctx *gin.Context, re
 	switch leading {
 	case '[':
 		if _, err := decoder.Token(); err != nil {
-			return nil, err
+			return result, err
 		}
 		for decoder.More() {
 			if err := emit(); err != nil {
-				return nil, err
+				return result, err
 			}
 		}
 		if _, err := decoder.Token(); err != nil {
-			return nil, err
+			return result, err
 		}
 	case '{', 'n':
 		if err := emit(); err != nil {
-			return nil, err
+			return result, err
 		}
 	default:
-		return nil, errors.New("invalid upstream JSON representation")
+		return result, errors.New("invalid upstream JSON representation")
 	}
 	finish()
 	return result, nil
