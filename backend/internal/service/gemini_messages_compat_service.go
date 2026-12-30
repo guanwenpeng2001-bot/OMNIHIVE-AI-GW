@@ -1023,6 +1023,9 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 				return nil, s.writeClaudeError(c, http.StatusBadGateway, "upstream_error", err.Error())
 			}
 			claudeResp, usageObj2 := convertGeminiToClaudeMessage(collected, originalModel, collectedBytes, false)
+			if err := geminiMalformedEmptyReplyError(collected, claudeResp); err != nil {
+				return nil, s.writeClaudeError(c, http.StatusBadGateway, "upstream_error", err.Error())
+			}
 			c.JSON(http.StatusOK, claudeResp)
 			usage = usageObj2
 			if usageObj != nil && (usageObj.InputTokens > 0 || usageObj.OutputTokens > 0) {
@@ -1996,6 +1999,9 @@ func (s *GeminiMessagesCompatService) handleNonStreamingResponse(c *gin.Context,
 		return nil, s.writeClaudeError(c, http.StatusBadGateway, "upstream_error", err.Error())
 	}
 	claudeResp, usage := convertGeminiToClaudeMessage(geminiResp, originalModel, unwrappedBody, false)
+	if err := geminiMalformedEmptyReplyError(geminiResp, claudeResp); err != nil {
+		return usage, s.writeClaudeError(c, http.StatusBadGateway, "upstream_error", err.Error())
+	}
 	c.JSON(http.StatusOK, claudeResp)
 
 	return usage, nil
@@ -2678,6 +2684,13 @@ func (s *GeminiMessagesCompatService) handleGeminiUpstreamError(ctx context.Cont
 
 	resetAt := ParseGeminiRateLimitResetTime(body)
 	if resetAt == nil {
+		if headerReset := ParseHTTPHeaderRetryAfterResetAt(headers); headerReset != nil {
+			resetTime := time.Unix(*headerReset, 0)
+			_ = s.accountRepo.SetRateLimited(ctx, account.ID, resetTime)
+			logger.LegacyPrintf("service.gemini_messages_compat", "[Gemini 429] Account %d rate limited until %v from Retry-After (oauth_type=%s, tier=%s)",
+				account.ID, resetTime, oauthType, tierID)
+			return
+		}
 		// 根据账号类型使用不同的默认重置时间
 		var ra time.Time
 		if isCodeAssist || oauthType == "google_one" {
@@ -2848,8 +2861,15 @@ func computeGeminiTextDelta(seen, incoming string) (delta, newSeen string) {
 	return apicompat.GeminiTextDelta(seen, incoming)
 }
 
-func mapGeminiFinishReasonToClaudeStopReason(finishReason string) string {
-	return apicompat.GeminiFinishReasonToMessagesStopReason(finishReason)
+func geminiMalformedEmptyReplyError(geminiResp, claudeResp map[string]any) error {
+	finishReason := extractGeminiFinishReason(geminiResp)
+	if finishReason == "" {
+		finishReason = apicompat.GeminiPromptBlockReason(geminiResp)
+	}
+	if apicompat.GeminiMalformedFunctionCallWithoutContent(finishReason, apicompat.GeminiMessagesHaveVisibleOutput(claudeResp)) {
+		return errors.New("upstream returned MALFORMED_FUNCTION_CALL") //nolint:staticcheck // ST1005: preserve a stable upstream error string.
+	}
+	return nil
 }
 
 func convertClaudeMessagesToGeminiGenerateContent(body []byte, profiles ...geminiToolIDProfile) ([]byte, error) {

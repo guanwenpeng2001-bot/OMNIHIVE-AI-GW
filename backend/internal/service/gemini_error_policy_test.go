@@ -606,6 +606,24 @@ func TestHandleGeminiUpstreamError_PoolMode429(t *testing.T) {
 	}
 }
 
+func TestHandleGeminiUpstreamError_RetryAfterBeatsDailyFallback(t *testing.T) {
+	repo := &rateLimit429AccountRepoStub{}
+	svc := &GeminiMessagesCompatService{accountRepo: repo}
+	account := &Account{
+		ID: 602, Platform: PlatformGemini, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "gemini-api-key"},
+	}
+	body := []byte(`{"error":{"code":429,"message":"You have exhausted your capacity on this model."}}`)
+
+	before := time.Now()
+	svc.handleGeminiUpstreamError(context.Background(), account, http.StatusTooManyRequests, http.Header{"Retry-After": []string{"45"}}, body)
+	after := time.Now()
+
+	require.Equal(t, 1, repo.rateLimitCalls)
+	require.WithinDuration(t, before.Add(45*time.Second), repo.lastRateLimitReset, 2*time.Second)
+	require.WithinDuration(t, after.Add(45*time.Second), repo.lastRateLimitReset, 2*time.Second)
+}
+
 // Vertex（service_account）429 响应带 google.rpc.RetryInfo 时，应按 retryDelay 冷却，
 // 而不是回退到 PST 午夜。
 func TestHandleGeminiUpstreamError_VertexRetryInfoUsesParsedDelay(t *testing.T) {

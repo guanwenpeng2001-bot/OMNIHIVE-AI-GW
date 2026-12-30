@@ -512,18 +512,21 @@ func chatMessageToAnthropicBlocks(message ChatMessage) []AnthropicContentBlock {
 // chatFinishReasonToAnthropicStopReason maps Chat Completions finish_reason to
 // Anthropic stop_reason.
 //
-//	"length"     → "max_tokens"
-//	"tool_calls" → "tool_use"
-//	other        → "end_turn" (or "tool_use" if tool_use blocks present)
-//
-// "stop", "content_filter", and unknown reasons all map to a completed response
-// in the double-conversion path, which then derives stop_reason from the blocks.
+//	"length"         → "max_tokens"
+//	"tool_calls"     → "tool_use"
+//	"content_filter" → "refusal" unless tool_use blocks are present
+//	other            → "end_turn" (or "tool_use" if tool_use blocks present)
 func chatFinishReasonToAnthropicStopReason(reason string, blocks []AnthropicContentBlock) string {
 	switch reason {
 	case "length":
 		return "max_tokens"
 	case "tool_calls":
 		return "tool_use"
+	case "content_filter":
+		if containsAnthropicToolUseBlock(blocks) {
+			return "tool_use"
+		}
+		return "refusal"
 	default:
 		if containsAnthropicToolUseBlock(blocks) {
 			return "tool_use"
@@ -964,6 +967,11 @@ func ccFinishReasonToAnthropicStopReason(reason string, hasToolCall bool) string
 			return "tool_use"
 		}
 		return "end_turn"
+	case "content_filter":
+		if hasToolCall {
+			return "tool_use"
+		}
+		return "refusal"
 	default:
 		if hasToolCall {
 			return "tool_use"

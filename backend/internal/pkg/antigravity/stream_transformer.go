@@ -43,6 +43,7 @@ type StreamingProcessor struct {
 	cacheReadTokens   int
 	imageOutputTokens int
 	hasContent        bool
+	visibleContent    bool
 }
 
 // NewStreamingProcessor 创建流式响应处理器
@@ -170,6 +171,8 @@ func (p *StreamingProcessor) ProcessLine(line string) []byte {
 		if p.finishReason == "MALFORMED_FUNCTION_CALL" {
 			log.Printf("[Antigravity] MALFORMED_FUNCTION_CALL detected in stream for model %s", p.originalModel)
 		}
+	} else if geminiResp.PromptFeedback != nil && strings.TrimSpace(geminiResp.PromptFeedback.BlockReason) != "" {
+		p.finishReason = geminiResp.PromptFeedback.BlockReason
 	}
 
 	return result.Bytes()
@@ -187,6 +190,15 @@ func (p *StreamingProcessor) Finish() ([]byte, *ClaudeUsage) {
 		return nil, &usage
 	}
 	p.messageStopSent = true
+	if strings.EqualFold(strings.TrimSpace(p.finishReason), "MALFORMED_FUNCTION_CALL") && !p.visibleContent {
+		return p.formatSSE("error", map[string]any{
+			"type": "error",
+			"error": map[string]any{
+				"type":    "api_error",
+				"message": ErrMalformedFunctionCall.Error(),
+			},
+		}), &usage
+	}
 	return p.emitFinish(), &usage
 }
 
@@ -332,6 +344,7 @@ func (p *StreamingProcessor) processText(text, signature string) []byte {
 
 	// 处理之前的 trailingSignature
 	p.hasContent = true
+	p.visibleContent = true
 	if p.trailingSignature != "" {
 		_, _ = result.Write(p.endBlock())
 		_, _ = result.Write(p.emitEmptyThinkingWithSignature(p.trailingSignature))
@@ -373,6 +386,7 @@ func (p *StreamingProcessor) processFunctionCall(fc *GeminiFunctionCall, signatu
 
 	p.usedTool = true
 	p.hasContent = true
+	p.visibleContent = true
 
 	toolID := fc.ID
 	if toolID == "" {
@@ -521,13 +535,7 @@ func (p *StreamingProcessor) emitFinish() []byte {
 		}
 	}
 
-	// 确定 stop_reason
-	stopReason := "end_turn"
-	if p.usedTool {
-		stopReason = "tool_use"
-	} else if p.finishReason == "MAX_TOKENS" {
-		stopReason = "max_tokens"
-	}
+	stopReason := antigravityClaudeStopReason(p.finishReason, p.usedTool)
 
 	deltaEvent := map[string]any{
 		"type": "message_delta",

@@ -3,12 +3,17 @@ package antigravity
 import (
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
 	"sync/atomic"
 	"time"
 )
+
+// ErrMalformedFunctionCall is returned when Gemini ends with
+// MALFORMED_FUNCTION_CALL and produced no visible text or tool call.
+var ErrMalformedFunctionCall = errors.New("upstream returned MALFORMED_FUNCTION_CALL")
 
 // TransformGeminiToClaude 将 Gemini 响应转换为 Claude 格式（非流式）
 func TransformGeminiToClaude(geminiResp []byte, originalModel string) ([]byte, *ClaudeUsage, error) {
@@ -23,7 +28,7 @@ func TransformGeminiToClaude(geminiResp []byte, originalModel string) ([]byte, *
 		v1Resp.Response = directResp
 		v1Resp.ResponseID = directResp.ResponseID
 		v1Resp.ModelVersion = directResp.ModelVersion
-	} else if len(v1Resp.Response.Candidates) == 0 {
+	} else if len(v1Resp.Response.Candidates) == 0 && v1Resp.Response.PromptFeedback == nil {
 		// 第一次解析成功但 candidates 为空，说明是直接的 GeminiResponse 格式
 		var directResp GeminiResponse
 		if err2 := json.Unmarshal(geminiResp, &directResp); err2 != nil {
@@ -37,6 +42,9 @@ func TransformGeminiToClaude(geminiResp []byte, originalModel string) ([]byte, *
 	// 使用处理器转换
 	processor := NewNonStreamingProcessor()
 	claudeResp := processor.Process(&v1Resp.Response, v1Resp.ResponseID, originalModel)
+	if malformedEmptyAntigravityReply(&v1Resp.Response, claudeResp) {
+		return nil, &claudeResp.Usage, ErrMalformedFunctionCall
+	}
 
 	// 序列化
 	respBytes, err := json.Marshal(claudeResp)
@@ -263,13 +271,11 @@ func (p *NonStreamingProcessor) buildResponse(geminiResp *GeminiResponse, respon
 			log.Printf("[Antigravity] MALFORMED_FUNCTION_CALL detected in response for model %s", originalModel)
 		}
 	}
-
-	stopReason := "end_turn"
-	if p.hasToolCall {
-		stopReason = "tool_use"
-	} else if finishReason == "MAX_TOKENS" {
-		stopReason = "max_tokens"
+	if finishReason == "" && geminiResp.PromptFeedback != nil {
+		finishReason = geminiResp.PromptFeedback.BlockReason
 	}
+
+	stopReason := antigravityClaudeStopReason(finishReason, p.hasToolCall)
 
 	// 注意：Gemini 的 promptTokenCount 包含 cachedContentTokenCount，
 	// 但 Claude 的 input_tokens 不包含 cache_read_input_tokens，需要减去
@@ -381,4 +387,39 @@ func generateAnthropicMsgID() string {
 		b[i] = charset[int(randomBytes[i])%len(charset)]
 	}
 	return "msg_01" + string(b)
+}
+
+func antigravityClaudeStopReason(finishReason string, usedTool bool) string {
+	switch strings.ToUpper(strings.TrimSpace(finishReason)) {
+	case "SAFETY", "RECITATION", "LANGUAGE", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII",
+		"IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION":
+		return "refusal"
+	}
+	if usedTool {
+		return "tool_use"
+	}
+	if strings.EqualFold(strings.TrimSpace(finishReason), "MAX_TOKENS") {
+		return "max_tokens"
+	}
+	return "end_turn"
+}
+
+func antigravityHasVisibleContent(blocks []ClaudeContentItem) bool {
+	for _, block := range blocks {
+		if block.Type == "tool_use" {
+			return true
+		}
+		if block.Type == "text" && strings.TrimSpace(block.Text) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func malformedEmptyAntigravityReply(geminiResp *GeminiResponse, claudeResp *ClaudeResponse) bool {
+	if geminiResp == nil || claudeResp == nil || len(geminiResp.Candidates) == 0 {
+		return false
+	}
+	finishReason := geminiResp.Candidates[0].FinishReason
+	return strings.EqualFold(strings.TrimSpace(finishReason), "MALFORMED_FUNCTION_CALL") && !antigravityHasVisibleContent(claudeResp.Content)
 }

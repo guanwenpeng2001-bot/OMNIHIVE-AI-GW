@@ -14,6 +14,7 @@ type GeminiMessagesStream struct {
 
 	finishReason      string
 	sawToolUse        bool
+	sawVisibleContent bool
 	nextBlockIndex    int
 	openBlockIndex    int
 	openBlockType     string
@@ -58,6 +59,8 @@ func (s *GeminiMessagesStream) Start(messageID, originalModel string) {
 func (s *GeminiMessagesStream) Observe(geminiResp map[string]any, onText func()) error {
 	if fr := GeminiFinishReason(geminiResp); fr != "" {
 		s.finishReason = fr
+	} else if blockReason := GeminiPromptBlockReason(geminiResp); blockReason != "" {
+		s.finishReason = blockReason
 	}
 
 	parts := GeminiParts(geminiResp)
@@ -99,6 +102,9 @@ func (s *GeminiMessagesStream) Observe(geminiResp map[string]any, onText func())
 				s.thinkingSignature = signature
 			}
 			if delta != "" {
+				if kind == "text" {
+					s.sawVisibleContent = true
+				}
 				onText()
 				s.emit("content_block_delta", map[string]any{
 					"type": "content_block_delta", "index": s.openBlockIndex,
@@ -147,6 +153,7 @@ func (s *GeminiMessagesStream) Observe(geminiResp map[string]any, onText func())
 				s.openToolName = name
 				s.nextBlockIndex++
 				s.sawToolUse = true
+				s.sawVisibleContent = true
 
 				s.emit("content_block_start", map[string]any{
 					"type":  "content_block_start",
@@ -221,10 +228,12 @@ func (s *GeminiMessagesStream) Finish(inputTokens, outputTokens, cacheReadTokens
 	if s.finishReason == "" {
 		return errors.New("Gemini stream ended without finishReason") //nolint:staticcheck // ST1005: preserve the existing externally surfaced provider error text.
 	}
-	stopReason := GeminiFinishReasonToMessagesStopReason(s.finishReason)
-	if s.sawToolUse {
-		stopReason = "tool_use"
+	if GeminiMalformedFunctionCallWithoutContent(s.finishReason, s.sawVisibleContent) {
+		s.emit("error", map[string]any{"type": "error", "error": map[string]any{"type": "api_error", "message": "upstream returned MALFORMED_FUNCTION_CALL"}})
+		s.flush()
+		return errors.New("upstream returned MALFORMED_FUNCTION_CALL") //nolint:staticcheck // ST1005: preserve a stable upstream error string.
 	}
+	stopReason := GeminiMessagesStopReason(s.finishReason, s.sawToolUse)
 
 	usageObj := map[string]any{
 		"output_tokens":           outputTokens,

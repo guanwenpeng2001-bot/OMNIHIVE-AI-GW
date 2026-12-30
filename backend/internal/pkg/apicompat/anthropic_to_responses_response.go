@@ -93,10 +93,7 @@ func AnthropicToResponsesResponse(resp *AnthropicResponse) *ResponsesResponse {
 	out.Output = outputs
 
 	// Map stop_reason → status
-	out.Status = anthropicStopReasonToResponsesStatus(AnthropicStopReasonString(resp.StopReason), resp.Content)
-	if out.Status == "incomplete" {
-		out.IncompleteDetails = &ResponsesIncompleteDetails{Reason: "max_output_tokens"}
-	}
+	out.Status, out.IncompleteDetails = anthropicStopReasonToResponsesTerminal(AnthropicStopReasonString(resp.StopReason), resp.Content)
 
 	// Usage
 	// Anthropic's input_tokens excludes cache_read/cache_creation, while OpenAI
@@ -120,15 +117,16 @@ func AnthropicToResponsesResponse(resp *AnthropicResponse) *ResponsesResponse {
 	return out
 }
 
-// anthropicStopReasonToResponsesStatus maps Anthropic stop_reason to Responses status.
-func anthropicStopReasonToResponsesStatus(stopReason string, blocks []AnthropicContentBlock) string {
+func anthropicStopReasonToResponsesTerminal(stopReason string, _ []AnthropicContentBlock) (string, *ResponsesIncompleteDetails) {
 	switch stopReason {
 	case "max_tokens":
-		return "incomplete"
+		return "incomplete", &ResponsesIncompleteDetails{Reason: "max_output_tokens"}
+	case "refusal":
+		return "incomplete", &ResponsesIncompleteDetails{Reason: "content_filter"}
 	case "end_turn", "tool_use", "stop_sequence":
-		return "completed"
+		return "completed", nil
 	default:
-		return "completed"
+		return "completed", nil
 	}
 }
 
@@ -541,10 +539,7 @@ func anthToResHandleMessageStop(state *AnthropicEventToResponsesState) []Respons
 // --- helper functions ---
 
 func anthropicResponsesStreamTerminalState(stopReason string) (string, *ResponsesIncompleteDetails) {
-	if stopReason == "max_tokens" {
-		return "incomplete", &ResponsesIncompleteDetails{Reason: "max_output_tokens"}
-	}
-	return "completed", nil
+	return anthropicStopReasonToResponsesTerminal(stopReason, nil)
 }
 
 // seedToolArguments normalizes a tool_use content block's inline input into a

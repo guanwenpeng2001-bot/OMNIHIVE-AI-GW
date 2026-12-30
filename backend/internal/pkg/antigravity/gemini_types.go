@@ -140,10 +140,16 @@ type V1InternalResponse struct {
 
 // GeminiResponse Gemini 响应
 type GeminiResponse struct {
-	Candidates    []GeminiCandidate    `json:"candidates,omitempty"`
-	UsageMetadata *GeminiUsageMetadata `json:"usageMetadata,omitempty"`
-	ResponseID    string               `json:"responseId,omitempty"`
-	ModelVersion  string               `json:"modelVersion,omitempty"`
+	Candidates     []GeminiCandidate     `json:"candidates,omitempty"`
+	UsageMetadata  *GeminiUsageMetadata  `json:"usageMetadata,omitempty"`
+	PromptFeedback *GeminiPromptFeedback `json:"promptFeedback,omitempty"`
+	ResponseID     string                `json:"responseId,omitempty"`
+	ModelVersion   string                `json:"modelVersion,omitempty"`
+}
+
+// GeminiPromptFeedback carries a prompt-level block before generation.
+type GeminiPromptFeedback struct {
+	BlockReason string `json:"blockReason,omitempty"`
 }
 
 // GeminiCandidate Gemini 候选响应
