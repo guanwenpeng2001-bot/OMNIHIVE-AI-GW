@@ -62,11 +62,9 @@ func (s *updateServiceGitHubClientStub) FetchRecentReleases(context.Context, str
 }
 
 func (s *updateServiceGitHubClientStub) DownloadFile(_ context.Context, url string, dest string, _ int64) error {
-	if s.autoManifest {
-		s.setManifestFixture(url)
-	}
+	manifest, _ := s.releaseFixture(url)
 	if filepath.Base(dest) == releaseManifestName || filepath.Base(dest) == "release-manifest.json" {
-		return os.WriteFile(dest, s.manifest, 0600)
+		return os.WriteFile(dest, manifest, 0600)
 	}
 	if s.archive != nil {
 		return os.WriteFile(dest, s.archive, 0600)
@@ -75,14 +73,12 @@ func (s *updateServiceGitHubClientStub) DownloadFile(_ context.Context, url stri
 }
 
 func (s *updateServiceGitHubClientStub) FetchChecksumFile(_ context.Context, url string) ([]byte, error) {
-	if s.autoManifest {
-		s.setManifestFixture(url)
-	}
 	if s.checksumErr != nil {
 		return nil, s.checksumErr
 	}
-	if s.checksums != nil {
-		return s.checksums, nil
+	_, checksums := s.releaseFixture(url)
+	if checksums != nil {
+		return checksums, nil
 	}
 	panic("FetchChecksumFile should not be called when no update is available")
 }
@@ -124,11 +120,17 @@ func newRollbackTestService(current string, releases []*GitHubRelease) *UpdateSe
 	return svc
 }
 
-func (s *updateServiceGitHubClientStub) setManifestFixture(url string) {
+// releaseFixture returns the manifest and checksums for this request.
+// autoManifest derives them from the download URL so concurrent rollback
+// eligibility checks cannot overwrite a shared stub fixture.
+func (s *updateServiceGitHubClientStub) releaseFixture(url string) (manifest, checksums []byte) {
+	if !s.autoManifest {
+		return s.manifest, s.checksums
+	}
 	parts := strings.Split(url, "/")
 	version := parts[len(parts)-2]
 	c, _ := updateTestRelease(strings.TrimPrefix(version, "v"), nil, "omnihive", "0.2.5")
-	s.manifest, s.checksums = c.manifest, c.checksums
+	return c.manifest, c.checksums
 }
 
 func TestUpdateServiceListRollbackVersionsFiltersAndCaps(t *testing.T) {
