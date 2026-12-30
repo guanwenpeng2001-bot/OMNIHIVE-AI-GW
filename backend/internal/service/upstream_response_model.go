@@ -286,11 +286,65 @@ func upstreamModelsMatchForAudit(sentModel, responseModel string) bool {
 		return true
 	}
 
+	// Gemini thinking-tier IDs (gemini-4-neon-high, gemini-helium-high, ...)
+	// select the reasoning level by name, but Antigravity reports the base
+	// model in modelVersion (gemini-4-neon; gemini-4-helium for
+	// gemini-helium-high). Treat that base declaration as the same model for
+	// auditing only; raw names stay recorded.
+	if isGeminiThinkingTierBaseResponse(sentModel, responseModel) {
+		return true
+	}
+
 	// xAI reports the runtime build ID for these supported public aliases.
 	// Canonicalize only for mismatch auditing; keep the raw response model for
 	// observability and for the separate response-model billing safeguards.
 	sentGrokModel := canonicalGrokBuildRuntimeModel(sentModel)
 	return sentGrokModel != "" && sentGrokModel == canonicalGrokBuildRuntimeModel(responseModel)
+}
+
+// geminiAuditBaseModelAliases lists Gemini base model IDs that Antigravity
+// routes under one name but reports under another in modelVersion. Keys and
+// values are lowercase; every name in a group maps to the same canonical ID.
+// Helium is routed as gemini-helium-<tier> while modelVersion reports
+// gemini-4-helium. Only add pairs that have been observed upstream.
+var geminiAuditBaseModelAliases = map[string]string{
+	"gemini-helium":   "gemini-helium",
+	"gemini-4-helium": "gemini-helium",
+}
+
+var geminiAuditThinkingTierSuffixes = []string{"-minimal", "-low", "-medium", "-high", "-xhigh", "-max", "-tiered"}
+
+func canonicalGeminiAuditBaseModel(model string) string {
+	if canonical, ok := geminiAuditBaseModelAliases[model]; ok {
+		return canonical
+	}
+	return model
+}
+
+func trimGeminiAuditThinkingTierSuffix(model string) (string, bool) {
+	for _, suffix := range geminiAuditThinkingTierSuffixes {
+		if strings.HasSuffix(model, suffix) && len(model) > len(suffix) {
+			return model[:len(model)-len(suffix)], true
+		}
+	}
+	return model, false
+}
+
+// isGeminiThinkingTierBaseResponse reports whether responseModel is the base
+// model of the Gemini thinking-tier variant sentModel, either exactly or via a
+// known base-name alias (gemini-helium-high -> gemini-4-helium). Only the
+// direction "sent tier variant -> reported base" is accepted.
+func isGeminiThinkingTierBaseResponse(sentModel, responseModel string) bool {
+	sent := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(sentModel)), "models/")
+	if !strings.HasPrefix(sent, "gemini-") {
+		return false
+	}
+	base, ok := trimGeminiAuditThinkingTierSuffix(sent)
+	if !ok || base == "gemini" {
+		return false
+	}
+	response := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(responseModel)), "models/")
+	return canonicalGeminiAuditBaseModel(response) == canonicalGeminiAuditBaseModel(base)
 }
 
 func canonicalGrokBuildRuntimeModel(model string) string {

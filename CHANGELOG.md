@@ -4,6 +4,13 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+### Fixed
+
+- Keep Claude OAuth account fingerprints on Claude Code identities so a first request from curl or another SDK no longer persists that client's User-Agent and Stainless headers.
+- Fail over Chat Completions and Messages streams that break before any client-visible model output, matching the buffered Chat Completions read-error path.
+- Treat Antigravity Gemini thinking-tier replies, including Helium `gemini-4-helium` modelVersion values, as the same model for usage mismatch auditing.
+- Count completed image outputs even when the payload echoes `partial_images` or mentions `partial_image` in a revised prompt.
+
 ## 0.3.56 - 2026-12-31
 
 ### Fixed

@@ -45,7 +45,8 @@ const (
 	maxClaudeCLIMajorVersionSkew = 2
 )
 
-// isAcceptableFingerprintUserAgent 判断 User-Agent 是否可作为账号级持久身份写入缓存。
+// isAcceptableFingerprintUserAgent 判断 User-Agent 是否可作为账号级持久身份写入缓存：
+// 只收形态合法、版本合理的 claude-cli。指纹会盖到真实 Claude Code 的请求上。
 //
 // 指纹是账号级、“只升不降”、活跃账号懒续期后近乎永不过期的持久状态，且系统内
 // 没有重置入口。一旦写入畸形或哨兵版本（如 claude-cli/999.0.0-local），该账号
@@ -64,9 +65,8 @@ func isAcceptableFingerprintUserAgent(ua string) bool {
 	if !fingerprintUserAgentPattern.MatchString(ua) {
 		return false
 	}
-	// 非 claude-cli 产品不做版本区间约束：形态合法即可，避免误伤其他合法客户端。
 	if extractProduct(ua) != claudeCLIUserAgentProduct {
-		return true
+		return false
 	}
 	major, _, _, ok := parseUserAgentVersion(ua)
 	if !ok {
@@ -79,6 +79,12 @@ func isAcceptableFingerprintUserAgent(ua string) bool {
 	return major <= currentMajor+maxClaudeCLIMajorVersionSkew
 }
 
+// isAnotherClientFingerprint reports whether a User-Agent and SDK language belong to a
+// client other than Claude Code, whose SDK headers must not be kept either.
+func isAnotherClientFingerprint(ua, stainlessLang string) bool {
+	return extractProduct(strings.TrimSpace(ua)) != claudeCLIUserAgentProduct || (stainlessLang != "" && stainlessLang != "js")
+}
+
 // floorClaudeCLIUserAgentVersion 把 claude-cli UA 中的版本号抬升到 claude.CLICurrentVersion
 // 下限：低于下限时就地升到下限并返回 changed=true，否则原样返回。
 //
@@ -89,7 +95,7 @@ func isAcceptableFingerprintUserAgent(ua string) bool {
 // （如 Fable 5.1 要求 >= 2.1.251）时旧指纹永远过不去。
 //
 // 约束：
-//   - 只对 claude-cli 产品生效，其它产品一律不动，避免误伤别的合法客户端；
+//   - 只对 claude-cli 产品生效；其它产品不会写入账号指纹；
 //   - 只升不降：版本等于或高于 CLICurrentVersion（含客户端上报的更新版本）时不做任何改动；
 //   - 只替换 claude-cli/ 后的版本号段，UA 其余部分（如 "(external, claude-desktop-3p,
 //     agent-sdk/0.3.100)"）原样保留，不重建整个字符串、不退化为 defaultFingerprint.UserAgent；
@@ -164,7 +170,7 @@ func NewIdentityService(cache IdentityCache) *IdentityService {
 func (s *IdentityService) GetOrCreateFingerprint(ctx context.Context, accountID int64, headers http.Header) (*Fingerprint, error) {
 	// 入口统一校验：创建与升级两条路径共用，任一路径漏掉都会让畸形 UA 被持久化。
 	clientUA := strings.TrimSpace(headers.Get("User-Agent"))
-	uaAcceptable := isAcceptableFingerprintUserAgent(clientUA)
+	uaAcceptable := isAcceptableFingerprintUserAgent(clientUA) && !isAnotherClientFingerprint(clientUA, headers.Get("X-Stainless-Lang"))
 
 	// 尝试从缓存获取指纹
 	cached, err := s.cache.GetFingerprint(ctx, accountID)
@@ -175,15 +181,21 @@ func (s *IdentityService) GetOrCreateFingerprint(ctx context.Context, accountID 
 		// 高频重试刷屏（无重置头的 429 会落到 5 秒兜底冷却，重试相当密集）。
 		if !uaAcceptable && clientUA != "" && isNewerVersion(clientUA, cached.UserAgent) {
 			logger.LegacyPrintf("service.identity",
-				"Rejected fingerprint user-agent for account %d: %q (malformed or implausible version)",
+				"Rejected fingerprint user-agent for account %d: %q (malformed, not Claude Code, or implausible version)",
 				accountID, clientUA)
 		}
 
-		if !isAcceptableFingerprintUserAgent(cached.UserAgent) {
-			// 自愈：缓存中已是畸形/哨兵 UA（本次加固之前写入的）。指纹在活跃账号上
+		ofAnotherClient := isAnotherClientFingerprint(cached.UserAgent, cached.StainlessLang)
+		if ofAnotherClient || !isAcceptableFingerprintUserAgent(cached.UserAgent) {
+			// 自愈：缓存中已是畸形/哨兵 UA，或其他客户端留下的指纹。指纹在活跃账号上
 			// 懒续期后近乎永不过期，且系统内没有重置入口——不在读取时纠正，存量被
 			// 毒化的账号就只能靠手工删 Redis 键恢复。
 			poisoned := cached.UserAgent
+			if ofAnotherClient {
+				clientID := cached.ClientID
+				*cached = defaultFingerprint
+				cached.ClientID = clientID
+			}
 			if uaAcceptable {
 				mergeHeadersIntoFingerprint(cached, headers)
 			} else {
@@ -191,7 +203,7 @@ func (s *IdentityService) GetOrCreateFingerprint(ctx context.Context, accountID 
 			}
 			needWrite = true
 			logger.LegacyPrintf("service.identity",
-				"Replaced malformed cached fingerprint for account %d: %q -> %q",
+				"Replaced unacceptable cached fingerprint for account %d: %q -> %q",
 				accountID, poisoned, cached.UserAgent)
 		} else {
 			// 客户端送来更新版本时的常规升级：merge 语义 — 仅更新请求中实际携带的字段，
@@ -236,7 +248,7 @@ func (s *IdentityService) GetOrCreateFingerprint(ctx context.Context, accountID 
 	// 畸形 UA 在这里落库后就成了账号的长期身份，必须同样拒绝。
 	if !uaAcceptable && clientUA != "" {
 		logger.LegacyPrintf("service.identity",
-			"Rejected fingerprint user-agent for account %d: %q (malformed or implausible version)",
+			"Rejected fingerprint user-agent for account %d: %q (malformed, not Claude Code, or implausible version)",
 			accountID, clientUA)
 	}
 	fp := s.createFingerprintFromHeaders(headers)
@@ -256,11 +268,16 @@ func (s *IdentityService) GetOrCreateFingerprint(ctx context.Context, accountID 
 
 // createFingerprintFromHeaders 从请求头创建指纹
 func (s *IdentityService) createFingerprintFromHeaders(headers http.Header) *Fingerprint {
+	ua := strings.TrimSpace(headers.Get("User-Agent"))
+	if isAnotherClientFingerprint(ua, headers.Get("X-Stainless-Lang")) {
+		fp := defaultFingerprint
+		return &fp
+	}
 	fp := &Fingerprint{}
 
 	// 获取User-Agent：只接受形态合法且版本合理的值，否则回退默认指纹。
 	// 首次创建同样是持久化写入，必须与升级路径共用同一套校验。
-	if ua := strings.TrimSpace(headers.Get("User-Agent")); isAcceptableFingerprintUserAgent(ua) {
+	if isAcceptableFingerprintUserAgent(ua) {
 		// 首次创建与缓存命中路径共用同一个版本下限：合法但过旧的 claude-cli UA
 		// 落库时同样不能低于 CLICurrentVersion，否则新账号一开始就带着过旧的持久身份。
 		fp.UserAgent, _ = floorClaudeCLIUserAgentVersion(ua)
