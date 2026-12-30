@@ -4,6 +4,8 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.51 - 2026-12-30
+
 ### Fixed
 
 - Keep native Gemini failover available after heartbeat-only stream bytes, and emit a Google SSE error instead of a second JSON body when the stream has already started.
