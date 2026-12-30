@@ -307,6 +307,11 @@ func validateAccountForwardModelBinding(ctx context.Context, repo AccountReposit
 // doCatalogCheckedGeneration validates the exact serialized Gemini/AG target on
 // every retry. Reading GetBody leaves the outgoing message prefix untouched.
 func doCatalogCheckedGeneration(upstream HTTPUpstream, repo AccountRepository, request *http.Request, proxyURL string, account *Account) (*http.Response, error) {
+	if request != nil && HTTPUpstreamProfileFromContext(request.Context()) == HTTPUpstreamProfileDefault {
+		// Gemini and Antigravity generation can sit silent past TCP_USER_TIMEOUT
+		// on paths that drop keepalive probes. HTTP/2 PINGs keep those sockets alive.
+		request = request.WithContext(WithHTTPUpstreamProfile(request.Context(), HTTPUpstreamProfileLongStream))
+	}
 	if GatewayRequestPlanFromContext(request.Context()) != nil {
 		model := ""
 		if request.GetBody != nil {

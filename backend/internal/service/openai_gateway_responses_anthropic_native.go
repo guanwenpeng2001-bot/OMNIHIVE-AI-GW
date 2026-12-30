@@ -98,6 +98,7 @@ func (s *OpenAIGatewayService) forwardResponsesViaNativeAnthropic(
 		anthropicBody = sanitized
 	}
 	anthropicBody = FilterWebSearchHistoryBlocks(anthropicBody, upstreamModel)
+	anthropicBody = StripAnthropicToolUseSignatures(anthropicBody)
 	anthropicBody = enforceCacheControlLimit(anthropicBody)
 
 	apiKey := strings.TrimSpace(account.GetOpenAIProtocolAPIKey())

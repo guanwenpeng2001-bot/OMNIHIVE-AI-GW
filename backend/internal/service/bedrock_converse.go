@@ -162,6 +162,7 @@ func BuildBedrockAdapterRequest(ctx context.Context, account *Account, target st
 	}
 	operation := "converse"
 	var prepared []byte
+	body = sanitizeAnthropicCompatibleHistory(body, target)
 	if claudeInvoke {
 		operation = "invoke"
 		if stream {

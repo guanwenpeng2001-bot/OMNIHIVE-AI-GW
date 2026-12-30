@@ -20,10 +20,19 @@ func recordOpenAIRawStreamTruncation(
 	cause error,
 	kind string,
 ) {
+	recordOpenAIRawStreamFailure(c, account, upstreamRequestID, openAIRawStreamTruncatedMessage(cause), kind)
+}
+
+func recordOpenAIRawStreamFailure(
+	c *gin.Context,
+	account *Account,
+	upstreamRequestID string,
+	message string,
+	kind string,
+) {
 	if c == nil {
 		return
 	}
-	message := openAIRawStreamTruncatedMessage(cause)
 	platform := PlatformOpenAI
 	accountID := int64(0)
 	accountName := ""

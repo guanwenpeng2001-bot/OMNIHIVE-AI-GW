@@ -61,6 +61,10 @@ func shouldClassifyOpenAIUpstreamStreamReadError(err error, contexts ...context.
 // OpenAIUpstreamStreamReadErrorDetails returns the stable, sanitized client
 // classification attached to an upstream stream read failure.
 func OpenAIUpstreamStreamReadErrorDetails(err error) (code, message string, ok bool) {
+	var chatErr *openAIChatCompletionsStreamError
+	if errors.As(err, &chatErr) && chatErr != nil {
+		return openAIChatCompletionsStreamErrorCode, chatErr.Error(), true
+	}
 	var streamErr *openAIUpstreamStreamReadError
 	if !errors.As(err, &streamErr) || streamErr == nil {
 		return "", "", false

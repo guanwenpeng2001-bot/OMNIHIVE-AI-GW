@@ -196,6 +196,7 @@ func (s *GatewayService) ForwardBedrockCountTokens(ctx context.Context, c *gin.C
 		s.countTokensError(c, http.StatusBadRequest, "invalid_request_error", "Request body is empty")
 		return fmt.Errorf("empty count_tokens body")
 	}
+	body = sanitizeAnthropicCompatibleHistory(body, parsed.Model)
 	target, valid := ResolveBedrockModelID(account, parsed.Model)
 	if !valid {
 		s.countTokensError(c, http.StatusBadRequest, "invalid_request_error", "bedrock target is required")

@@ -78,6 +78,7 @@ func (s *OpenAIGatewayService) forwardAnthropicViaNativeAnthropicEndpoint(
 		body = sanitized
 	}
 	body = FilterWebSearchHistoryBlocks(body, upstreamModel)
+	body = StripAnthropicToolUseSignatures(body)
 	strippedCacheControl := false
 	if wireBodyHasCacheControl(body) && shouldStripUnpricedCacheControl(ctx, s.billingService, s.channelService, account.Platform, upstreamModel, nil) {
 		body, strippedCacheControl = stripAnthropicCacheControl(body)
