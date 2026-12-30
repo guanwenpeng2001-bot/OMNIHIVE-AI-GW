@@ -395,6 +395,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 					h.handleFailoverExhausted(c, failoverErr, false)
 					return
 				}
+				switchCountBefore := failoverState.SwitchCount
 				switch failoverState.HandleFailoverError(requestCtx, nil, account.ID, account.Platform, effectiveSameAccountRetryLimit(failoverErr, account), failoverErr) {
 				case FailoverCanceled:
 					failoverClientGone(c)
@@ -403,7 +404,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 					h.handleFailoverExhausted(c, failoverErr, streamStarted)
 					return
 				}
-				if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, failoverState.SwitchCount, &oauth429FailoverState) {
+				if failoverState.SwitchCount > switchCountBefore && h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, failoverState.SwitchCount, &oauth429FailoverState) {
 					h.handleFailoverExhausted(c, failoverErr, false)
 					return
 				}

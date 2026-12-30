@@ -54,11 +54,13 @@ func (s *openAIAttempts) next(ctx context.Context, gateway *service.OpenAIGatewa
 	if d.Action == attempt.Switch || d.Reason == "switch_limit" {
 		gateway.RecordOpenAIAccountSwitch()
 	}
+	oauthSwitchLimit := false
 	if d.Action == attempt.Switch && gateway.ShouldStopOpenAIOAuth429Failover(account, failure.StatusCode, s.SwitchCount, &s.oauth) {
 		d.Action, d.Reason = attempt.Stop, "oauth_switch_limit"
+		oauthSwitchLimit = true
 	}
-	if d.Action == attempt.Switch {
-		if failure != nil && failure.ExcludePlatformOnFailover && account.Platform != "" {
+	if d.Action == attempt.Switch || oauthSwitchLimit {
+		if d.Action == attempt.Switch && failure != nil && failure.ExcludePlatformOnFailover && account.Platform != "" {
 			if s.FailedPlatforms == nil {
 				s.FailedPlatforms = make(map[string]struct{})
 			}

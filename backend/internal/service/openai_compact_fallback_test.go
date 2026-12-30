@@ -607,3 +607,54 @@ func TestOpenAIPassthroughCompactFallbackSecondStreamFailureUsesStandardErrorPat
 	require.Equal(t, proxy.URL(), upstream.lastProxyURL)
 	requireCompactEventsAttributedTo(t, events, proxy)
 }
+
+func TestOpenAIGatewayForwardCompactFallbackClosesPreviousBody(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, stream := range []bool{false, true} {
+		t.Run(strconv.FormatBool(stream), func(t *testing.T) {
+			body := []byte(`{"model":"gpt-5.5","stream":` + strconv.FormatBool(stream) + `,"instructions":"compact-test","input":[{"type":"compaction_trigger"}]}`)
+			c := newOpenAICompactFallbackTestContext(t, "/v1/responses")
+			c.Request.Body = io.NopCloser(bytes.NewReader(body))
+			c.Request.Header.Set("Content-Type", "application/json")
+			MarkOpenAINativeCompactionV2(c)
+
+			failedResponse := `{"model":"gpt-5.5","status":"failed","error":{"code":"context_length_exceeded","message":"context window exceeded"}}`
+			failedBody := "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":" + failedResponse + "}\n\n"
+			successBody, successType := `{"id":"resp_compact","status":"completed","output":[],"usage":{"input_tokens":20,"output_tokens":10}}`, "application/json"
+			if stream {
+				successBody, successType = "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":"+successBody+"}\n\n", "text/event-stream"
+			}
+			failedType := "text/event-stream"
+			first := &passthroughCloseTrackingReadCloser{Reader: strings.NewReader(failedBody)}
+			upstream := &compactFallbackCloseOrderUpstream{
+				responses: []*http.Response{
+					{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{failedType}}, Body: first},
+					{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{successType}}, Body: io.NopCloser(strings.NewReader(successBody))},
+				},
+				first: first,
+			}
+			svc := &OpenAIGatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{OpenAICompactModel: "gpt-5.4"}}, httpUpstream: upstream}
+			account := &Account{ID: 1, Name: "compact-close", Platform: PlatformOpenAI, Type: AccountTypeOAuth, Concurrency: 1,
+				Credentials: map[string]any{"access_token": "test-token", "chatgpt_account_id": "test-account"}, Status: StatusActive, Schedulable: true}
+
+			result, err := svc.Forward(context.Background(), c, account, body)
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			require.True(t, first.closed, "compact fallback must close the previous upstream body before retrying")
+			require.True(t, upstream.closedBeforeRetry, "the previous upstream connection must be released before the fallback request starts")
+		})
+	}
+}
+
+type compactFallbackCloseOrderUpstream struct {
+	httpUpstreamRecorder
+	first             *passthroughCloseTrackingReadCloser
+	closedBeforeRetry bool
+}
+
+func (u *compactFallbackCloseOrderUpstream) Do(req *http.Request, proxyURL string, accountID int64, accountConcurrency int) (*http.Response, error) {
+	if len(u.bodies) == 1 && u.first != nil {
+		u.closedBeforeRetry = u.first.closed
+	}
+	return u.httpUpstreamRecorder.Do(req, proxyURL, accountID, accountConcurrency)
+}

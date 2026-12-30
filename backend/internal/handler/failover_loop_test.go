@@ -1060,3 +1060,41 @@ func TestFailoverClientGone(t *testing.T) {
 		require.False(t, failoverClientGone(nil))
 	})
 }
+
+func TestHandleFailoverErrorSameAccountRetryDoesNotAdvanceSwitchCount(t *testing.T) {
+	fs := NewFailoverState(10, false)
+	fs.SwitchCount = 3
+	err := &service.UpstreamFailoverError{
+		StatusCode:               http.StatusTooManyRequests,
+		RetryableOnSameAccount:   true,
+		SameAccountRetryDeadline: time.Now().Add(time.Minute),
+		SameAccountRetryDelay:    time.Millisecond,
+	}
+
+	action := fs.HandleFailoverError(context.Background(), nil, 41, service.PlatformOpenAI, 3, err)
+
+	require.Equal(t, FailoverContinue, action)
+	require.Equal(t, 3, fs.SwitchCount, "same-account retries must not consume the OAuth 429 switch budget")
+}
+
+func TestChatCompletionsHeartbeatOnlyOutputStillFailovers(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	cleanup := installAttemptBudget(c)
+	defer cleanup()
+	c.Header("Content-Type", "text/event-stream")
+	c.Writer.WriteHeaderNow()
+	before := c.Writer.Size()
+	_, err := c.Writer.WriteString(":\n\n")
+	require.NoError(t, err)
+	c.Writer.Flush()
+	require.Greater(t, c.Writer.Size(), before)
+	require.True(t, gatewayStreamHasOnlyHeartbeats(c))
+
+	fs := NewFailoverState(2, false)
+	account := &service.Account{ID: 7, Platform: service.PlatformAnthropic}
+	action := fs.handleHTTPFailure(c, nil, account, before, &service.UpstreamFailoverError{StatusCode: http.StatusBadGateway})
+	require.Equal(t, FailoverContinue, action)
+}
