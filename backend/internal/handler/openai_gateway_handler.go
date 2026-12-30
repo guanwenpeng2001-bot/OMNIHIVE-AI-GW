@@ -1527,7 +1527,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 				defaultMappedModel = forwardModel
 			}
 		}
-		writerSizeBeforeForward := c.Writer.Size()
+		writerSizeBeforeForward := service.OpenAICompactKeepaliveAdjustedWrittenSize(c)
 		result, err := func() (*service.OpenAIForwardResult, error) {
 			defer func() {
 				if accountReleaseFunc != nil {

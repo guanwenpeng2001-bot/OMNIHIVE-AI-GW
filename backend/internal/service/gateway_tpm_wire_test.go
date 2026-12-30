@@ -156,6 +156,28 @@ func TestTPMUsage_FailedAttemptNormalization(t *testing.T) {
 	}
 }
 
+func TestTPMUsage_FailedAttemptCacheAliasesAndGemini(t *testing.T) {
+	usage, known := normalizedTPMFailureUsage([]byte(`{"usage":{"prompt_tokens":1510,"completion_tokens":20,"prompt_tokens_details":{"cached_tokens":1200,"cache_write_tokens":100,"cache_creation_input_tokens":300}}}`))
+	require.True(t, known)
+	require.Equal(t, 10, usage.InputTokens)
+	require.Equal(t, 1200, usage.CacheReadTokens)
+	require.Equal(t, 300, usage.CacheCreationTokens)
+	total, err := TPMUsageTokens(usage)
+	require.NoError(t, err)
+	require.Equal(t, int64(1530), total)
+
+	usage, known = normalizedTPMFailureUsage([]byte(`{"usage":{"prompt_tokens":100,"completion_tokens":5,"prompt_cache_hit_tokens":80}}`))
+	require.True(t, known)
+	require.Equal(t, 20, usage.InputTokens)
+	require.Equal(t, 80, usage.CacheReadTokens)
+
+	usage, known = normalizedTPMFailureUsage([]byte(`{"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":20,"cachedContentTokenCount":30,"thoughtsTokenCount":50}}`))
+	require.True(t, known)
+	require.Equal(t, 70, usage.InputTokens)
+	require.Equal(t, 70, usage.OutputTokens)
+	require.Equal(t, 30, usage.CacheReadTokens)
+}
+
 func TestGatewayTPM_MissingAuthoritativeStorageFailsClosed(t *testing.T) {
 	plan := NewGatewayRequestPlan(GatewayRequestSpec{WorkspaceID: 1, APIKeyID: 2, ExecutionID: "unavailable"})
 	_, err := BeginGenerationAttempt(WithGatewayRequestPlan(context.Background(), plan), 4)

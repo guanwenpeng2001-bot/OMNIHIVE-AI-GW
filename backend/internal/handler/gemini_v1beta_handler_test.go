@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -215,4 +216,47 @@ func TestShouldFallbackGeminiModel_DelegatesScopeFallback(t *testing.T) {
 		Body:       []byte("insufficient authentication scopes"),
 	}
 	require.True(t, shouldFallbackGeminiModel("gemini-future-model", res))
+}
+
+func TestGeminiNativeHeartbeatOnlyOutputStillFailovers(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse", nil)
+	cleanup := installAttemptBudget(c)
+	defer cleanup()
+	c.Header("Content-Type", "text/event-stream")
+	c.Writer.WriteHeaderNow()
+	before := c.Writer.Size()
+	_, err := c.Writer.WriteString(":\n\n")
+	require.NoError(t, err)
+	c.Writer.Flush()
+	require.Greater(t, c.Writer.Size(), before)
+	require.True(t, gatewayStreamHasOnlyHeartbeats(c))
+
+	fs := NewFailoverState(2, false)
+	account := &service.Account{ID: 11, Platform: service.PlatformGemini}
+	action := fs.handleHTTPFailure(c, nil, account, before, &service.UpstreamFailoverError{StatusCode: http.StatusBadGateway})
+	require.Equal(t, FailoverContinue, action)
+}
+
+func TestGeminiFailoverExhaustedWritesSSEAfterHeartbeat(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse", nil)
+	cleanup := installAttemptBudget(c)
+	defer cleanup()
+	c.Header("Content-Type", "text/event-stream")
+	const heartbeat = ":\n\n"
+	_, err := c.Writer.WriteString(heartbeat)
+	require.NoError(t, err)
+	c.Writer.Flush()
+
+	(&GatewayHandler{}).handleGeminiFailoverExhausted(c, &service.UpstreamFailoverError{StatusCode: http.StatusBadGateway})
+	body := recorder.Body.String()
+	require.True(t, strings.HasPrefix(body, heartbeat+"event: error\n"), body)
+	require.Contains(t, body, `"status":"INTERNAL"`)
+	require.Equal(t, 1, strings.Count(body, "event: error"))
+	require.NotContains(t, body, heartbeat+"{")
 }

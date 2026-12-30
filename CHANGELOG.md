@@ -4,6 +4,12 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+### Fixed
+
+- Keep native Gemini failover available after heartbeat-only stream bytes, and emit a Google SSE error instead of a second JSON body when the stream has already started.
+- Snapshot OpenAI Chat Completions and Messages writer size without heartbeat bytes so a later stream error still reaches the client after a keepalive-only attempt.
+- Normalize failed-attempt TPM usage with the same cache-read and cache-write aliases as billing, including Gemini `usageMetadata` and overlapping OpenAI cache counters.
+
 ## 0.3.50 - 2026-12-30
 
 ### Fixed
