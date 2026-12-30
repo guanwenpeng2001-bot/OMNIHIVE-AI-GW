@@ -4,6 +4,8 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.56 - 2026-12-31
+
 ### Fixed
 
 - Strip emulated web-search history and Gemini/Antigravity `tool_use` signatures before Anthropic `count_tokens` and Bedrock requests, matching `/v1/messages`.
