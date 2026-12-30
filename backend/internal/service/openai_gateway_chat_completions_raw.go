@@ -494,7 +494,11 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 				frameErr = fmt.Errorf("%s stream failed", account.Platform)
 				break
 			}
-			if !gjson.Valid(payload) || gjson.Get(payload, "error").Exists() {
+			if streamErr := parseOpenAIChatCompletionsStreamError(payload); streamErr != nil {
+				frameErr = streamErr
+				break
+			}
+			if !gjson.Valid(payload) {
 				frameErr = fmt.Errorf("invalid or error Chat Completions frame")
 				break
 			}
@@ -601,12 +605,26 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		if cause == nil {
 			cause = fmt.Errorf("upstream chat usage is unknown")
 		}
+		var streamErr *openAIChatCompletionsStreamError
+		if errors.As(cause, &streamErr) {
+			recordOpenAIRawStreamFailure(c, account, requestID, streamErr.Error(), "http_error")
+			if clientOutputStarted || c.Writer.Size() > 0 {
+				return result, &RawChatUsageError{Result: result, cause: streamErr}
+			}
+			return nil, &RawChatUsageError{Result: result, cause: streamErr}
+		}
 		recordOpenAIRawStreamTruncation(c, account, requestID, cause, "http_error")
 		err := newOpenAIUpstreamStreamReadError(cause)
 		if clientOutputStarted || c.Writer.Size() > 0 {
 			return result, &RawChatUsageError{Result: result, cause: err}
 		}
 		return nil, &RawChatUsageError{Result: result, cause: err}
+	}
+
+	var chatStreamErr *openAIChatCompletionsStreamError
+	if !clientAborted && errors.As(scanErr, &chatStreamErr) {
+		recordOpenAIRawStreamFailure(c, account, requestID, chatStreamErr.Error(), "http_error")
+		return resultWithUsage(), chatStreamErr
 	}
 
 	// 上游在任何终止信号之前结束：连接被 reset（scanErr != nil）或干净 EOF。

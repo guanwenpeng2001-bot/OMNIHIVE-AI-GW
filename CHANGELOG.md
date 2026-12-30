@@ -4,6 +4,12 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+### Fixed
+
+- Strip emulated web-search history and Gemini/Antigravity `tool_use` signatures before Anthropic `count_tokens` and Bedrock requests, matching `/v1/messages`.
+- Keep Gemini and Antigravity generation on the HTTP/2 long-stream transport so silent requests are not killed by TCP keepalive timeouts.
+- Surface an upstream Chat Completions stream `error` object as that failure instead of a later truncated-stream error.
+
 ## 0.3.55 - 2026-12-31
 
 ### Fixed
