@@ -4,6 +4,8 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.55 - 2026-12-31
+
 ### Fixed
 
 - Strip the Claude Code `[1m]` model suffix on OpenAI-compatible `/v1/messages` so leaked long-context selectors no longer miss mappings or fail upstream.
