@@ -15,7 +15,6 @@ import (
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/claude"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/ctxkey"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/logger"
-	"github.com/tidwall/gjson"
 
 	"github.com/gin-gonic/gin"
 )
@@ -821,12 +820,12 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 			if errors.As(err, &sseErr) {
 				// 上游 HTTP 200 + SSE 流体内出现 event:error 帧。
 				body := []byte(sseErr.RawData)
-				if anthropicStreamRejectionFailover(c, sseErr.RawData) == nil {
+				rejection := anthropicStreamRejectionFailover(c, sseErr.RawData)
+				if rejection == nil {
 					return partialStreamUsageResult(c, resp, streamResult, originalModel, mappedModel, startTime, err), err
 				}
-				semanticStatus := http.StatusForbidden
-				if (c.Writer.Size() == writerSizeBeforeStream || c.GetBool("gateway_stream_only_heartbeats")) && gjson.GetBytes(body, "error.type").String() == "overloaded_error" {
-					semanticStatus = 529
+				semanticStatus := rejection.StatusCode
+				if c.Writer.Size() == writerSizeBeforeStream || c.GetBool("gateway_stream_only_heartbeats") {
 					syntheticResp := &http.Response{
 						StatusCode: semanticStatus,
 						Header:     resp.Header.Clone(),

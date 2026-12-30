@@ -649,6 +649,39 @@ func TestHandleGeminiUpstreamError_VertexRetryInfoUsesParsedDelay(t *testing.T) 
 	require.WithinDuration(t, before.Add(39*time.Second), repo.lastRateLimitReset, 2*time.Second)
 }
 
+func TestHandleGeminiUpstreamError_503AppliesOverloadCooldown(t *testing.T) {
+	repo := &overloadAccountRepoStub{}
+	svc := &GeminiMessagesCompatService{
+		accountRepo:      repo,
+		rateLimitService: NewRateLimitService(repo, nil, &config.Config{}, nil, nil),
+	}
+	account := &Account{
+		ID:       701,
+		Platform: PlatformGemini,
+		Type:     AccountTypeAPIKey,
+	}
+	body := []byte(`{"error":{"code":503,"message":"The model is overloaded. Please try again later.","status":"UNAVAILABLE"}}`)
+
+	before := time.Now()
+	svc.handleGeminiUpstreamError(context.Background(), account, http.StatusServiceUnavailable, http.Header{}, body)
+
+	require.Equal(t, 1, repo.overloadCalls)
+	require.Equal(t, int64(701), repo.lastOverloadID)
+	require.WithinDuration(t, before.Add(10*time.Minute), repo.lastOverloadEnd, 2*time.Second)
+}
+
+func TestHandleGeminiUpstreamError_500DoesNotApplyOverloadCooldown(t *testing.T) {
+	repo := &overloadAccountRepoStub{}
+	svc := &GeminiMessagesCompatService{
+		accountRepo:      repo,
+		rateLimitService: NewRateLimitService(repo, nil, &config.Config{}, nil, nil),
+	}
+	account := &Account{ID: 702, Platform: PlatformGemini, Type: AccountTypeAPIKey}
+
+	svc.handleGeminiUpstreamError(context.Background(), account, http.StatusInternalServerError, http.Header{}, []byte(`{"error":{"code":500}}`))
+	require.Zero(t, repo.overloadCalls)
+}
+
 // Vertex（service_account）429 响应不带任何可解析的重置时间时，走短冷却兜底，
 // 不再冷却到 PST 午夜（按量付费没有每日配额，长冷却会导致整组不可用）。
 func TestHandleGeminiUpstreamError_VertexFallbackUsesShortCooldown(t *testing.T) {

@@ -44,12 +44,16 @@ func GeminiToMessages(geminiResp map[string]any, model, messageID string, includ
 							}
 							args := fc["args"]
 							sawToolUse = true
-							contentBlocks = append(contentBlocks, map[string]any{
+							toolUse := map[string]any{
 								"type":  "tool_use",
 								"id":    toolID(fc),
 								"name":  name,
 								"input": args,
-							})
+							}
+							if signature != "" {
+								toolUse["signature"] = signature
+							}
+							contentBlocks = append(contentBlocks, toolUse)
 						}
 					}
 				}

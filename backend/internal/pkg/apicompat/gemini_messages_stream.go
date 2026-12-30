@@ -12,20 +12,22 @@ type GeminiMessagesStream struct {
 	toolID           func(map[string]any) string
 	validateToolCall func(map[string]any, string, string, map[string]bool) error
 
-	finishReason      string
-	sawToolUse        bool
-	sawVisibleContent bool
-	nextBlockIndex    int
-	openBlockIndex    int
-	openBlockType     string
-	seenText          string
-	seenThinking      string
-	thinkingSignature string
-	openToolIndex     int
-	openToolID        string
-	seenToolIDs       map[string]bool
-	openToolName      string
-	seenToolJSON      string
+	finishReason             string
+	sawToolUse               bool
+	sawVisibleContent        bool
+	nextBlockIndex           int
+	openBlockIndex           int
+	openBlockType            string
+	seenText                 string
+	seenThinking             string
+	thinkingSignature        string
+	openToolIndex            int
+	openToolID               string
+	seenToolIDs              map[string]bool
+	openToolName             string
+	seenToolJSON             string
+	openToolSignature        string
+	openToolSignatureOnStart bool
 }
 
 func NewGeminiMessagesStream(emit func(string, any), flush func(), toolID func(map[string]any) string, validateToolCall func(map[string]any, string, string, map[string]bool) error) *GeminiMessagesStream {
@@ -78,12 +80,7 @@ func (s *GeminiMessagesStream) Observe(geminiResp map[string]any, onText func())
 			if delta == "" && (!thought || signature == "") {
 				continue
 			}
-			if s.openToolIndex >= 0 {
-				s.emit("content_block_stop", map[string]any{"type": "content_block_stop", "index": s.openToolIndex})
-				s.openToolIndex = -1
-				s.openToolName = ""
-				s.seenToolJSON = ""
-			}
+			s.closeToolBlock()
 			if s.openBlockType != kind || (delta != "" && s.thinkingSignature != "") {
 				s.closeTextBlock()
 				s.openBlockType = kind
@@ -115,6 +112,11 @@ func (s *GeminiMessagesStream) Observe(geminiResp map[string]any, onText func())
 			continue
 		}
 
+		if signature != "" && s.openToolIndex >= 0 && text == "" && !thought {
+			s.openToolSignature = signature
+			continue
+		}
+
 		if fc, ok := part["functionCall"].(map[string]any); ok && fc != nil {
 			activeID, activeName := s.openToolID, s.openToolName
 			if s.openToolIndex < 0 {
@@ -138,13 +140,7 @@ func (s *GeminiMessagesStream) Observe(geminiResp map[string]any, onText func())
 			// An ID-less part is a distinct complete call, never a continuation
 			// inferred from its name or arguments.
 			if s.openToolIndex >= 0 && (wireID == "" || s.openToolID != wireID || s.openToolName != name) {
-				s.emit("content_block_stop", map[string]any{
-					"type":  "content_block_stop",
-					"index": s.openToolIndex,
-				})
-				s.openToolIndex = -1
-				s.openToolName = ""
-				s.seenToolJSON = ""
+				s.closeToolBlock()
 			}
 
 			if s.openToolIndex < 0 {
@@ -154,17 +150,25 @@ func (s *GeminiMessagesStream) Observe(geminiResp map[string]any, onText func())
 				s.nextBlockIndex++
 				s.sawToolUse = true
 				s.sawVisibleContent = true
+				s.openToolSignature = signature
+				s.openToolSignatureOnStart = signature != ""
 
+				toolUse := map[string]any{
+					"type":  "tool_use",
+					"id":    s.openToolID,
+					"name":  name,
+					"input": map[string]any{},
+				}
+				if signature != "" {
+					toolUse["signature"] = signature
+				}
 				s.emit("content_block_start", map[string]any{
-					"type":  "content_block_start",
-					"index": s.openToolIndex,
-					"content_block": map[string]any{
-						"type":  "tool_use",
-						"id":    s.openToolID,
-						"name":  name,
-						"input": map[string]any{},
-					},
+					"type":          "content_block_start",
+					"index":         s.openToolIndex,
+					"content_block": toolUse,
 				})
+			} else if signature != "" {
+				s.openToolSignature = signature
 			}
 
 			argsJSONText := "{}"
@@ -216,14 +220,31 @@ func (s *GeminiMessagesStream) closeTextBlock() {
 	s.openBlockIndex = -1
 }
 
-func (s *GeminiMessagesStream) Finish(inputTokens, outputTokens, cacheReadTokens int) error {
-	s.closeTextBlock()
-	if s.openToolIndex >= 0 {
-		s.emit("content_block_stop", map[string]any{
-			"type":  "content_block_stop",
+func (s *GeminiMessagesStream) closeToolBlock() {
+	if s.openToolIndex < 0 {
+		return
+	}
+	if s.openToolSignature != "" && !s.openToolSignatureOnStart {
+		s.emit("content_block_delta", map[string]any{
+			"type":  "content_block_delta",
 			"index": s.openToolIndex,
+			"delta": map[string]any{"type": "signature_delta", "signature": s.openToolSignature},
 		})
 	}
+	s.emit("content_block_stop", map[string]any{
+		"type":  "content_block_stop",
+		"index": s.openToolIndex,
+	})
+	s.openToolIndex = -1
+	s.openToolName = ""
+	s.seenToolJSON = ""
+	s.openToolSignature = ""
+	s.openToolSignatureOnStart = false
+}
+
+func (s *GeminiMessagesStream) Finish(inputTokens, outputTokens, cacheReadTokens int) error {
+	s.closeTextBlock()
+	s.closeToolBlock()
 
 	if s.finishReason == "" {
 		return errors.New("Gemini stream ended without finishReason") //nolint:staticcheck // ST1005: preserve the existing externally surfaced provider error text.

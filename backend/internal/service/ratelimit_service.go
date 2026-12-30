@@ -372,6 +372,18 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 		return false
 	}
 
+	// Google returns HTTP 503 UNAVAILABLE when a Gemini model is overloaded.
+	// Failover already retries another account, but without an overload cooldown
+	// sticky sessions keep selecting the same unavailable account.
+	if statusCode == http.StatusServiceUnavailable && account.Platform == PlatformGemini {
+		if customErrorCodesEnabled {
+			s.handleCustomErrorCode(ctx, account, statusCode, extractUpstreamErrorMessage(responseBody))
+			return true
+		}
+		s.handle529(ctx, account)
+		return false
+	}
+
 	if len(requestedModel) > 0 && s.HandleUpstreamModelNotFound(ctx, account, requestedModel[0], statusCode, responseBody) {
 		return true
 	}
@@ -2123,7 +2135,10 @@ func (s *RateLimitService) handle529(ctx context.Context, account *Account) {
 
 	until := time.Now().Add(time.Duration(cooldownMinutes) * time.Minute)
 	s.notifyAccountSchedulingBlocked(account, until, "529")
-	if err := s.accountRepo.SetOverloaded(ctx, account.ID, until); err != nil {
+	// Persist even if the client disconnected and cancelled the request context.
+	stateCtx, cancelState := openAIAccountStateContext(ctx)
+	defer cancelState()
+	if err := s.accountRepo.SetOverloaded(stateCtx, account.ID, until); err != nil {
 		slog.Warn("overload_set_failed", "account_id", account.ID, "error", err)
 		return
 	}

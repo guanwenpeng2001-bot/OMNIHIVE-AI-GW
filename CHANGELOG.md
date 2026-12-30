@@ -4,6 +4,13 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+### Fixed
+
+- Map Anthropic SSE `rate_limit_error` and `authentication_error` frames to 429 and 401, and apply the same account cooldown used for HTTP failures.
+- Keep Gemini `functionCall.thoughtSignature` on Messages `tool_use` blocks, including streamed replies, so the next turn can round-trip the original signature.
+- Preserve Anthropic thinking signatures as Responses `encrypted_content` on both buffered and streamed replies.
+- Cool down Gemini accounts after HTTP 503 overload responses, and persist 529 overload cooldowns even if the client disconnects.
+
 ## 0.3.52 - 2026-12-30
 
 ### Fixed

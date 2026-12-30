@@ -37,15 +37,20 @@ func AnthropicToResponsesResponse(resp *AnthropicResponse) *ResponsesResponse {
 	for _, block := range resp.Content {
 		switch block.Type {
 		case "thinking":
-			if block.Thinking != "" {
-				outputs = append(outputs, ResponsesOutput{
-					Type: "reasoning",
-					ID:   generateItemID(),
-					Summary: []ResponsesSummary{{
+			signature := strings.TrimSpace(block.Signature)
+			if block.Thinking != "" || signature != "" {
+				item := ResponsesOutput{
+					Type:             "reasoning",
+					ID:               generateItemID(),
+					EncryptedContent: signature,
+				}
+				if block.Thinking != "" {
+					item.Summary = []ResponsesSummary{{
 						Type: "summary_text",
 						Text: block.Thinking,
-					}},
-				})
+					}}
+				}
+				outputs = append(outputs, item)
 			}
 		case "text":
 			if block.Text != "" {
@@ -163,9 +168,10 @@ type AnthropicEventToResponsesState struct {
 	CurrentName   string
 
 	// Content of the currently open item, folded into Outputs when it closes.
-	CurrentContent []ResponsesContentPart // message
-	CurrentArgs    string                 // function_call
-	CurrentSummary string                 // reasoning
+	CurrentContent   []ResponsesContentPart // message
+	CurrentArgs      string                 // function_call
+	CurrentSummary   string                 // reasoning
+	CurrentSignature string                 // reasoning encrypted_content
 
 	// Inline tool input is emitted at block stop only if no argument delta arrived.
 	PendingToolInput string
@@ -295,12 +301,14 @@ func anthToResHandleContentBlockStart(evt *AnthropicStreamEvent, state *Anthropi
 		state.CurrentItemID = generateItemID()
 		state.CurrentItemType = "reasoning"
 		state.ContentIndex = 0
+		state.CurrentSignature = strings.TrimSpace(evt.ContentBlock.Signature)
 
 		events = append(events, makeResponsesEvent(state, "response.output_item.added", &ResponsesStreamEvent{
 			OutputIndex: state.OutputIndex,
 			Item: &ResponsesOutput{
-				Type: "reasoning",
-				ID:   state.CurrentItemID,
+				Type:             "reasoning",
+				ID:               state.CurrentItemID,
+				EncryptedContent: state.CurrentSignature,
 			},
 		}))
 
@@ -414,7 +422,9 @@ func anthToResHandleContentBlockDelta(evt *AnthropicStreamEvent, state *Anthropi
 		})}
 
 	case "signature_delta":
-		// Anthropic signature deltas have no Responses equivalent; skip
+		if signature := strings.TrimSpace(evt.Delta.Signature); signature != "" {
+			state.CurrentSignature = signature
+		}
 		return nil
 	}
 
@@ -584,6 +594,7 @@ func closeCurrentResponsesItem(state *AnthropicEventToResponsesState) []Response
 		if state.CurrentSummary != "" {
 			item.Summary = []ResponsesSummary{{Type: "summary_text", Text: state.CurrentSummary}}
 		}
+		item.EncryptedContent = state.CurrentSignature
 	}
 	state.Outputs = append(state.Outputs, item)
 
@@ -596,6 +607,7 @@ func closeCurrentResponsesItem(state *AnthropicEventToResponsesState) []Response
 	state.CurrentArgs = ""
 	state.PendingToolInput = ""
 	state.CurrentSummary = ""
+	state.CurrentSignature = ""
 	state.TextAccum = ""
 	state.OutputIndex++
 	state.ContentIndex = 0
