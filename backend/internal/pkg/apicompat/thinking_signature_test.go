@@ -82,3 +82,70 @@ func TestAnthropicThinkingBlockAlwaysMarshalsSignatureField(t *testing.T) {
 		require.Equal(t, "", sig)
 	})
 }
+
+func TestAnthropicToResponsesResponsePreservesThinkingSignature(t *testing.T) {
+	out := AnthropicToResponsesResponse(&AnthropicResponse{
+		ID:    "msg_sig",
+		Model: "claude-sonnet-4-5",
+		Content: []AnthropicContentBlock{
+			{Type: "thinking", Thinking: "plan", Signature: "enc-claude-1"},
+			{Type: "text", Text: "done"},
+		},
+	})
+	require.GreaterOrEqual(t, len(out.Output), 2)
+	require.Equal(t, "reasoning", out.Output[0].Type)
+	require.Equal(t, "enc-claude-1", out.Output[0].EncryptedContent)
+	require.Equal(t, "plan", out.Output[0].Summary[0].Text)
+}
+
+func TestAnthropicToResponsesResponseKeepsSignatureOnlyThinking(t *testing.T) {
+	out := AnthropicToResponsesResponse(&AnthropicResponse{
+		ID:    "msg_sig_only",
+		Model: "claude-sonnet-4-5",
+		Content: []AnthropicContentBlock{
+			{Type: "thinking", Signature: "enc-only"},
+			{Type: "text", Text: "done"},
+		},
+	})
+	require.Equal(t, "reasoning", out.Output[0].Type)
+	require.Equal(t, "enc-only", out.Output[0].EncryptedContent)
+}
+
+func TestAnthropicEventToResponsesPreservesSignatureDelta(t *testing.T) {
+	state := NewAnthropicEventToResponsesState()
+	index := 0
+	AnthropicEventToResponsesEvents(&AnthropicStreamEvent{
+		Type:    "message_start",
+		Message: &AnthropicResponse{ID: "msg_stream_sig", Model: "claude-sonnet-4-5"},
+	}, state)
+	AnthropicEventToResponsesEvents(&AnthropicStreamEvent{
+		Type:         "content_block_start",
+		Index:        &index,
+		ContentBlock: &AnthropicContentBlock{Type: "thinking"},
+	}, state)
+	AnthropicEventToResponsesEvents(&AnthropicStreamEvent{
+		Type:  "content_block_delta",
+		Index: &index,
+		Delta: &AnthropicDelta{Type: "thinking_delta", Thinking: "plan"},
+	}, state)
+	AnthropicEventToResponsesEvents(&AnthropicStreamEvent{
+		Type:  "content_block_delta",
+		Index: &index,
+		Delta: &AnthropicDelta{Type: "signature_delta", Signature: "enc-stream-1"},
+	}, state)
+	events := AnthropicEventToResponsesEvents(&AnthropicStreamEvent{
+		Type:  "content_block_stop",
+		Index: &index,
+	}, state)
+
+	var done *ResponsesOutput
+	for i := range events {
+		if events[i].Type == "response.output_item.done" && events[i].Item != nil {
+			done = events[i].Item
+		}
+	}
+	require.NotNil(t, done)
+	require.Equal(t, "reasoning", done.Type)
+	require.Equal(t, "enc-stream-1", done.EncryptedContent)
+	require.Equal(t, "plan", done.Summary[0].Text)
+}

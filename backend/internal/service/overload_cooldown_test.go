@@ -35,10 +35,11 @@ func (r *errSettingRepo) Get(_ context.Context, _ string) (*Setting, error) {
 
 type overloadAccountRepoStub struct {
 	mockAccountRepoForGemini
-	overloadCalls   int
-	errorCalls      int
-	lastOverloadID  int64
-	lastOverloadEnd time.Time
+	overloadCalls      int
+	errorCalls         int
+	lastOverloadID     int64
+	lastOverloadEnd    time.Time
+	lastOverloadCtxErr error
 }
 
 func (r *overloadAccountRepoStub) SetError(_ context.Context, _ int64, _ string) error {
@@ -46,10 +47,11 @@ func (r *overloadAccountRepoStub) SetError(_ context.Context, _ int64, _ string)
 	return nil
 }
 
-func (r *overloadAccountRepoStub) SetOverloaded(_ context.Context, id int64, until time.Time) error {
+func (r *overloadAccountRepoStub) SetOverloaded(ctx context.Context, id int64, until time.Time) error {
 	r.overloadCalls++
 	r.lastOverloadID = id
 	r.lastOverloadEnd = until
+	r.lastOverloadCtxErr = ctx.Err()
 	return nil
 }
 
@@ -193,6 +195,19 @@ func TestSetOverloadCooldownSettings_AcceptsBoundaries(t *testing.T) {
 // ===========================================================================
 // RateLimitService: handle529 behaviour
 // ===========================================================================
+
+func TestHandle529_PersistsAfterRequestCancel(t *testing.T) {
+	accountRepo := &overloadAccountRepoStub{}
+	svc := NewRateLimitService(accountRepo, nil, &config.Config{}, nil, nil)
+	account := &Account{ID: 42, Platform: PlatformAnthropic, Type: AccountTypeOAuth}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	svc.handle529(ctx, account)
+
+	require.Equal(t, 1, accountRepo.overloadCalls)
+	require.NoError(t, accountRepo.lastOverloadCtxErr)
+}
 
 func TestHandle529_EnabledFromDB_PausesAccount(t *testing.T) {
 	accountRepo := &overloadAccountRepoStub{}

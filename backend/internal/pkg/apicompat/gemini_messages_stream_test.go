@@ -111,3 +111,75 @@ func TestGeminiMessagesThinkingBlocks(t *testing.T) {
 		"start 1 text", "1 text_delta abc", "stop 1", "start 2 tool_use", "2 input_json_delta {}", "stop 2",
 		"start 3 text", "3 text_delta d", "stop 3"}, got)
 }
+
+func TestGeminiToMessagesPreservesFunctionCallThoughtSignature(t *testing.T) {
+	reply := map[string]any{
+		"candidates": []any{map[string]any{
+			"content": map[string]any{"parts": []any{
+				map[string]any{
+					"thoughtSignature": "tool-sig-1",
+					"functionCall":     map[string]any{"id": "call_1", "name": "lookup", "args": map[string]any{"q": "x"}},
+				},
+			}},
+			"finishReason": "STOP",
+		}},
+	}
+	out := GeminiToMessages(reply, "gemini", "msg", false, func(map[string]any) string { return "call_1" }, nil)
+	blocks, ok := out["content"].([]any)
+	require.True(t, ok)
+	require.Len(t, blocks, 1)
+	block, ok := blocks[0].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "tool_use", block["type"])
+	require.Equal(t, "tool-sig-1", block["signature"])
+
+	history, err := convertClaudeMessagesToGeminiContents([]any{map[string]any{"role": "assistant", "content": blocks}}, map[string]string{})
+	require.NoError(t, err)
+	item, ok := history[0].(map[string]any)
+	require.True(t, ok)
+	parts, ok := item["parts"].([]any)
+	require.True(t, ok)
+	part, ok := parts[0].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "tool-sig-1", part["thoughtSignature"])
+}
+
+func TestGeminiMessagesStreamPreservesFunctionCallThoughtSignature(t *testing.T) {
+	var starts []map[string]any
+	var deltas []map[string]any
+	stream := NewGeminiMessagesStream(func(event string, raw any) {
+		e, ok := raw.(map[string]any)
+		require.True(t, ok)
+		switch event {
+		case "content_block_start":
+			block, ok := e["content_block"].(map[string]any)
+			require.True(t, ok)
+			starts = append(starts, block)
+		case "content_block_delta":
+			delta, ok := e["delta"].(map[string]any)
+			require.True(t, ok)
+			deltas = append(deltas, delta)
+		}
+	}, func() {}, func(call map[string]any) string {
+		id, _ := call["id"].(string)
+		return id
+	}, func(map[string]any, string, string, map[string]bool) error { return nil })
+
+	require.NoError(t, stream.Observe(map[string]any{
+		"candidates": []any{map[string]any{"content": map[string]any{"parts": []any{
+			map[string]any{"functionCall": map[string]any{"id": "call_1", "name": "lookup", "args": map[string]any{"q": "x"}}},
+		}}}},
+	}, func() {}))
+	require.NoError(t, stream.Observe(map[string]any{
+		"candidates": []any{map[string]any{
+			"content":      map[string]any{"parts": []any{map[string]any{"thoughtSignature": "late-tool-sig"}}},
+			"finishReason": "STOP",
+		}},
+	}, func() {}))
+	require.NoError(t, stream.Finish(1, 1, 0))
+
+	require.Len(t, starts, 1)
+	require.Equal(t, "tool_use", starts[0]["type"])
+	require.Empty(t, starts[0]["signature"])
+	require.Contains(t, deltas, map[string]any{"type": "signature_delta", "signature": "late-tool-sig"})
+}
