@@ -4,6 +4,8 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.53 - 2026-12-31
+
 ### Fixed
 
 - Map Anthropic SSE `rate_limit_error` and `authentication_error` frames to 429 and 401, and apply the same account cooldown used for HTTP failures.
