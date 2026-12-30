@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -456,7 +457,16 @@ func TestProxyNegotiationHonorsCancellation(t *testing.T) {
 				t.Fatal("dial still waiting for the proxy")
 			}
 			_, err = io.Copy(io.Discard, peer)
-			require.NoError(t, err, "peer must observe the tunnel close")
+			require.True(t, peerObservedTunnelClose(err), "peer must observe the tunnel close: %v", err)
 		})
 	}
+}
+
+// peerObservedTunnelClose reports whether a proxy peer saw the client tear down
+// the socket. A graceful FIN surfaces as io.EOF (io.Copy returns nil). On Linux,
+// closing a TCP socket that still has unread data sends RST, so the peer can
+// observe ECONNRESET instead. Both outcomes mean the cancelled dial closed the
+// tunnel; a hang still fails via the peer deadline.
+func peerObservedTunnelClose(err error) bool {
+	return err == nil || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
 }
