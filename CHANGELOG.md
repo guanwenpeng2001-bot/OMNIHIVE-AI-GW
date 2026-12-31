@@ -4,6 +4,13 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+### Fixed
+
+- Include `base_instructions` in generated Codex model catalogs so older Codex clients can load the list.
+- Release the finished request context from idle pooled OpenAI WebSocket connections after each write.
+- Keep Grok context-window refusals visible on Messages, Chat Completions, and Responses instead of a generic upstream 400.
+- Send only `images` for multipart Grok image edits with more than one source, matching xAI's mutually exclusive fields.
+
 ## 0.3.57 - 2026-12-31
 
 ### Fixed

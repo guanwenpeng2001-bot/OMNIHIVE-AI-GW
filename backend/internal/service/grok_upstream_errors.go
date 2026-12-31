@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -305,4 +307,60 @@ func (s *OpenAIGatewayService) applyGrokForbiddenPolicy(ctx context.Context, acc
 		s.tempUnscheduleGrok(ctx, account, cooldown, "grok configured forbidden rule")
 	}
 	return true
+}
+
+// grokContextLengthExceededMarker is the reason tag xAI puts in front of its
+// context-window refusal, e.g. HTTP 400
+// {"code":"invalid-argument","error":"Failed to start sampling: [input_too_large] The prompt is too long for this model’s context window (612345 tokens > 500000 tokens)"}.
+// invalid-argument alone is shared by every malformed request, so only this
+// explicit tag is trusted.
+const grokContextLengthExceededMarker = "[input_too_large]"
+
+const grokContextLengthExceededMessage = "The prompt is too long for this model's context window"
+
+var reGrokContextWindowTokens = regexp.MustCompile(`\((\d+)\s+tokens\s*>\s*(\d+)\s+tokens\)`)
+
+type grokContextLengthExceeded struct {
+	Message string
+	Window  int64
+}
+
+// detectGrokContextLengthExceeded reports whether an xAI 400 is the explicit
+// context-window refusal. Token counts are copied only when the same upstream
+// message states them; otherwise the refusal is still reported with a message
+// that carries no numbers.
+func detectGrokContextLengthExceeded(statusCode int, body []byte) (grokContextLengthExceeded, bool) {
+	if statusCode != http.StatusBadRequest || len(body) == 0 {
+		return grokContextLengthExceeded{}, false
+	}
+	for _, candidate := range grokStructuredErrorMessageCandidates(body) {
+		if !strings.Contains(strings.ToLower(candidate), grokContextLengthExceededMarker) {
+			continue
+		}
+		result := grokContextLengthExceeded{Message: grokContextLengthExceededMessage}
+		if m := reGrokContextWindowTokens.FindStringSubmatch(candidate); len(m) == 3 {
+			actual, errA := strconv.ParseInt(m[1], 10, 64)
+			limit, errB := strconv.ParseInt(m[2], 10, 64)
+			if errA == nil && errB == nil && limit > 0 {
+				result.Message += " (" + strconv.FormatInt(actual, 10) + " tokens > " + strconv.FormatInt(limit, 10) + " tokens)"
+				result.Window = limit
+			}
+		}
+		return result, true
+	}
+	return grokContextLengthExceeded{}, false
+}
+
+// grokCompatClientErrorMessage keeps a Grok context-window refusal visible to
+// Messages, Chat Completions, and Responses clients. xAI writes that reason in
+// a top-level error string, which extractUpstreamErrorMessage does not read.
+func grokCompatClientErrorMessage(account *Account, statusCode int, body []byte, extracted string) string {
+	extracted = strings.TrimSpace(extracted)
+	if extracted != "" || account == nil || account.Platform != PlatformGrok {
+		return extracted
+	}
+	if exceeded, ok := detectGrokContextLengthExceeded(statusCode, body); ok {
+		return exceeded.Message
+	}
+	return extracted
 }

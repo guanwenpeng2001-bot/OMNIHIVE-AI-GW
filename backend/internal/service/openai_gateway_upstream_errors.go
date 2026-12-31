@@ -565,7 +565,9 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 	}
 
 	upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(body))
+	clientMsg := grokCompatClientErrorMessage(account, resp.StatusCode, body, upstreamMsg)
 	upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
+	clientMsg = sanitizeUpstreamErrorMessage(clientMsg)
 	upstreamDetail := ""
 	if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {
 		maxBytes := s.cfg.Gateway.LogUpstreamErrorBodyMaxBytes
@@ -756,7 +758,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 	// 回真实状态码 + invalid_request_error + 真实 message；/v1/images 还额外透传
 	// code/param。原生 Responses 是唯一漏掉的一条。
 	if isOpenAIDeterministicClientError(resp.StatusCode) {
-		writeOpenAIUpstreamClientError(c, resp.StatusCode, body, upstreamMsg)
+		writeOpenAIUpstreamClientError(c, resp.StatusCode, body, firstNonEmpty(clientMsg, upstreamMsg))
 		if upstreamMsg == "" {
 			return nil, fmt.Errorf("upstream error: %d", resp.StatusCode)
 		}
@@ -873,11 +875,16 @@ func (s *OpenAIGatewayService) handleCompatErrorResponseWithCode(
 		return nil, fmt.Errorf("grok content policy rejection: %s", clientMsg)
 	}
 
-	upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(body))
+	extractedMsg := strings.TrimSpace(extractUpstreamErrorMessage(body))
+	upstreamMsg := extractedMsg
 	if upstreamMsg == "" {
 		upstreamMsg = fmt.Sprintf("Upstream error: %d", resp.StatusCode)
 	}
 	upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
+	clientMsg := sanitizeUpstreamErrorMessage(grokCompatClientErrorMessage(account, resp.StatusCode, body, extractedMsg))
+	if clientMsg == "" {
+		clientMsg = upstreamMsg
+	}
 
 	upstreamDetail := ""
 	if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {
@@ -1022,9 +1029,9 @@ func (s *OpenAIGatewayService) handleCompatErrorResponseWithCode(
 		code = publicCompatBadRequestCode(body)
 	}
 	if code != "" {
-		writeCodedError(c, resp.StatusCode, errType, upstreamMsg, code)
+		writeCodedError(c, resp.StatusCode, errType, clientMsg, code)
 	} else {
-		writeError(c, resp.StatusCode, errType, upstreamMsg)
+		writeError(c, resp.StatusCode, errType, clientMsg)
 	}
 	return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
 }

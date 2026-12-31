@@ -434,6 +434,7 @@ func newConfiguredCodexModelDescriptor(modelID string) configuredCodexModelDescr
 		AdditionalSpeedTiers:              []string{},
 		ServiceTiers:                      []configuredCodexServiceTier{},
 		ModelMessages:                     configuredCodexModelMessages{InstructionsTemplate: codexInstructionsTemplateForModel(modelID)},
+		BaseInstructions:                  codexInstructionsTemplateForModel(modelID),
 		SupportsReasoningSummaryParameter: true,
 		DefaultReasoningSummary:           "auto",
 		WebSearchToolType:                 "text",

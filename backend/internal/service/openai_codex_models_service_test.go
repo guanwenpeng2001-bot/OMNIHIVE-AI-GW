@@ -204,6 +204,7 @@ func requireCompleteConfiguredCodexModel(t *testing.T, model map[string]any, slu
 	require.Equal(t, "list", model["visibility"])
 	require.Equal(t, true, model["supported_in_api"])
 	require.NotNil(t, model["priority"])
+	require.NotEmpty(t, model["base_instructions"])
 	require.Equal(t, []any{}, model["additional_speed_tiers"])
 	require.IsType(t, []any{}, model["service_tiers"])
 	require.Contains(t, model, "default_service_tier")
@@ -432,6 +433,21 @@ func TestBuildCodexModelsManifestUsesGPT6AstraInstructions(t *testing.T) {
 		strings.TrimSpace(manifest.Models[0].ModelMessages.InstructionsTemplate),
 		"You are Codex, an agent based on GPT-6.",
 	))
+}
+
+func TestBuildCodexModelsManifestIncludesBaseInstructions(t *testing.T) {
+	body, err := BuildCodexModelsManifest([]string{"custom-model", "gpt-5.5"})
+	require.NoError(t, err)
+	models := decodeCodexManifestModels(t, body)
+	require.Len(t, models, 2)
+	for _, model := range models {
+		messages, ok := model["model_messages"].(map[string]any)
+		require.True(t, ok)
+		require.NotEmpty(t, model["base_instructions"])
+		require.NotEmpty(t, messages["instructions_template"])
+		require.Equal(t, messages["instructions_template"], model["base_instructions"])
+	}
+	require.NotEqual(t, models[0]["base_instructions"], models[1]["base_instructions"])
 }
 
 func effortsFromConfiguredCodexLevels(levels []configuredCodexReasoningLevel) []string {
