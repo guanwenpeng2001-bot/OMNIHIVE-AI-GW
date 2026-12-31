@@ -4,6 +4,8 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.61 - 2026-12-31
+
 ### Fixed
 
 - Surface Gemini HTTP 200 error envelopes on Chat Completions instead of an empty successful reply, including streamed failures.
