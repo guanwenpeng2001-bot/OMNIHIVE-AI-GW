@@ -4,6 +4,14 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+### Fixed
+
+- Keep Chat Completions `input_audio` on Responses conversion, including Gemini document bridging, instead of dropping the audio into an empty user turn.
+- Keep an HTTP sticky session bound when a WebSocket probe cannot use that account, instead of clearing the binding on transport mismatch.
+- Honor OpenAI `*_responses_websockets_v2_mode` when deciding whether upstream Responses WebSocket v2 is enabled.
+- Clamp DeepSeek Chat Completions `temperature` into `[0, 1.99]` so values `>= 2` are not rejected upstream.
+- Replay missing Gemini thought signatures on AI Studio Chat Completions tool calls so later turns are not rejected with HTTP 400.
+
 ## 0.3.63 - 2027-01-01
 
 ### Fixed

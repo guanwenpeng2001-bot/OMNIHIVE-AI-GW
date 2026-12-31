@@ -3023,6 +3023,52 @@ func TestOpenAIGatewayService_SelectAccountWithScheduler_RequiredWSV2_SkipsStick
 	}
 }
 
+func TestOpenAIGatewayService_SelectAccountWithScheduler_KeepsHTTPStickyOnWSTransportMismatch(t *testing.T) {
+	ctx := context.Background()
+	groupID := int64(1012)
+	account := Account{
+		ID:          2203,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Concurrency: 1,
+		GroupIDs:    []int64{groupID},
+	}
+	cache := &schedulerTestGatewayCache{
+		sessionBindings: map[string]int64{
+			"openai:session_hash_ws_http_only": account.ID,
+		},
+	}
+
+	svc := &OpenAIGatewayService{
+		accountRepo:        schedulerTestOpenAIAccountRepo{accounts: []Account{account}},
+		cache:              cache,
+		cfg:                newSchedulerTestOpenAIWSV2Config(),
+		rateLimitService:   newOpenAIAdvancedSchedulerRateLimitService("true"),
+		concurrencyService: NewConcurrencyService(schedulerTestConcurrencyCache{}),
+	}
+
+	selection, _, err := svc.SelectAccountWithScheduler(
+		ctx,
+		&groupID,
+		"",
+		"session_hash_ws_http_only",
+		"gpt-5.1",
+		nil,
+		OpenAIUpstreamTransportResponsesWebsocketV2,
+		false,
+	)
+	if selection != nil && selection.ReleaseFunc != nil {
+		selection.ReleaseFunc()
+	}
+	require.Equal(t, account.ID, cache.sessionBindings["openai:session_hash_ws_http_only"])
+	require.Zero(t, cache.deletedSessions["openai:session_hash_ws_http_only"])
+	if err != nil {
+		require.ErrorIs(t, err, ErrNoAvailableAccounts)
+	}
+}
+
 func TestOpenAIGatewayService_SelectAccountWithScheduler_ClearsStickyAccountOutsideGroup(t *testing.T) {
 	ctx := context.Background()
 	groupID := int64(1013)

@@ -248,6 +248,12 @@ func responsesFunctionOutputToAnthropicContent(item ResponsesInputItem) json.Raw
 				if source := dataURIToAnthropicImageSource(part.ImageURL); source != nil {
 					blocks = append(blocks, AnthropicContentBlock{Type: "image", Source: source})
 				}
+			case "input_audio":
+				if uri, ok := chatInputAudioDataURI(part.InputAudio); ok {
+					if source := dataURIToAnthropicImageSource(uri); source != nil {
+						blocks = append(blocks, AnthropicContentBlock{Type: "document", Source: source})
+					}
+				}
 			}
 		}
 		if len(blocks) > 0 {
@@ -471,6 +477,15 @@ func convertResponsesUserToAnthropicContent(raw json.RawMessage) (json.RawMessag
 					Type:   "image",
 					Source: src,
 				})
+			}
+		case "input_audio":
+			if uri, ok := chatInputAudioDataURI(p.InputAudio); ok {
+				if src := dataURIToAnthropicImageSource(uri); src != nil {
+					blocks = append(blocks, AnthropicContentBlock{
+						Type:   "document",
+						Source: src,
+					})
+				}
 			}
 		}
 	}

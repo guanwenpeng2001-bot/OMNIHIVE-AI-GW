@@ -283,6 +283,8 @@ func (s *OpenAIGatewayService) sendCCUpstreamRequest(
 	}
 	// Fill only missing replay reasoning at the final shared chat boundary.
 	body = ensureDeepSeekChatReasoningPlaceholders(account, body)
+	body = clampDeepSeekChatTemperature(account, body)
+	body = ensureGeminiChatThoughtSignatures(account, body)
 	upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)
 	if owned, _ := ctx.Value(boundedStreamContextKey{}).(bool); owned {
 		upstreamCtx = ctx

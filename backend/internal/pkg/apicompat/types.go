@@ -372,10 +372,11 @@ func (i *ResponsesInputItem) UnmarshalJSON(data []byte) error {
 // ResponsesContentPart is a typed content part in a Responses message.
 type ResponsesContentPart struct {
 	PromptCacheBreakpoint *ResponsesPromptCacheBreakpoint `json:"prompt_cache_breakpoint,omitempty"`
-	Type                  string                          `json:"type"` // "input_text" | "output_text" | "refusal" | "input_image" | "input_file"
+	Type                  string                          `json:"type"` // "input_text" | "output_text" | "refusal" | "input_image" | "input_file" | "input_audio"
 	Text                  string                          `json:"text,omitempty"`
 	Refusal               string                          `json:"refusal,omitempty"`
 	ImageURL              string                          `json:"image_url,omitempty"` // data URI for input_image
+	InputAudio            *ChatInputAudio                 `json:"input_audio,omitempty"`
 
 	// input_file fields.
 	Filename string `json:"filename,omitempty"`
@@ -800,10 +801,17 @@ type ChatMessage struct {
 
 // ChatContentPart is a typed content part in a multi-modal message.
 type ChatContentPart struct {
-	Type     string        `json:"type"` // "text" | "image_url" | "file"
-	Text     string        `json:"text,omitempty"`
-	ImageURL *ChatImageURL `json:"image_url,omitempty"`
-	File     *ChatFile     `json:"file,omitempty"`
+	Type       string          `json:"type"` // "text" | "image_url" | "file" | "input_audio"
+	Text       string          `json:"text,omitempty"`
+	ImageURL   *ChatImageURL   `json:"image_url,omitempty"`
+	File       *ChatFile       `json:"file,omitempty"`
+	InputAudio *ChatInputAudio `json:"input_audio,omitempty"`
+}
+
+// ChatInputAudio contains the payload of a Chat Completions input_audio part.
+type ChatInputAudio struct {
+	Data   string `json:"data"`
+	Format string `json:"format"`
 }
 
 // ChatImageURL contains the URL for an image content part.

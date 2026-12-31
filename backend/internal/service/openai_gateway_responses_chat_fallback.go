@@ -612,3 +612,32 @@ func ensureDeepSeekChatReasoningPlaceholders(account *Account, body []byte) []by
 	}
 	return updated
 }
+
+const deepSeekChatTemperatureMax = 1.99
+
+// clampDeepSeekChatTemperature keeps DeepSeek-family Chat Completions
+// temperature inside [0, 1.99]. Values >= 2 are rejected upstream, sometimes
+// with a misleading type error.
+func clampDeepSeekChatTemperature(account *Account, body []byte) []byte {
+	if !requiresDeepSeekChatReasoning(account, body) {
+		return body
+	}
+	temperature := gjson.GetBytes(body, "temperature")
+	if temperature.Type != gjson.Number {
+		return body
+	}
+	value := temperature.Float()
+	clamped := value
+	if value < 0 {
+		clamped = 0
+	} else if value >= 2 {
+		clamped = deepSeekChatTemperatureMax
+	}
+	if clamped == value {
+		return body
+	}
+	if updated, err := sjson.SetBytes(body, "temperature", clamped); err == nil {
+		return updated
+	}
+	return body
+}

@@ -251,3 +251,20 @@ func TestForwardResponses_NonDeepSeekChatFallbackDoesNotInjectReasoningPlacehold
 	require.NotNil(t, result)
 	require.False(t, gjson.GetBytes(upstream.lastBody, "messages.0.reasoning_content").Exists())
 }
+
+func TestClampDeepSeekChatTemperature(t *testing.T) {
+	deepSeekAccount := &Account{Platform: PlatformDeepseek, Type: AccountTypeAPIKey}
+	otherOpenAI := &Account{
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "sk-test", "base_url": "http://upstream.example"},
+	}
+
+	body := []byte(`{"model":"deepseek-v4.1-flash","temperature":2,"messages":[]}`)
+	clamped := clampDeepSeekChatTemperature(deepSeekAccount, body)
+	require.Equal(t, deepSeekChatTemperatureMax, gjson.GetBytes(clamped, "temperature").Float())
+
+	inRange := []byte(`{"model":"deepseek-v4.1-flash","temperature":1.2,"messages":[]}`)
+	require.Equal(t, inRange, clampDeepSeekChatTemperature(deepSeekAccount, inRange))
+	require.Equal(t, body, clampDeepSeekChatTemperature(otherOpenAI, body))
+}
