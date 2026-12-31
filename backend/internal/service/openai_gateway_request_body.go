@@ -1411,6 +1411,11 @@ func normalizeOpenAIResponsesWebSocketCompatibilityBody(body []byte, account *Ac
 		if err != nil {
 			return body, false, err
 		}
+	} else if next, flattened, err := flattenOpenAIResponsesChatStyleTools(normalized); err != nil {
+		return body, false, err
+	} else if flattened {
+		normalized = next
+		changed = true
 	}
 	if next, normalizedReasoningContent, err := normalizeOpenAIResponsesReasoningContentReplay(normalized); err != nil {
 		return body, false, err

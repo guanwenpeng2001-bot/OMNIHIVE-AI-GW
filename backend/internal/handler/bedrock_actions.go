@@ -220,7 +220,7 @@ func (h *GatewayHandler) forwardBedrockAction(c *gin.Context, admission *bedrock
 	sessionHash := h.gatewayService.GenerateSessionHash(parsed)
 	account, err := h.gatewayService.SelectAccountForModel(c.Request.Context(), admission.key.GroupID, sessionHash, admission.model)
 	if err != nil || account == nil {
-		cls := classifyNoAccountErrorFromGin(c, h.gatewayService, admission.key, admission.model, admission.model, service.PlatformBedrock)
+		cls := classifyNoAccountSelectionErrorFromGin(c, h.gatewayService, admission.key, admission.model, admission.model, service.PlatformBedrock, err)
 		if !cls.ModelNotFound {
 			markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 		}

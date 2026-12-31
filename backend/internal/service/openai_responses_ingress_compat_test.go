@@ -54,10 +54,34 @@ func TestNormalizeOpenAIResponsesLegacyIngressNativeInputRemainsAuthoritative(t 
 	require.False(t, gjson.GetBytes(normalized, "messages").Exists())
 	require.Equal(t, "msg_native", gjson.GetBytes(normalized, "input.0.id").String())
 	require.Equal(t, int64(1), gjson.GetBytes(normalized, "input.#").Int())
-	require.Equal(t, "native_shape", gjson.GetBytes(normalized, "tools.0.function.name").String())
-	require.False(t, gjson.GetBytes(normalized, "tools.0.name").Exists())
-	require.Equal(t, "native_shape", gjson.GetBytes(normalized, "tool_choice.function.name").String())
+	require.Equal(t, "native_shape", gjson.GetBytes(normalized, "tools.0.name").String())
+	require.False(t, gjson.GetBytes(normalized, "tools.0.function").Exists())
+	require.Equal(t, "native_shape", gjson.GetBytes(normalized, "tool_choice.name").String())
+	require.False(t, gjson.GetBytes(normalized, "tool_choice.function").Exists())
 	require.Equal(t, "resp_keep", gjson.GetBytes(normalized, "previous_response_id").String())
+}
+
+func TestNormalizeOpenAIResponsesLegacyIngressFlattensNativeChatStyleTools(t *testing.T) {
+	body := []byte(`{"model":"gpt-5.4","input":"weather?","tools":[{"type":"function","function":{"name":"lookup","description":"Lookup weather","parameters":{"type":"object"}}}],"tool_choice":{"type":"function","function":{"name":"lookup"}}}`)
+
+	normalized, changed, err := normalizeOpenAIResponsesLegacyIngress(body)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, "lookup", gjson.GetBytes(normalized, "tools.0.name").String())
+	require.Equal(t, "Lookup weather", gjson.GetBytes(normalized, "tools.0.description").String())
+	require.Equal(t, "object", gjson.GetBytes(normalized, "tools.0.parameters.type").String())
+	require.False(t, gjson.GetBytes(normalized, "tools.0.function").Exists())
+	require.Equal(t, "lookup", gjson.GetBytes(normalized, "tool_choice.name").String())
+	require.False(t, gjson.GetBytes(normalized, "tool_choice.function").Exists())
+}
+
+func TestNormalizeOpenAIResponsesLegacyIngressKeepsFlatResponsesTools(t *testing.T) {
+	body := []byte(`{"model":"gpt-5.4","input":"weather?","tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}}]}`)
+
+	normalized, changed, err := normalizeOpenAIResponsesLegacyIngress(body)
+	require.NoError(t, err)
+	require.False(t, changed)
+	require.Equal(t, body, normalized)
 }
 
 func TestNormalizeOpenAIResponsesLegacyIngressKeepsPromptAliasAndDropsCommands(t *testing.T) {

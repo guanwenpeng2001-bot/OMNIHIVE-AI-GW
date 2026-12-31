@@ -536,6 +536,63 @@ func TestIsModelRateLimited_AnthropicFableFamilyKey(t *testing.T) {
 	}
 }
 
+func TestModelSelectionBlockReasonDistinguishesNonRateLimitCooldowns(t *testing.T) {
+	future := time.Now().Add(10 * time.Minute).Format(time.RFC3339)
+	account := &Account{
+		Status:      StatusActive,
+		Schedulable: true,
+		Platform:    PlatformOpenAI,
+		Extra: map[string]any{
+			modelRateLimitsKey: map[string]any{
+				"gpt-5.4": map[string]any{
+					"rate_limit_reset_at": future,
+					"reason":              upstreamModelNotFoundReason,
+				},
+			},
+		},
+	}
+
+	require.Equal(t, upstreamModelNotFoundReason, account.modelSelectionBlockReason(context.Background(), "gpt-5.4"))
+	require.Equal(t, "model_rate_limited", (&Account{
+		Status:      StatusActive,
+		Schedulable: true,
+		Platform:    PlatformOpenAI,
+		Extra: map[string]any{
+			modelRateLimitsKey: map[string]any{
+				"gpt-5.4": map[string]any{
+					"rate_limit_reset_at": future,
+					"reason":              "429",
+				},
+			},
+		},
+	}).modelSelectionBlockReason(context.Background(), "gpt-5.4"))
+}
+
+func TestOpenAIEligibilityReportsModelNotFoundCooldownSeparately(t *testing.T) {
+	future := time.Now().Add(10 * time.Minute).Format(time.RFC3339)
+	account := &Account{
+		Status:      StatusActive,
+		Schedulable: true,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"model_mapping": map[string]any{"gpt-5.4": "gpt-5.4"},
+		},
+		Extra: map[string]any{
+			modelRateLimitsKey: map[string]any{
+				"gpt-5.4": map[string]any{
+					"rate_limit_reset_at": future,
+					"reason":              upstreamCodexPlanGatedModelReason,
+				},
+			},
+		},
+	}
+
+	require.Equal(t, upstreamCodexPlanGatedModelReason, openAICompatibleAccountEligibilityFailureReasonBeforeProfit(
+		context.Background(), account, PlatformOpenAI, "gpt-5.4", false, OpenAIEndpointCapabilityChatCompletions,
+	))
+}
+
 func TestIsAnthropicFableModel(t *testing.T) {
 	require.True(t, isAnthropicFableModel("claude-fable-5"))
 	require.True(t, isAnthropicFableModel("claude-fable-5[1m]"))

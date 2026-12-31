@@ -77,6 +77,15 @@ func TestOpenAIWSIngressEndedByClient_GatewayNormalClosureStillRecognised(t *tes
 
 // 收窄证明：1001 本身不足以豁免。网关也会因自身原因用 GoingAway 收场，
 // 客户端取消那一支已由 context.Canceled 覆盖，无需整类放行。
+func TestOpenAIWSClientClosedBeforeFirstMessage(t *testing.T) {
+	require.True(t, openAIWSClientClosedBeforeFirstMessage(coderws.CloseError{Code: coderws.StatusNormalClosure, Reason: "client done"}))
+	require.True(t, openAIWSClientClosedBeforeFirstMessage(coderws.CloseError{Code: coderws.StatusGoingAway, Reason: "client left"}))
+	require.True(t, openAIWSClientClosedBeforeFirstMessage(io.EOF))
+	require.True(t, openAIWSClientClosedBeforeFirstMessage(context.Canceled))
+	require.False(t, openAIWSClientClosedBeforeFirstMessage(context.DeadlineExceeded))
+	require.False(t, openAIWSClientClosedBeforeFirstMessage(coderws.CloseError{Code: coderws.StatusPolicyViolation, Reason: "bad frame"}))
+}
+
 func TestOpenAIWSIngressEndedByClient_GoingAwayWithoutCancellationStillReported(t *testing.T) {
 	err := service.NewOpenAIWSClientCloseError(
 		coderws.StatusGoingAway, "upstream going away", errors.New("upstream closed session"))

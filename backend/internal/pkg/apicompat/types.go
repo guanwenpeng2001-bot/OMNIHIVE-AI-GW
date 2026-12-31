@@ -7,6 +7,7 @@ package apicompat
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 )
 
 // ---------------------------------------------------------------------------
@@ -408,7 +409,9 @@ type ResponsesTool struct {
 	EnableVideoUnderstanding *bool    `json:"enable_video_understanding,omitempty"`
 }
 
-// UnmarshalJSON 容忍字符串形式的工具声明：codex 会以 "name" 简写声明 custom 工具，
+// UnmarshalJSON 容忍字符串形式的工具声明：codex 会以 "name" 简写声明 custom 工具。
+// Chat Completions 风格的嵌套 function 对象也会被摊平到 Responses 顶层字段，
+// 避免 /v1/responses 入站只读到空 name 后把工具定义丢掉。
 func (t *ResponsesTool) UnmarshalJSON(data []byte) error {
 	var name string
 	if err := json.Unmarshal(data, &name); err == nil {
@@ -416,11 +419,36 @@ func (t *ResponsesTool) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 	type alias ResponsesTool
-	var a alias
-	if err := json.Unmarshal(data, &a); err != nil {
+	var wire struct {
+		alias
+		Function *struct {
+			Name        string          `json:"name"`
+			Description string          `json:"description"`
+			Parameters  json.RawMessage `json:"parameters"`
+			Strict      *bool           `json:"strict"`
+		} `json:"function"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
-	*t = ResponsesTool(a)
+	*t = ResponsesTool(wire.alias)
+	if wire.Function != nil {
+		if strings.TrimSpace(t.Name) == "" {
+			t.Name = strings.TrimSpace(wire.Function.Name)
+		}
+		if t.Description == "" {
+			t.Description = wire.Function.Description
+		}
+		if len(bytes.TrimSpace(t.Parameters)) == 0 {
+			t.Parameters = wire.Function.Parameters
+		}
+		if t.Strict == nil {
+			t.Strict = wire.Function.Strict
+		}
+		if strings.TrimSpace(t.Type) == "" {
+			t.Type = "function"
+		}
+	}
 	return nil
 }
 

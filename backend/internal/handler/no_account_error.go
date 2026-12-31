@@ -35,12 +35,17 @@ type noAccountErrorClassification struct {
 }
 
 var selectionModelRateLimitedPattern = regexp.MustCompile(`(?:model_rate_limited|rate_limited)=(\d+)`)
+var selectionChannelRestrictedPattern = regexp.MustCompile(`(?:channel_restricted|channel_upstream_restricted)=(\d+)`)
+var channelPricingRestrictionModelPattern = regexp.MustCompile(`supporting model: (.+) \(channel pricing restriction\)`)
 
 // classifySelectionFailureError preserves the scheduler's compact reason when
 // every model-capable account is temporarily rate limited.
 func classifySelectionFailureError(err error, fallback noAccountErrorClassification) noAccountErrorClassification {
 	if err == nil {
 		return fallback
+	}
+	if restricted := classifyChannelModelRestrictedError(err, fallback); restricted.ModelNotFound {
+		return restricted
 	}
 	// A 404 model_not_found fallback is authoritative and must not be downgraded
 	// to a rate-limit verdict. classifyNoAccountError only reaches it through
@@ -59,7 +64,8 @@ func classifySelectionFailureError(err error, fallback noAccountErrorClassificat
 	if fallback.ModelNotFound {
 		return fallback
 	}
-	match := selectionModelRateLimitedPattern.FindStringSubmatch(strings.ToLower(err.Error()))
+	diagnostic := selectionFailureDiagnosticSuffix(err.Error())
+	match := selectionModelRateLimitedPattern.FindStringSubmatch(strings.ToLower(diagnostic))
 	if len(match) != 2 {
 		return fallback
 	}
@@ -72,6 +78,66 @@ func classifySelectionFailureError(err error, fallback noAccountErrorClassificat
 		ErrType: "rate_limit_error",
 		Message: "All available accounts are currently rate-limited. Please retry later.",
 	}
+}
+
+func classifyChannelModelRestrictedError(err error, fallback noAccountErrorClassification) noAccountErrorClassification {
+	if err == nil {
+		return fallback
+	}
+	message := err.Error()
+	if !strings.Contains(message, "channel pricing restriction") {
+		diagnostic := strings.ToLower(selectionFailureDiagnosticSuffix(message))
+		match := selectionChannelRestrictedPattern.FindStringSubmatch(diagnostic)
+		if len(match) != 2 {
+			return fallback
+		}
+		count, parseErr := strconv.Atoi(match[1])
+		if parseErr != nil || count <= 0 {
+			return fallback
+		}
+		if selectionModelRateLimitedPattern.MatchString(diagnostic) {
+			return fallback
+		}
+	}
+	model := ""
+	if parsed := channelPricingRestrictionModelPattern.FindStringSubmatch(message); len(parsed) == 2 {
+		model = strings.TrimSpace(parsed[1])
+	}
+	userMessage := "Model is not available on this channel"
+	if model != "" {
+		userMessage = fmt.Sprintf("Model %q is not available on this channel", model)
+	}
+	return noAccountErrorClassification{
+		Status:        http.StatusNotFound,
+		ErrType:       "model_not_found",
+		Message:       userMessage,
+		ModelNotFound: true,
+	}
+}
+
+func selectionFailureDiagnosticSuffix(message string) string {
+	message = strings.TrimSpace(message)
+	start := strings.LastIndex(message, "(")
+	end := strings.LastIndex(message, ")")
+	if start < 0 || end <= start {
+		return message
+	}
+	return message[start+1 : end]
+}
+
+// classifyNoAccountSelectionErrorFromGin classifies a selection miss and then
+// applies scheduler-specific 404/429 overrides from the original error.
+func classifyNoAccountSelectionErrorFromGin(
+	c *gin.Context,
+	diag service.ModelAvailabilityDiagnoser,
+	apiKey *service.APIKey,
+	routingModel string,
+	displayModel string,
+	platform string,
+	err error,
+) noAccountErrorClassification {
+	cls := classifyNoAccountErrorFromGin(c, diag, apiKey, routingModel, displayModel, platform)
+	return classifySelectionFailureError(err, cls)
 }
 
 // classifyNoAccountError decides between 404 model_not_found and 503

@@ -443,8 +443,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 				}
 			}
 			if len(fs.FailedAccountIDs) == 0 {
-				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, modelName, reqModel, service.PlatformGemini)
-				cls = classifySelectionFailureError(err, cls)
+				cls := classifyNoAccountSelectionErrorFromGin(c, h.gatewayService, apiKey, modelName, reqModel, service.PlatformGemini, err)
 				if !cls.ModelNotFound {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 				}

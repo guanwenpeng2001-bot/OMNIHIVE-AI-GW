@@ -427,6 +427,9 @@ func openAICompatibleAccountEligibilityFailureReasonBeforeProfit(ctx context.Con
 	}
 	if !account.IsSchedulableForModelWithContext(ctx, requestedModel) {
 		if account.IsSchedulable() {
+			if reason := account.modelSelectionBlockReason(ctx, requestedModel); reason != "" {
+				return reason
+			}
 			return "model_rate_limited"
 		}
 		return "not_schedulable"

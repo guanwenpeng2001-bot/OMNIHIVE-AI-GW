@@ -141,6 +141,7 @@ func (h *GatewayHandler) OpenCodeGenerateContent(c *gin.Context) {
 				return
 			}
 			cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.openAIGatewayService, apiKey, modelName, modelName)
+			cls = classifySelectionFailureError(err, cls)
 			if !cls.ModelNotFound {
 				markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 			}

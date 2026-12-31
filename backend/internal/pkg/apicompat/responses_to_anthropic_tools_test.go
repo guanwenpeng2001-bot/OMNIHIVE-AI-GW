@@ -315,3 +315,21 @@ func TestResponsesToAnthropic_CodexNamespaceRootUnionTool(t *testing.T) {
 	// 同名属性两侧的约束用嵌套联合保留，只允许出现在 properties 内部。
 	assert.Contains(t, string(wire), `"mode":{"anyOf":[{"enum":["view"]},{"enum":["update"]}]}`)
 }
+
+func TestResponsesToolUnmarshalJSONFlattensChatStyleFunction(t *testing.T) {
+	var tool ResponsesTool
+	require.NoError(t, json.Unmarshal([]byte(`{"type":"function","function":{"name":"lookup","description":"Lookup weather","parameters":{"type":"object"}}}`), &tool))
+	require.Equal(t, "function", tool.Type)
+	require.Equal(t, "lookup", tool.Name)
+	require.Equal(t, "Lookup weather", tool.Description)
+	require.JSONEq(t, `{"type":"object"}`, string(tool.Parameters))
+}
+
+func TestResponsesToAnthropicRequestKeepsNestedChatStyleTools(t *testing.T) {
+	var req ResponsesRequest
+	require.NoError(t, json.Unmarshal([]byte(`{"model":"claude-sonnet-4-5","input":"weather?","tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}]}`), &req))
+	anthropicReq, err := ResponsesToAnthropicRequest(&req)
+	require.NoError(t, err)
+	require.Len(t, anthropicReq.Tools, 1)
+	require.Equal(t, "lookup", anthropicReq.Tools[0].Name)
+}
