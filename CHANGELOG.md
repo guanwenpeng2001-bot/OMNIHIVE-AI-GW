@@ -4,6 +4,8 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.64 - 2027-01-01
+
 ### Fixed
 
 - Keep Chat Completions `input_audio` on Responses conversion, including Gemini document bridging, instead of dropping the audio into an empty user turn.
