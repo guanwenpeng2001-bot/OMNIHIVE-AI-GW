@@ -758,6 +758,13 @@ func isWebSearchTool(tool ClaudeTool) bool {
 		return true
 	}
 
+	// A function named web_search that carries an input schema is a client
+	// tool, not Anthropic/Gemini built-in search. Dropping it hid the caller's
+	// own search implementation.
+	if claudeToolHasInputSchema(tool) {
+		return false
+	}
+
 	name := strings.TrimSpace(tool.Name)
 	switch name {
 	case "web_search", "google_search", "web_search_20250305":
@@ -765,6 +772,13 @@ func isWebSearchTool(tool ClaudeTool) bool {
 	default:
 		return false
 	}
+}
+
+func claudeToolHasInputSchema(tool ClaudeTool) bool {
+	if len(tool.InputSchema) > 0 {
+		return true
+	}
+	return tool.Custom != nil && len(tool.Custom.InputSchema) > 0
 }
 
 func isCodeExecutionTool(tool ClaudeTool) bool {
@@ -803,13 +817,19 @@ func buildTools(tools []ClaudeTool) []GeminiToolDeclaration {
 
 		// 检查是否为 custom 类型工具 (MCP)
 		if tool.Type == "custom" {
-			if tool.Custom == nil || tool.Custom.InputSchema == nil {
+			switch {
+			case tool.Custom != nil && tool.Custom.InputSchema != nil:
+				description = tool.Custom.Description
+				inputSchema = tool.Custom.InputSchema
+			case tool.InputSchema != nil:
+				// Some clients send type=custom with a top-level input_schema
+				// instead of the nested custom object.
+				description = tool.Description
+				inputSchema = tool.InputSchema
+			default:
 				log.Printf("[Warning] Skipping invalid custom tool '%s': missing custom spec or input_schema", tool.Name)
 				continue
 			}
-			description = tool.Custom.Description
-			inputSchema = tool.Custom.InputSchema
-
 		} else {
 			// 标准格式: 从顶层字段获取
 			description = tool.Description

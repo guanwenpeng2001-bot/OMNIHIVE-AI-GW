@@ -318,6 +318,44 @@ func TestBuildTools_DropsWebSearchWhenClientFunctionsPresent(t *testing.T) {
 	require.Nil(t, result[0].GoogleSearch)
 }
 
+func TestBuildTools_KeepsClientWebSearchFunctionWithSchema(t *testing.T) {
+	tools := []ClaudeTool{
+		{
+			Name:        "web_search",
+			Description: "Search the public web",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{"query": map[string]any{"type": "string"}}},
+		},
+		{
+			Name:        "get_weather",
+			Description: "Get weather information",
+			InputSchema: map[string]any{"type": "object"},
+		},
+	}
+
+	result := buildTools(tools)
+	require.Len(t, result, 1)
+	require.Len(t, result[0].FunctionDeclarations, 2)
+	require.Equal(t, "web_search", result[0].FunctionDeclarations[0].Name)
+	require.Equal(t, "get_weather", result[0].FunctionDeclarations[1].Name)
+	require.Nil(t, result[0].GoogleSearch)
+}
+
+func TestBuildTools_CustomTypeUsesTopLevelInputSchema(t *testing.T) {
+	tools := []ClaudeTool{
+		{
+			Type:        "custom",
+			Name:        "lookup",
+			Description: "Lookup a record",
+			InputSchema: map[string]any{"type": "object"},
+		},
+	}
+
+	result := buildTools(tools)
+	require.Len(t, result, 1)
+	require.Len(t, result[0].FunctionDeclarations, 1)
+	require.Equal(t, "lookup", result[0].FunctionDeclarations[0].Name)
+}
+
 func TestBuildTools_KeepsWebSearchWhenNoClientFunctions(t *testing.T) {
 	tools := []ClaudeTool{
 		{

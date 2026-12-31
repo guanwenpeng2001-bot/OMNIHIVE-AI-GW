@@ -4,6 +4,13 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+### Fixed
+
+- Fail over first-turn OpenAI Responses WebSocket dials on 5xx, auth, unsupported-handshake, and network errors, not only HTTP 429.
+- Keep ModeRouterV2 from selecting ForceHTTP or zero-concurrency accounts for WebSocket ingress.
+- Declare client `web_search` functions and `type=custom` tools that carry a top-level `input_schema` on Antigravity and Gemini Messages.
+- Keep Gemini/Antigravity search sources from every stream chunk instead of only the first grounding list.
+
 ## 0.3.59 - 2026-12-31
 
 ### Fixed

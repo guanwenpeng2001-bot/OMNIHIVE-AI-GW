@@ -287,13 +287,47 @@ func (p *StreamingProcessor) captureGrounding(grounding *GeminiGroundingMetadata
 		return
 	}
 
-	if len(grounding.WebSearchQueries) > 0 && len(p.webSearchQueries) == 0 {
-		p.webSearchQueries = append([]string(nil), grounding.WebSearchQueries...)
+	seenQueries := make(map[string]struct{}, len(p.webSearchQueries)+len(grounding.WebSearchQueries))
+	for _, query := range p.webSearchQueries {
+		seenQueries[query] = struct{}{}
+	}
+	for _, query := range grounding.WebSearchQueries {
+		query = strings.TrimSpace(query)
+		if query == "" {
+			continue
+		}
+		if _, exists := seenQueries[query]; exists {
+			continue
+		}
+		seenQueries[query] = struct{}{}
+		p.webSearchQueries = append(p.webSearchQueries, query)
 	}
 
-	if len(grounding.GroundingChunks) > 0 && len(p.groundingChunks) == 0 {
-		p.groundingChunks = append([]GeminiGroundingChunk(nil), grounding.GroundingChunks...)
+	seenChunks := make(map[string]struct{}, len(p.groundingChunks)+len(grounding.GroundingChunks))
+	for _, chunk := range p.groundingChunks {
+		seenChunks[groundingChunkKey(chunk)] = struct{}{}
 	}
+	for _, chunk := range grounding.GroundingChunks {
+		key := groundingChunkKey(chunk)
+		if key == "" {
+			continue
+		}
+		if _, exists := seenChunks[key]; exists {
+			continue
+		}
+		seenChunks[key] = struct{}{}
+		p.groundingChunks = append(p.groundingChunks, chunk)
+	}
+}
+
+func groundingChunkKey(chunk GeminiGroundingChunk) string {
+	if chunk.Web == nil {
+		return ""
+	}
+	if uri := strings.TrimSpace(chunk.Web.URI); uri != "" {
+		return uri
+	}
+	return strings.TrimSpace(chunk.Web.Title)
 }
 
 // processThinking 处理 thinking
