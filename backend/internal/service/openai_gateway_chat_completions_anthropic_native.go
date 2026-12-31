@@ -258,6 +258,11 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 				}
 			}
 		}
+		if event.Type == "error" {
+			message := anthropicStreamErrorMessage(&event)
+			writeChatCompletionsError(c, http.StatusBadGateway, "upstream_error", message)
+			return nil, fmt.Errorf("%s", message)
+		}
 	}
 
 	if finalResp == nil {
@@ -338,6 +343,7 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 	var firstTokenMs *int
 	firstChunk := true
 	clientDisconnected := false
+	streamFailed := ""
 
 	scanner := bufio.NewScanner(resp.Body)
 	maxLineSize := defaultMaxLineSize
@@ -433,6 +439,11 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 
 		responsesEvents := apicompat.AnthropicEventToResponsesEvents(event, anthState)
 		for _, resEvt := range responsesEvents {
+			if apicompat.ResponsesStreamEventFailed(&resEvt) {
+				_ = writeChatCompletionsStreamFailure(c.Writer, responsesFailedChatMessage(&resEvt))
+				streamFailed = responsesFailedChatMessage(&resEvt)
+				return true
+			}
 			ccChunks := apicompat.ResponsesEventToChatChunks(&resEvt, ccState)
 			for _, chunk := range ccChunks {
 				writeChunk(chunk)
@@ -485,6 +496,9 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 		}
 
 		if processAnthropicEvent(&event) {
+			if streamFailed != "" {
+				return resultWithUsage(), fmt.Errorf("%s", streamFailed)
+			}
 			return resultWithUsage(), nil
 		}
 	}

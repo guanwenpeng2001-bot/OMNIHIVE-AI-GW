@@ -4,6 +4,13 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+### Fixed
+
+- Surface Gemini HTTP 200 error envelopes on Messages and Responses instead of a generic 502, including streamed failures.
+- Keep Anthropic stream `error` events visible on Chat Completions and Responses conversion paths instead of synthesizing a successful stop.
+- Reject a failed Responses payload on Cursor Chat Completions relay instead of converting it into an empty successful reply.
+- Price Gemini 4 Helium and `-minimal`/`-max` thinking-tier IDs from the matching base model card.
+
 ## 0.3.62 - 2027-01-01
 
 ### Fixed

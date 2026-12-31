@@ -252,6 +252,11 @@ func (s *OpenAIGatewayService) handleResponsesBufferedFromNativeAnthropic(
 				}
 			}
 		}
+		if event.Type == "error" {
+			message := anthropicStreamErrorMessage(&event)
+			writeResponsesError(c, http.StatusBadGateway, "upstream_error", message)
+			return nil, fmt.Errorf("%s", message)
+		}
 	}
 
 	if finalResp == nil {
@@ -469,6 +474,9 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropic(
 		}
 
 		processAnthropicEvent(&event)
+		if event.Type == "error" {
+			return resultWithUsage(), fmt.Errorf("%s", anthropicStreamErrorMessage(&event))
+		}
 	}
 
 	// Finalize state machine（客户端已断开时仍推进，保证 usage 汇总完整；仅在

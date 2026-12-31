@@ -291,6 +291,11 @@ func (s *GatewayService) handleCCBufferedFromAnthropic(
 		if event.Type == "content_block_start" && event.ContentBlock != nil && finalResp != nil {
 			finalResp.Content = append(finalResp.Content, *event.ContentBlock)
 		}
+		if event.Type == "error" {
+			message := anthropicStreamErrorMessage(&event)
+			writeGatewayCCError(c, http.StatusBadGateway, "upstream_error", message)
+			return nil, fmt.Errorf("%s", message)
+		}
 		if event.Type == "content_block_delta" && event.Delta != nil && finalResp != nil && event.Index != nil {
 			idx := *event.Index
 			if idx >= 0 && idx < len(finalResp.Content) {
@@ -395,6 +400,7 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 	var firstTokenMs *int
 	firstChunk := true
 	clientDisconnected := false
+	streamFailed := ""
 
 	var readerContext context.Context
 	if c.Request != nil {
@@ -455,6 +461,12 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 		// Chain: Anthropic event → Responses events → CC chunks
 		responsesEvents := apicompat.AnthropicEventToResponsesEvents(event, anthState)
 		for _, resEvt := range responsesEvents {
+			if apicompat.ResponsesStreamEventFailed(&resEvt) {
+				_ = writeChatCompletionsStreamFailure(c.Writer, responsesFailedChatMessage(&resEvt))
+				c.Writer.Flush()
+				streamFailed = responsesFailedChatMessage(&resEvt)
+				return true
+			}
 			ccChunks := apicompat.ResponsesEventToChatChunks(&resEvt, ccState)
 			for _, chunk := range ccChunks {
 				if disconnected := writeChunk(chunk); disconnected {
@@ -474,9 +486,17 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 		event := scanner.event
 
 		if processAnthropicEvent(&event) {
+			if streamFailed != "" {
+				scanner.Disconnected()
+				break
+			}
 			clientDisconnected = true
 			scanner.Disconnected()
 		}
+	}
+
+	if streamFailed != "" {
+		return resultWithUsage(), fmt.Errorf("%s", streamFailed)
 	}
 
 	if err := scanner.Err(); err != nil {
