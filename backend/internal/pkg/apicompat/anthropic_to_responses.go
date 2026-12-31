@@ -63,7 +63,7 @@ func anthropicToResponses(req *AnthropicRequest, mapCacheControl bool) (*Respons
 
 	storeFalse := false
 	out.Store = &storeFalse
-	parallelToolCalls := true
+	parallelToolCalls := !anthropicDisableParallelToolUse(req.ToolChoice)
 	out.ParallelToolCalls = &parallelToolCalls
 	out.Text = &ResponsesText{Verbosity: "medium"}
 	if req.OutputConfig != nil {

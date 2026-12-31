@@ -75,6 +75,10 @@ func (s *GatewayService) ForwardAsChatCompletions(
 	}
 
 	preserveChatCompletionTokenLimit(&ccReq, anthropicReq)
+	if err := apicompat.PreserveChatCompletionStopSequences(&ccReq, anthropicReq); err != nil {
+		writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return nil, fmt.Errorf("preserve chat completions stop sequences: %w", err)
+	}
 	applyChatCompletionsAnthropicAutoCacheWithPricing(ctx, s.billingService, s.channelService, account, mappedModel, body, anthropicReq)
 
 	// 3. Force upstream streaming

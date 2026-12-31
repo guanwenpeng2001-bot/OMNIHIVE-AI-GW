@@ -74,6 +74,10 @@ func ResponsesToAnthropicRequest(req *ResponsesRequest) (*AnthropicRequest, erro
 		}
 	}
 
+	if err := applyResponsesParallelToolCalls(req, out); err != nil {
+		return nil, err
+	}
+
 	return out, nil
 }
 

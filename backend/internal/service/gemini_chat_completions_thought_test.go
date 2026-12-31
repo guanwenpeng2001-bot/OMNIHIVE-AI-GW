@@ -46,6 +46,7 @@ func TestGeminiChatCompletionsStreamSeparatesThoughtsFromContent(t *testing.T) {
 		&http.Response{Body: io.NopCloser(strings.NewReader(upstream)), Header: make(http.Header)},
 		time.Now(),
 		"gemini-2.5-flash",
+		nil,
 		false,
 		false,
 	)

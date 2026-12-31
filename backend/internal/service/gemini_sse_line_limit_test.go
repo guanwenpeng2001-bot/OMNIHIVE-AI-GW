@@ -37,7 +37,7 @@ func boundedGeminiReaders(svc *GeminiMessagesCompatService) map[string]func(*gin
 			return r.usage, err
 		},
 		"chat_completions": func(c *gin.Context, resp *http.Response) (*ClaudeUsage, error) {
-			r, err := svc.handleChatCompletionsStreamingResponseFromGemini(c, resp, time.Now(), "gemini-2.5-pro", false, true)
+			r, err := svc.handleChatCompletionsStreamingResponseFromGemini(c, resp, time.Now(), "gemini-2.5-pro", nil, false, true)
 			if err != nil {
 				return nil, err
 			}

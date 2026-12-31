@@ -1009,6 +1009,17 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 	} else {
 		if useUpstreamStream {
 			collected, usageObj, err := collectGeminiSSE(s.cfg, resp.Body, true)
+			collectedBytes, _ := json.Marshal(collected)
+			if collected != nil && collected["error"] != nil {
+				if account != nil && (s.accountRepo != nil || s.rateLimitService != nil) {
+					status := http.StatusBadGateway
+					if sig, ok := detectGeminiResponseSignal(collectedBytes); ok && sig.Kind == geminiSignalError && sig.Status >= 400 {
+						status = sig.Status
+					}
+					s.handleGeminiUpstreamError(ctx, account, status, resp.Header, collectedBytes)
+				}
+				return nil, s.writeClaudeError(c, http.StatusBadGateway, "upstream_error", "upstream returned a Gemini error response")
+			}
 			if err != nil {
 				result := &ForwardResult{UsageIncomplete: true, RequestID: requestID, UpstreamHeaders: resp.Header, Model: originalModel, UpstreamModel: mappedModel, Duration: time.Since(startTime)}
 				if usageObj != nil {
@@ -1016,7 +1027,6 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 				}
 				return result, s.writeClaudeError(c, http.StatusBadGateway, "upstream_error", "Failed to read upstream stream")
 			}
-			collectedBytes, _ := json.Marshal(collected)
 			upstreamResponseModelObserverFromContext(c).ObserveGemini(collectedBytes)
 			observeGeminiImageOutputs(c, collectedBytes)
 			if err := validateGeminiResponseToolIDs(collected); err != nil {
