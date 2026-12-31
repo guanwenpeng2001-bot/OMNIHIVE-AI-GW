@@ -313,7 +313,7 @@ func (h *OpenAIGatewayHandler) handleQianfanAction(c *gin.Context, endpoint serv
 				zap.Int("excluded_account_count", len(failoverState.FailedAccountIDs)),
 			)
 			if len(failoverState.FailedAccountIDs) == 0 {
-				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, requestModel, requestModel, service.PlatformQianfan)
+				cls := classifyNoAccountSelectionErrorFromGin(c, h.gatewayService, apiKey, requestModel, requestModel, service.PlatformQianfan, err)
 				if !cls.ModelNotFound {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 				}

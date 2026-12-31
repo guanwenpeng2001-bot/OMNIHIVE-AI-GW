@@ -254,7 +254,7 @@ func (h *OpenAIGatewayHandler) handleMiniMaxMedia(c *gin.Context, endpoint servi
 				return
 			}
 			if len(failoverState.FailedAccountIDs) == 0 {
-				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, requestModel, requestModel, service.PlatformMiniMax)
+				cls := classifyNoAccountSelectionErrorFromGin(c, h.gatewayService, apiKey, requestModel, requestModel, service.PlatformMiniMax, err)
 				if !cls.ModelNotFound {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 				}

@@ -304,6 +304,54 @@ func TestClassifySelectionFailureError_StillUpgradesNonModelNotFoundFallback(t *
 	require.False(t, got.ModelNotFound)
 }
 
+func TestClassifySelectionFailureError_ChannelRestrictionReturns404(t *testing.T) {
+	fallback := noAccountErrorClassification{Status: http.StatusServiceUnavailable, ErrType: "api_error", Message: "Service temporarily unavailable"}
+
+	got := classifySelectionFailureError(
+		fmt.Errorf("no available accounts supporting model: gpt-5.4 (channel pricing restriction)"),
+		fallback,
+	)
+
+	require.Equal(t, http.StatusNotFound, got.Status)
+	require.Equal(t, "model_not_found", got.ErrType)
+	require.True(t, got.ModelNotFound)
+	require.Contains(t, got.Message, "gpt-5.4")
+}
+
+func TestClassifySelectionFailureError_ChannelRestrictedPoolReturns404(t *testing.T) {
+	fallback := noAccountErrorClassification{Status: http.StatusServiceUnavailable, ErrType: "api_error", Message: "Service temporarily unavailable"}
+
+	got := classifySelectionFailureError(
+		fmt.Errorf("no available OpenAI accounts supporting model: gpt-5.4 (pool=2, filtered: channel_restricted=2)"),
+		fallback,
+	)
+
+	require.Equal(t, http.StatusNotFound, got.Status)
+	require.True(t, got.ModelNotFound)
+}
+
+func TestClassifySelectionFailureError_NonRateLimitCooldownDoesNotBecome429(t *testing.T) {
+	fallback := noAccountErrorClassification{Status: http.StatusServiceUnavailable, ErrType: "api_error", Message: "Service temporarily unavailable"}
+
+	got := classifySelectionFailureError(
+		fmt.Errorf("no available OpenAI accounts supporting model: gpt-5.4 (pool=2, filtered: upstream_404_model_not_found=2)"),
+		fallback,
+	)
+
+	require.Equal(t, fallback, got)
+}
+
+func TestClassifySelectionFailureError_ModelNameDoesNotTriggerRateLimit(t *testing.T) {
+	fallback := noAccountErrorClassification{Status: http.StatusServiceUnavailable, ErrType: "api_error", Message: "Service temporarily unavailable"}
+
+	got := classifySelectionFailureError(
+		fmt.Errorf("no available accounts supporting model: vendor/rate_limited=1 (pool=1, filtered: unschedulable=1)"),
+		fallback,
+	)
+
+	require.Equal(t, fallback, got)
+}
+
 type perPlatformDiagnoser struct {
 	calls []fakeDiagnoseCall
 	byKey map[string]service.ModelAvailabilityDiagnosis

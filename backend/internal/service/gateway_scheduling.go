@@ -2610,6 +2610,8 @@ func (s *GatewayService) collectSelectionFailureStats(
 			stats.ModelRateLimited++
 			remaining := acc.GetRateLimitRemainingTimeWithContext(ctx, requestedModel).Truncate(time.Second)
 			stats.SampleRateLimitIDs = appendSelectionFailureRateSample(stats.SampleRateLimitIDs, acc.ID, remaining)
+		case upstreamModelNotFoundReason, upstreamModelNotFound401Reason, upstreamCodexPlanGatedModelReason, openAIImageCapabilityLossReason, "commandcode_model_not_in_plan", "temp_unschedulable":
+			stats.Unschedulable++
 		case openAIProfitFilterReasonThreshold:
 			stats.ProfitThreshold++
 		case openAIProfitFilterReasonInvalidAccountRate:
@@ -2653,8 +2655,12 @@ func (s *GatewayService) diagnoseSelectionFailure(
 	}
 	if !s.isAccountSchedulableForModelSelection(ctx, acc, requestedModel) {
 		remaining := acc.GetRateLimitRemainingTimeWithContext(ctx, requestedModel).Truncate(time.Second)
+		category := "model_rate_limited"
+		if reason := acc.modelSelectionBlockReason(ctx, requestedModel); reason != "" {
+			category = reason
+		}
 		return selectionFailureDiagnosis{
-			Category: "model_rate_limited",
+			Category: category,
 			Detail:   fmt.Sprintf("remaining=%s", remaining),
 		}
 	}

@@ -132,7 +132,7 @@ func (h *GatewayHandler) antigravityImages(c *gin.Context, provider antigravityI
 			if lastFailure != nil && errors.Is(err, service.ErrNoAvailableAccounts) {
 				break
 			}
-			cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, requestModel, requestModel, service.PlatformAntigravity)
+			cls := classifyNoAccountSelectionErrorFromGin(c, h.gatewayService, apiKey, requestModel, requestModel, service.PlatformAntigravity, err)
 			if !cls.ModelNotFound {
 				markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 			}

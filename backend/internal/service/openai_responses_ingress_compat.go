@@ -7,6 +7,7 @@ import (
 
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/apicompat"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 // normalizeOpenAIResponsesLegacyIngress accepts the Chat Completions-shaped
@@ -29,7 +30,7 @@ func normalizeOpenAIResponsesLegacyIngress(body []byte) ([]byte, bool, error) {
 			return !hasLegacyField
 		})
 		if !hasLegacyField {
-			return body, false, nil
+			return flattenOpenAIResponsesChatStyleTools(body)
 		}
 	}
 
@@ -81,13 +82,149 @@ func normalizeOpenAIResponsesLegacyIngress(body []byte) ([]byte, bool, error) {
 	}
 
 	if !changed {
-		return body, false, nil
+		return flattenOpenAIResponsesChatStyleTools(body)
 	}
 	normalized, err := marshalOpenAIUpstreamJSON(request)
 	if err != nil {
 		return body, false, fmt.Errorf("serialize legacy Responses ingress: %w", err)
 	}
+	flattened, _, err := flattenOpenAIResponsesChatStyleTools(normalized)
+	if err != nil {
+		return body, false, err
+	}
+	return flattened, true, nil
+}
+
+// flattenOpenAIResponsesChatStyleTools rewrites Chat Completions nested tools
+// onto the Responses wire shape. Native /v1/responses callers often reuse the
+// Chat tools array; leaving function.name nested makes OpenAI reject the
+// request and makes Anthropic/Gemini conversion drop the tool name.
+func flattenOpenAIResponsesChatStyleTools(body []byte) ([]byte, bool, error) {
+	if len(body) == 0 || !gjson.ValidBytes(body) {
+		return body, false, nil
+	}
+	if !openAIResponsesBodyHasChatStyleTools(body) {
+		return body, false, nil
+	}
+
+	normalized := body
+	changed := false
+	tools := gjson.GetBytes(normalized, "tools")
+	if tools.IsArray() {
+		rewritten := make([]any, 0, len(tools.Array()))
+		toolsChanged := false
+		for _, tool := range tools.Array() {
+			flat, flattened := flattenChatStyleResponsesTool(tool)
+			rewritten = append(rewritten, flat)
+			toolsChanged = toolsChanged || flattened
+		}
+		if toolsChanged {
+			next, err := sjson.SetBytes(normalized, "tools", rewritten)
+			if err != nil {
+				return body, false, fmt.Errorf("flatten Responses tools: %w", err)
+			}
+			normalized = next
+			changed = true
+		}
+	}
+	if flatChoice, flattened := flattenChatStyleResponsesToolChoice(gjson.GetBytes(normalized, "tool_choice")); flattened {
+		next, err := sjson.SetBytes(normalized, "tool_choice", flatChoice)
+		if err != nil {
+			return body, false, fmt.Errorf("flatten Responses tool_choice: %w", err)
+		}
+		normalized = next
+		changed = true
+	}
+	if !changed {
+		return body, false, nil
+	}
 	return normalized, true, nil
+}
+
+func openAIResponsesBodyHasChatStyleTools(body []byte) bool {
+	tools := gjson.GetBytes(body, "tools")
+	if tools.IsArray() {
+		found := false
+		tools.ForEach(func(_, tool gjson.Result) bool {
+			if chatStyleFunctionToolNeedsFlatten(tool) {
+				found = true
+				return false
+			}
+			return true
+		})
+		if found {
+			return true
+		}
+	}
+	_, needsChoice := flattenChatStyleResponsesToolChoice(gjson.GetBytes(body, "tool_choice"))
+	return needsChoice
+}
+
+func chatStyleFunctionToolNeedsFlatten(tool gjson.Result) bool {
+	if !tool.IsObject() {
+		return false
+	}
+	function := tool.Get("function")
+	if !function.IsObject() {
+		return false
+	}
+	return strings.TrimSpace(tool.Get("name").String()) == "" && strings.TrimSpace(function.Get("name").String()) != ""
+}
+
+func flattenChatStyleResponsesTool(tool gjson.Result) (any, bool) {
+	if !chatStyleFunctionToolNeedsFlatten(tool) {
+		var decoded any
+		if err := decodeOpenAIJSONUseNumber([]byte(tool.Raw), &decoded); err != nil {
+			return tool.Value(), false
+		}
+		return decoded, false
+	}
+	var decoded map[string]any
+	if err := decodeOpenAIJSONUseNumber([]byte(tool.Raw), &decoded); err != nil {
+		return tool.Value(), false
+	}
+	function, _ := decoded["function"].(map[string]any)
+	if function == nil {
+		return decoded, false
+	}
+	if strings.TrimSpace(firstNonEmptyString(decoded["name"])) == "" {
+		decoded["name"] = function["name"]
+	}
+	if strings.TrimSpace(firstNonEmptyString(decoded["description"])) == "" {
+		if description, ok := function["description"]; ok {
+			decoded["description"] = description
+		}
+	}
+	if _, hasParameters := decoded["parameters"]; !hasParameters {
+		if parameters, ok := function["parameters"]; ok {
+			decoded["parameters"] = parameters
+		}
+	}
+	if _, hasStrict := decoded["strict"]; !hasStrict {
+		if strict, ok := function["strict"]; ok {
+			decoded["strict"] = strict
+		}
+	}
+	if strings.TrimSpace(firstNonEmptyString(decoded["type"])) == "" {
+		decoded["type"] = "function"
+	}
+	delete(decoded, "function")
+	return decoded, true
+}
+
+func flattenChatStyleResponsesToolChoice(choice gjson.Result) (any, bool) {
+	if !choice.IsObject() {
+		return nil, false
+	}
+	function := choice.Get("function")
+	if !function.IsObject() || strings.TrimSpace(choice.Get("name").String()) != "" {
+		return nil, false
+	}
+	name := strings.TrimSpace(function.Get("name").String())
+	if name == "" {
+		return nil, false
+	}
+	return map[string]any{"type": "function", "name": name}, true
 }
 
 type convertedLegacyResponsesMessages struct {

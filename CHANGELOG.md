@@ -4,6 +4,13 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+### Fixed
+
+- Flatten Chat Completions nested `tools` and `tool_choice` on native `/v1/responses` requests so OpenAI, Anthropic, and Gemini upstreams receive the tool name.
+- Return HTTP 404 `model_not_found` when channel model restrictions leave no eligible account, instead of a retryable 503.
+- Keep non-rate-limit model cooldowns, such as upstream model-not-found, from being reported as HTTP 429.
+- Treat a client close before the first Responses WebSocket message as a normal disconnect instead of a policy violation.
+
 ## 0.3.58 - 2026-12-31
 
 ### Fixed

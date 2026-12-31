@@ -324,7 +324,7 @@ func (h *OpenAIGatewayHandler) handleAPIKeyMediaAction(c *gin.Context, platform 
 				zap.Int("excluded_account_count", len(failoverState.FailedAccountIDs)),
 			)
 			if len(failoverState.FailedAccountIDs) == 0 {
-				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, requestModel, requestModel, platform)
+				cls := classifyNoAccountSelectionErrorFromGin(c, h.gatewayService, apiKey, requestModel, requestModel, platform, err)
 				if !cls.ModelNotFound {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 				}

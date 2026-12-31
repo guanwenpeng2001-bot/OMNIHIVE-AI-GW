@@ -46,6 +46,63 @@ func (a *Account) isModelRateLimitedWithContext(ctx context.Context, requestedMo
 	return false
 }
 
+// modelSelectionBlockReason names why a model-capable account is currently
+// skipped. Non-rate-limit cooldowns such as upstream model-not-found must not
+// be reported as model_rate_limited, or handlers upgrade the miss to HTTP 429.
+func (a *Account) modelSelectionBlockReason(ctx context.Context, requestedModel string) string {
+	if a == nil || !a.isModelRateLimitedWithContext(ctx, requestedModel) {
+		return ""
+	}
+	reason := a.activeModelCooldownReason(ctx, requestedModel)
+	if isNonRateLimitModelCooldownReason(reason) {
+		if strings.HasPrefix(strings.TrimSpace(reason), "{") {
+			return "temp_unschedulable"
+		}
+		return reason
+	}
+	return "model_rate_limited"
+}
+
+func (a *Account) activeModelCooldownReason(ctx context.Context, requestedModel string) string {
+	if a == nil {
+		return ""
+	}
+	for _, key := range a.modelRateLimitKeysForRequest(ctx, requestedModel) {
+		if !a.isRateLimitActiveForKey(key) {
+			continue
+		}
+		if reason := a.modelRateLimitReasonForKey(key); reason != "" {
+			return reason
+		}
+	}
+	return ""
+}
+
+func (a *Account) modelRateLimitReasonForKey(scope string) string {
+	if a == nil || a.Extra == nil || scope == "" {
+		return ""
+	}
+	rawLimits, ok := a.Extra[modelRateLimitsKey].(map[string]any)
+	if !ok {
+		return ""
+	}
+	rawLimit, ok := rawLimits[scope].(map[string]any)
+	if !ok {
+		return ""
+	}
+	reason, _ := rawLimit["reason"].(string)
+	return strings.TrimSpace(reason)
+}
+
+func isNonRateLimitModelCooldownReason(reason string) bool {
+	reason = strings.TrimSpace(reason)
+	switch reason {
+	case upstreamModelNotFoundReason, upstreamModelNotFound401Reason, upstreamCodexPlanGatedModelReason, openAIImageCapabilityLossReason, "commandcode_model_not_in_plan":
+		return true
+	}
+	return strings.HasPrefix(reason, "{")
+}
+
 // GetModelRateLimitRemainingTime 获取模型限流剩余时间
 // 返回 0 表示未限流或已过期
 func (a *Account) GetModelRateLimitRemainingTime(requestedModel string) time.Duration {

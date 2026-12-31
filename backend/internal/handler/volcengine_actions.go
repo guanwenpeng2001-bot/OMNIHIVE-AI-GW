@@ -277,7 +277,7 @@ func (h *OpenAIGatewayHandler) handleVolcengineMedia(c *gin.Context, endpoint se
 				return
 			}
 			if len(failoverState.FailedAccountIDs) == 0 {
-				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, requestModel, requestModel, service.PlatformVolcengine)
+				cls := classifyNoAccountSelectionErrorFromGin(c, h.gatewayService, apiKey, requestModel, requestModel, service.PlatformVolcengine, err)
 				if !cls.ModelNotFound {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 				}
