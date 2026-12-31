@@ -59,6 +59,20 @@ func TestGeminiUsageMapping_NoCacheCreationTokens(t *testing.T) {
 		require.Zero(t, usage.CacheCreationInputTokens)
 	})
 
+	t.Run("zero prompt recovered from total", func(t *testing.T) {
+		_, usage, err := TransformGeminiToClaude([]byte(`{"candidates":[{"content":{"parts":[{"text":"desk"}],"role":"model"},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":0,"candidatesTokenCount":1258,"thoughtsTokenCount":178,"totalTokenCount":1947}}`), "gemini-3.1-pro-preview")
+		require.NoError(t, err)
+		require.NotNil(t, usage)
+		require.Equal(t, 511, usage.InputTokens)
+		require.Equal(t, 1436, usage.OutputTokens)
+
+		p := NewStreamingProcessor("gemini-3.1-pro-preview")
+		p.ProcessLine(`data: {"candidates":[{"content":{"parts":[{"text":"desk"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":0,"candidatesTokenCount":1258,"thoughtsTokenCount":178,"totalTokenCount":1947}}`)
+		_, streamUsage := p.Finish()
+		require.Equal(t, 511, streamUsage.InputTokens)
+		require.Equal(t, 1436, streamUsage.OutputTokens)
+	})
+
 	t.Run("cache reported before prompt", func(t *testing.T) {
 		p := NewStreamingProcessor("gemini-4-neon")
 		start := p.ProcessLine(`data: {"usageMetadata":{"cachedContentTokenCount":5}}`)

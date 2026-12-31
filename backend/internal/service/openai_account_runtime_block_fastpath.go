@@ -241,7 +241,8 @@ func (s *OpenAIGatewayService) markOpenAIOAuth429RateLimited(ctx context.Context
 	} else if s.rateLimitService != nil {
 		cooldown, ok := s.rateLimitService.get429FallbackCooldown(ctx, account)
 		if !ok || cooldown <= 0 {
-			s.openaiOAuth429RetryStartedAt.Delete(account.ID)
+			// Keep the expired retry window. Deleting it would let the next
+			// plain 429 start a fresh two-minute same-account retry loop.
 			return
 		}
 		cooldownUntil = now.Add(cooldown)

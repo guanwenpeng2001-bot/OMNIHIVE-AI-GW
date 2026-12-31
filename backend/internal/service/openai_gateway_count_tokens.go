@@ -107,7 +107,7 @@ func (s *OpenAIGatewayService) ForwardResponsesInputTokens(
 		}
 		upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
 		setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, "")
-		writeOpenAIResponsesInputTokensError(c, resp.StatusCode, "upstream_error", "Upstream request failed")
+		writeOpenAIResponsesInputTokensError(c, resp.StatusCode, "upstream_error", openAICountTokensClientErrorMessage(resp.StatusCode, upstreamMsg))
 		if upstreamMsg == "" {
 			return fmt.Errorf("responses input_tokens: upstream error: %d", resp.StatusCode)
 		}
@@ -372,14 +372,7 @@ func (s *OpenAIGatewayService) ForwardCountTokensAsAnthropic(
 		}
 		setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, upstreamDetail)
 
-		errMsg := "Upstream request failed"
-		switch resp.StatusCode {
-		case 429:
-			errMsg = "Rate limit exceeded"
-		case 500, 502, 503, 504, 529:
-			errMsg = "Upstream service temporarily unavailable"
-		}
-		writeAnthropicCountTokensError(c, resp.StatusCode, "upstream_error", errMsg)
+		writeAnthropicCountTokensError(c, resp.StatusCode, "upstream_error", openAICountTokensClientErrorMessage(resp.StatusCode, upstreamMsg))
 		if upstreamMsg == "" {
 			return fmt.Errorf("input_tokens upstream error: %d", resp.StatusCode)
 		}
@@ -494,6 +487,21 @@ func (s *OpenAIGatewayService) buildInputTokensUpstreamRequest(
 	account.ApplyHeaderOverrides(req.Header)
 
 	return req, nil
+}
+
+func openAICountTokensClientErrorMessage(status int, upstreamMsg string) string {
+	switch status {
+	case http.StatusTooManyRequests:
+		return "Rate limit exceeded"
+	case http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout, 529:
+		return "Upstream service temporarily unavailable"
+	}
+	if status >= 400 && status < 500 {
+		if msg := strings.TrimSpace(upstreamMsg); msg != "" {
+			return msg
+		}
+	}
+	return "Upstream request failed"
 }
 
 func writeAnthropicCountTokensError(c *gin.Context, status int, errType, message string) {

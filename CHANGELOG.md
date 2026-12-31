@@ -4,6 +4,13 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+### Fixed
+
+- Rebuild an empty Responses `response.completed.output` on the streaming passthrough path from earlier `output_item.done` items, matching the standard stream handler.
+- Keep an expired ChatGPT OAuth 429 retry window closed when the 429 cooldown is off, instead of starting a new two-minute same-account retry loop.
+- Recover Gemini input tokens from `totalTokenCount` when `promptTokenCount` is 0, including Antigravity usage mapping.
+- Surface the upstream 400 reason on OpenAI `/v1/messages/count_tokens` and `/v1/responses/input_tokens` instead of a generic `Upstream request failed`.
+
 ## 0.3.61 - 2026-12-31
 
 ### Fixed
