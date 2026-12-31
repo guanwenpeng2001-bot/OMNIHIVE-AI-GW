@@ -94,6 +94,9 @@ func cursorConvertRelayRequest(body []byte, from, to string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := apicompat.PreserveChatCompletionStopSequences(chat, anthropic); err != nil {
+		return nil, err
+	}
 	return json.Marshal(anthropic)
 }
 

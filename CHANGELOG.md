@@ -4,6 +4,12 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+### Fixed
+
+- Surface Gemini HTTP 200 error envelopes on Chat Completions instead of an empty successful reply, including streamed failures.
+- Keep Chat Completions `stop` sequences on Anthropic, Gemini, Antigravity, and Cursor conversion paths.
+- Honor `parallel_tool_calls=false` and Anthropic `disable_parallel_tool_use` across Responses and Messages conversion.
+
 ## 0.3.60 - 2026-12-31
 
 ### Fixed

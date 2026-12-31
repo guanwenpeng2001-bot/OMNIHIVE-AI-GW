@@ -274,7 +274,7 @@ func TestGeminiToolIDsResponsePreservation(t *testing.T) {
 		chatWriter := httptest.NewRecorder()
 		chatContext, _ := gin.CreateTestContext(chatWriter)
 		_, err = (&GeminiMessagesCompatService{}).handleChatCompletionsStreamingResponseFromGemini(chatContext,
-			&http.Response{Body: io.NopCloser(strings.NewReader(events.String()))}, time.Now(), "test", false, false)
+			&http.Response{Body: io.NopCloser(strings.NewReader(events.String()))}, time.Now(), "test", nil, false, false)
 		require.NoError(t, err)
 		var chatIDs []string
 		for _, line := range strings.Split(chatWriter.Body.String(), "\n") {
