@@ -875,6 +875,14 @@ func TestExtractGeminiUsage(t *testing.T) {
 				CacheReadInputTokens: 0,
 			},
 		},
+		{
+			name:  "promptTokenCount 为 0 时从 totalTokenCount 回补",
+			input: `{"usageMetadata":{"promptTokenCount":0,"candidatesTokenCount":1258,"thoughtsTokenCount":178,"totalTokenCount":1947}}`,
+			wantUsage: &ClaudeUsage{
+				InputTokens:  511,
+				OutputTokens: 1436,
+			},
+		},
 	}
 
 	for _, tt := range tests {

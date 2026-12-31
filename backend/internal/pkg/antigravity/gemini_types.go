@@ -173,8 +173,27 @@ type GeminiUsageMetadata struct {
 	CachedContentTokenCount int                 `json:"cachedContentTokenCount,omitempty"`
 	TotalTokenCount         int                 `json:"totalTokenCount,omitempty"`
 	ThoughtsTokenCount      int                 `json:"thoughtsTokenCount,omitempty"` // thinking tokens（按输出价格计费）
+	ToolUsePromptTokenCount int                 `json:"toolUsePromptTokenCount,omitempty"`
 	CandidatesTokensDetails []GeminiTokenDetail `json:"candidatesTokensDetails,omitempty"`
 	PromptTokensDetails     []GeminiTokenDetail `json:"promptTokensDetails,omitempty"`
+}
+
+// BillablePromptTokens returns the prompt-side token count used for billing.
+// Gemini sometimes reports promptTokenCount=0 while totalTokenCount still
+// reconciles, especially for remote image fileData inputs.
+func (m *GeminiUsageMetadata) BillablePromptTokens() int {
+	if m == nil {
+		return 0
+	}
+	prompt := m.PromptTokenCount
+	if prompt == 0 && m.TotalTokenCount > 0 {
+		if recovered := m.TotalTokenCount - m.CandidatesTokenCount - m.ThoughtsTokenCount; recovered > 0 {
+			prompt = recovered
+		}
+	} else {
+		prompt += m.ToolUsePromptTokenCount
+	}
+	return prompt
 }
 
 // ImageOutputTokens 从 CandidatesTokensDetails 中提取 IMAGE 模态的 token 数

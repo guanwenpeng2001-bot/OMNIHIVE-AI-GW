@@ -1971,6 +1971,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	capacityFailoverSuppressedLogged := false
 	failedMessage := ""
 	clientOutputStarted := false
+	streamDoneItems := newResponsesStreamOutputItems()
 	codexFailureTerminal := account != nil && account.Platform == PlatformOpenAI
 	failureDelivered := false
 	suppressCurrentEvent := false
@@ -2126,6 +2127,14 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 					dataBytes = restoredData
 					trimmedData = strings.TrimSpace(string(restoredData))
 					line = "data: " + string(restoredData)
+				}
+			}
+			streamDoneItems.Observe(dataBytes)
+			if streamDoneItems.HasItems() {
+				if normalizedData, normalized := normalizeResponsesStreamingTerminalOutput(dataBytes, nil, streamDoneItems, nil); normalized {
+					dataBytes = normalizedData
+					trimmedData = strings.TrimSpace(string(normalizedData))
+					line = "data: " + string(normalizedData)
 				}
 			}
 			eventType := effectiveOpenAISSEEventType(dataBytes, rawEventType)

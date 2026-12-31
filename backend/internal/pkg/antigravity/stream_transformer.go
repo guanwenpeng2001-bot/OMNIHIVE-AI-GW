@@ -77,8 +77,8 @@ func usageToMap(u ClaudeUsage) map[string]any {
 }
 
 func (p *StreamingProcessor) updateUsage(usage *GeminiUsageMetadata) {
-	if usage.PromptTokenCount > 0 {
-		p.promptTokens = usage.PromptTokenCount
+	if billed := usage.BillablePromptTokens(); billed > 0 {
+		p.promptTokens = billed
 	}
 	if usage.CachedContentTokenCount > 0 {
 		p.cacheReadTokens = usage.CachedContentTokenCount
