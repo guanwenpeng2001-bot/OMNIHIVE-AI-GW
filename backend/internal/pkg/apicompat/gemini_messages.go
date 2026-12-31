@@ -276,14 +276,19 @@ func ConvertClaudeToolsToGeminiTools(tools any) []any {
 		// 检查是否为 custom 类型工具 (MCP)
 		toolType, _ := tm["type"].(string)
 		if toolType == "custom" {
-			// Custom 格式: 从 custom 字段获取 description 和 input_schema
-			custom, ok := tm["custom"].(map[string]any)
-			if !ok {
+			name, _ = tm["name"].(string)
+			if custom, ok := tm["custom"].(map[string]any); ok {
+				desc, _ = custom["description"].(string)
+				params = custom["input_schema"]
+			}
+			if params == nil {
+				// Some clients send type=custom with a top-level input_schema.
+				desc, _ = tm["description"].(string)
+				params = tm["input_schema"]
+			}
+			if params == nil {
 				continue
 			}
-			name, _ = tm["name"].(string)
-			desc, _ = custom["description"].(string)
-			params = custom["input_schema"]
 		} else {
 			// 标准格式: 从顶层字段获取
 			name, _ = tm["name"].(string)
