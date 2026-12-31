@@ -4,6 +4,8 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.58 - 2026-12-31
+
 ### Fixed
 
 - Include `base_instructions` in generated Codex model catalogs so older Codex clients can load the list.
