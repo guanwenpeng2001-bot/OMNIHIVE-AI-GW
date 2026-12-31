@@ -191,7 +191,7 @@ func TestGeminiToolIDsAmbiguousStreamFailsWithoutSuccess(t *testing.T) {
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		body := `data: {"candidates":[{"content":{"parts":[` + payload + `]}}]}` + "\n\n"
-		_, err := (&GeminiMessagesCompatService{}).handleStreamingResponse(c, &http.Response{Body: io.NopCloser(strings.NewReader(body))}, time.Now(), "test")
+		_, err := (&GeminiMessagesCompatService{}).handleStreamingResponse(c, &http.Response{Body: io.NopCloser(strings.NewReader(body))}, time.Now(), "test", nil)
 		require.ErrorContains(t, err, "ambiguous")
 		require.Contains(t, w.Body.String(), "event: error")
 		require.NotContains(t, w.Body.String(), "event: message_stop")
@@ -203,7 +203,7 @@ func TestGeminiToolIDsDuplicateUpstreamIDFails(t *testing.T) {
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	_, err := (&GeminiMessagesCompatService{}).handleNonStreamingResponse(c,
-		&http.Response{Body: io.NopCloser(strings.NewReader(body))}, "test")
+		&http.Response{Body: io.NopCloser(strings.NewReader(body))}, "test", nil)
 	require.ErrorContains(t, err, "ambiguous")
 	require.Equal(t, http.StatusBadGateway, w.Code)
 	var response map[string]any
@@ -249,7 +249,7 @@ func TestGeminiToolIDsResponsePreservation(t *testing.T) {
 		collected, _, collectErr := collectGeminiSSE(nil, strings.NewReader(events.String()), false)
 		require.NoError(t, collectErr)
 		require.Len(t, extractGeminiParts(collected), 2, "SSE aggregation must retain both calls")
-		_, err = (&GeminiMessagesCompatService{}).handleStreamingResponse(c, upstream, time.Now(), "test")
+		_, err = (&GeminiMessagesCompatService{}).handleStreamingResponse(c, upstream, time.Now(), "test", nil)
 		require.NoError(t, err)
 		var streamIDs []string
 		for _, line := range strings.Split(w.Body.String(), "\n") {

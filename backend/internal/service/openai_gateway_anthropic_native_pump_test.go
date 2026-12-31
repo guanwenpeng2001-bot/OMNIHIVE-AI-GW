@@ -351,11 +351,13 @@ func TestNativeAnthropicResponseModel(t *testing.T) {
 			for _, tc := range []struct {
 				name, body, model string
 				usage             OpenAIUsage
+				wantErr           string
 			}{
 				{name: "with_usage", body: withUsage, model: actualModel, usage: OpenAIUsage{InputTokens: 10, OutputTokens: 5}},
 				{name: "empty_usage", body: withoutUsage, model: actualModel},
-				{name: "ignores_error_and_malformed_frames", body: errorFrame + malformedFrame + withUsage, model: actualModel, usage: OpenAIUsage{InputTokens: 10, OutputTokens: 5}},
-				{name: "error_only", body: errorFrame},
+				{name: "ignores_malformed_frames", body: malformedFrame + withUsage, model: actualModel, usage: OpenAIUsage{InputTokens: 10, OutputTokens: 5}},
+				{name: "error_then_success_is_terminal", body: errorFrame + malformedFrame + withUsage, wantErr: "overloaded"},
+				{name: "error_only", body: errorFrame, wantErr: "overloaded"},
 			} {
 				t.Run(fmt.Sprintf("%s/stream=%t/%s", adapter, stream, tc.name), func(t *testing.T) {
 					rec := httptest.NewRecorder()
@@ -385,10 +387,13 @@ func TestNativeAnthropicResponseModel(t *testing.T) {
 					contentType := rec.Header().Get("Content-Type")
 					body := rec.Body.String()
 
-					if tc.model == "" && !stream {
-						require.Equal(t, http.StatusBadGateway, rec.Code)
-						require.ErrorContains(t, err, "upstream stream ended without response")
-						require.Nil(t, res)
+					if tc.wantErr != "" {
+						require.ErrorContains(t, err, tc.wantErr)
+						require.Contains(t, body, tc.wantErr)
+						require.NotContains(t, body, `"finish_reason":"stop"`)
+						require.NotContains(t, body, "response.completed")
+						require.NotContains(t, body, "[DONE]")
+						require.NotContains(t, body, "error-model")
 						require.Empty(t, observedUpstreamResponseModel(c))
 						return
 					}

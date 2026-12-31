@@ -26,6 +26,7 @@ type antigravityCompatStreamAdapter interface {
 type antigravityChatStreamAdapter struct {
 	anthropicState *apicompat.AnthropicEventToResponsesState
 	chatState      *apicompat.ResponsesEventToChatState
+	failed         bool
 }
 
 func newAntigravityChatStreamAdapter(model string, includeUsage bool) *antigravityChatStreamAdapter {
@@ -56,8 +57,14 @@ func finalizeAntigravityResponse(state *apicompat.AnthropicEventToResponsesState
 }
 
 func (a *antigravityChatStreamAdapter) Finalize(writer *antigravityClientWriter, usage *ClaudeUsage) {
+	if a.failed {
+		return
+	}
 	for _, responseEvent := range finalizeAntigravityResponse(a.anthropicState, usage) {
 		a.emitResponseEvent(&responseEvent, writer)
+	}
+	if a.failed {
+		return
 	}
 	for _, chunk := range apicompat.FinalizeResponsesChatStream(a.chatState) {
 		if data, err := apicompat.ChatChunkToSSE(chunk); err == nil {
@@ -72,6 +79,12 @@ func (a *antigravityChatStreamAdapter) WriteError(writer *antigravityClientWrite
 }
 
 func (a *antigravityChatStreamAdapter) emitResponseEvent(event *apicompat.ResponsesStreamEvent, writer *antigravityClientWriter) {
+	if apicompat.ResponsesStreamEventFailed(event) {
+		a.failed = true
+		a.chatState.Finalized = true
+		a.WriteError(writer, responsesFailedChatMessage(event))
+		return
+	}
 	for _, chunk := range apicompat.ResponsesEventToChatChunks(event, a.chatState) {
 		if data, err := apicompat.ChatChunkToSSE(chunk); err == nil {
 			writer.Write([]byte(data))

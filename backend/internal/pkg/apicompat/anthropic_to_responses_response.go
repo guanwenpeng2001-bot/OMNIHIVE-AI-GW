@@ -219,9 +219,48 @@ func AnthropicEventToResponsesEvents(
 		return anthToResHandleMessageDelta(evt, state)
 	case "message_stop":
 		return anthToResHandleMessageStop(state)
+	case "error":
+		return anthToResHandleError(evt, state)
 	default:
 		return nil
 	}
+}
+
+func anthToResHandleError(evt *AnthropicStreamEvent, state *AnthropicEventToResponsesState) []ResponsesStreamEvent {
+	if state.CompletedSent {
+		return nil
+	}
+	if !state.CreatedSent {
+		state.CreatedSent = true
+		if state.ResponseID == "" {
+			state.ResponseID = generateResponsesID()
+		}
+		if state.Created == 0 {
+			state.Created = time.Now().Unix()
+		}
+	}
+	message := "Upstream response failed"
+	code := "api_error"
+	if evt != nil && evt.Error != nil {
+		if strings.TrimSpace(evt.Error.Message) != "" {
+			message = evt.Error.Message
+		}
+		if strings.TrimSpace(evt.Error.Type) != "" {
+			code = evt.Error.Type
+		}
+	}
+	state.CompletedSent = true
+	return []ResponsesStreamEvent{makeResponsesEvent(state, "response.failed", &ResponsesStreamEvent{
+		Response: &ResponsesResponse{
+			ID:        state.ResponseID,
+			Object:    "response",
+			CreatedAt: state.Created,
+			Model:     state.Model,
+			Status:    "failed",
+			Output:    []ResponsesOutput{},
+			Error:     &ResponsesError{Code: code, Message: message},
+		},
+	})}
 }
 
 // FinalizeAnthropicResponsesStream emits synthetic termination events if the

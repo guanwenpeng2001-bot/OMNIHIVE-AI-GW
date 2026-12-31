@@ -997,7 +997,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 	var usage *ClaudeUsage
 	var firstTokenMs *int
 	if req.Stream {
-		streamRes, err := s.handleStreamingResponse(c, resp, startTime, originalModel)
+		streamRes, err := s.handleStreamingResponse(c, resp, startTime, originalModel, account)
 		if err != nil {
 			if streamRes != nil && streamRes.usage != nil {
 				return &ForwardResult{RequestID: requestID, UpstreamHeaders: resp.Header, UsageIncomplete: true, Usage: *streamRes.usage, Model: originalModel, UpstreamModel: mappedModel, Stream: true, Duration: time.Since(startTime), FirstTokenMs: streamRes.firstTokenMs}, err
@@ -1010,15 +1010,8 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 		if useUpstreamStream {
 			collected, usageObj, err := collectGeminiSSE(s.cfg, resp.Body, true)
 			collectedBytes, _ := json.Marshal(collected)
-			if collected != nil && collected["error"] != nil {
-				if account != nil && (s.accountRepo != nil || s.rateLimitService != nil) {
-					status := http.StatusBadGateway
-					if sig, ok := detectGeminiResponseSignal(collectedBytes); ok && sig.Kind == geminiSignalError && sig.Status >= 400 {
-						status = sig.Status
-					}
-					s.handleGeminiUpstreamError(ctx, account, status, resp.Header, collectedBytes)
-				}
-				return nil, s.writeClaudeError(c, http.StatusBadGateway, "upstream_error", "upstream returned a Gemini error response")
+			if envelopeErr := s.writeGeminiMessagesEnvelopeError(ctx, c, account, requestID, resp.Header, collected, collectedBytes, false); envelopeErr != nil {
+				return nil, envelopeErr
 			}
 			if err != nil {
 				result := &ForwardResult{UsageIncomplete: true, RequestID: requestID, UpstreamHeaders: resp.Header, Model: originalModel, UpstreamModel: mappedModel, Duration: time.Since(startTime)}
@@ -1042,7 +1035,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 				usage = usageObj
 			}
 		} else {
-			usage, err = s.handleNonStreamingResponse(c, resp, originalModel)
+			usage, err = s.handleNonStreamingResponse(c, resp, originalModel, account)
 			if err != nil {
 				return nil, err
 			}
@@ -1749,18 +1742,20 @@ func (s *GeminiMessagesCompatService) writeGeminiMappedError(c *gin.Context, acc
 		upstreamDetail = truncateString(string(body), maxBytes)
 	}
 	setOpsUpstreamError(c, upstreamStatus, upstreamMsg, upstreamDetail)
-	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
-		ProxyID:            opsUpstreamProxyID(account),
-		ProxyName:          opsUpstreamProxyName(account),
-		Platform:           account.Platform,
-		AccountID:          account.ID,
-		AccountName:        account.Name,
-		UpstreamStatusCode: upstreamStatus,
-		UpstreamRequestID:  upstreamRequestID,
-		Kind:               "http_error",
-		Message:            upstreamMsg,
-		Detail:             upstreamDetail,
-	})
+	if account != nil {
+		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+			ProxyID:            opsUpstreamProxyID(account),
+			ProxyName:          opsUpstreamProxyName(account),
+			Platform:           account.Platform,
+			AccountID:          account.ID,
+			AccountName:        account.Name,
+			UpstreamStatusCode: upstreamStatus,
+			UpstreamRequestID:  upstreamRequestID,
+			Kind:               "http_error",
+			Message:            upstreamMsg,
+			Detail:             upstreamDetail,
+		})
+	}
 
 	if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody && !privateGatewayContent(c) {
 		logger.LegacyPrintf("service.gemini_messages_compat", "[Gemini] upstream error %d: %s", upstreamStatus, truncateForLog(body, s.cfg.Gateway.LogUpstreamErrorBodyMaxBytes))
@@ -1981,7 +1976,7 @@ type geminiStreamResult struct {
 	firstTokenMs *int
 }
 
-func (s *GeminiMessagesCompatService) handleNonStreamingResponse(c *gin.Context, resp *http.Response, originalModel string) (*ClaudeUsage, error) {
+func (s *GeminiMessagesCompatService) handleNonStreamingResponse(c *gin.Context, resp *http.Response, originalModel string, account *Account) (*ClaudeUsage, error) {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
 		return nil, s.writeClaudeError(c, http.StatusBadGateway, "upstream_error", "Failed to read upstream response")
@@ -2006,6 +2001,9 @@ func (s *GeminiMessagesCompatService) handleNonStreamingResponse(c *gin.Context,
 	if err := validateGeminiResponseToolIDs(geminiResp); err != nil {
 		return nil, s.writeClaudeError(c, http.StatusBadGateway, "upstream_error", err.Error())
 	}
+	if envelopeErr := s.writeGeminiMessagesEnvelopeError(geminiRequestContext(c), c, account, "", resp.Header, geminiResp, unwrappedBody, false); envelopeErr != nil {
+		return nil, envelopeErr
+	}
 	if err := validateGeminiTextReply(geminiResp); err != nil {
 		return nil, s.writeClaudeError(c, http.StatusBadGateway, "upstream_error", err.Error())
 	}
@@ -2018,7 +2016,7 @@ func (s *GeminiMessagesCompatService) handleNonStreamingResponse(c *gin.Context,
 	return usage, nil
 }
 
-func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, resp *http.Response, startTime time.Time, originalModel string) (result *geminiStreamResult, streamErr error) {
+func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, resp *http.Response, startTime time.Time, originalModel string, account *Account) (result *geminiStreamResult, streamErr error) {
 	var firstTokenMs *int
 	var usage ClaudeUsage
 	sawFinish, hasUsage := false, false
@@ -2080,6 +2078,9 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 		if err := json.Unmarshal(unwrappedBytes, &geminiResp); err != nil {
 			return nil, fmt.Errorf("invalid Gemini stream JSON: %w", err)
 		}
+		if envelopeErr := s.writeGeminiMessagesEnvelopeError(geminiRequestContext(c), c, account, "", resp.Header, geminiResp, unwrappedBytes, true); envelopeErr != nil {
+			return nil, envelopeErr
+		}
 		if err := validateGeminiTextReply(geminiResp); err != nil {
 			return nil, err
 		}
@@ -2137,6 +2138,59 @@ func generateAnthropicMsgID() string {
 		b[i] = charset[int(randomBytes[i])%len(charset)]
 	}
 	return "msg_01" + string(b)
+}
+
+func geminiRequestContext(c *gin.Context) context.Context {
+	if c != nil && c.Request != nil {
+		return c.Request.Context()
+	}
+	return context.Background()
+}
+
+func (s *GeminiMessagesCompatService) writeGeminiMessagesEnvelopeError(
+	ctx context.Context,
+	c *gin.Context,
+	account *Account,
+	requestID string,
+	headers http.Header,
+	geminiResp map[string]any,
+	raw []byte,
+	stream bool,
+) error {
+	if geminiResp == nil || geminiResp["error"] == nil {
+		return nil
+	}
+	if len(raw) == 0 {
+		encoded, err := json.Marshal(geminiResp)
+		if err != nil {
+			raw = []byte(`{"error":{"message":"upstream returned a Gemini error response"}}`)
+		} else {
+			raw = encoded
+		}
+	}
+	status := http.StatusBadGateway
+	if sig, ok := detectGeminiResponseSignal(raw); ok && sig.Kind == geminiSignalError && sig.Status >= 400 {
+		status = sig.Status
+	}
+	if account != nil && (s.accountRepo != nil || s.rateLimitService != nil) {
+		s.handleGeminiUpstreamError(ctx, account, status, headers, raw)
+	}
+	if stream {
+		message := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(raw)))
+		if message == "" {
+			message = "upstream returned a Gemini error response"
+		}
+		errType := "upstream_error"
+		if mapped := mapGeminiErrorBodyToClaudeError(raw); mapped != nil && mapped.Type != "" {
+			errType = mapped.Type
+		}
+		writeSSE(c.Writer, "error", map[string]any{"type": "error", "error": map[string]any{"type": errType, "message": message}})
+		if flusher, ok := c.Writer.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		return fmt.Errorf("%s", message)
+	}
+	return s.writeGeminiMappedError(c, account, status, requestID, raw)
 }
 
 func (s *GeminiMessagesCompatService) writeClaudeError(c *gin.Context, status int, errType, message string) error {

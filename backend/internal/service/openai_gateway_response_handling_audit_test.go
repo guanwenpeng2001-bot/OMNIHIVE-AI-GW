@@ -260,7 +260,7 @@ func TestCompositePreflightUsesSchedulerFilterAfterSelectionExhaustion(t *testin
 
 func TestGeminiMessagesUpstreamErrorIsPublic(t *testing.T) {
 	c, rec, resp := gatewayAuditContext(`{"error":{"message":"private diagnostic"}}`)
-	_, err := (&GeminiMessagesCompatService{}).handleNonStreamingResponse(c, resp, "m")
+	_, err := (&GeminiMessagesCompatService{}).handleNonStreamingResponse(c, resp, "m", nil)
 	require.Error(t, err)
 	require.Equal(t, 502, rec.Code)
 	require.NotContains(t, rec.Body.String(), "private diagnostic")

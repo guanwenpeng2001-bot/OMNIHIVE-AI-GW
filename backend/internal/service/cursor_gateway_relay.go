@@ -238,6 +238,11 @@ func (gateway *CursorGatewayService) forwardRelay(ctx context.Context, requestCo
 			case APIProtocolResponses:
 				var source apicompat.ResponsesResponse
 				err = json.Unmarshal(data, &source)
+				if err == nil {
+					if failed := responsesFailedChatError(&source); failed != nil {
+						return nil, failed
+					}
+				}
 				chat = apicompat.ResponsesToChatCompletions(&source, metadata.Model)
 			default:
 				chat = &apicompat.ChatCompletionsResponse{}
@@ -321,6 +326,9 @@ func (gateway *CursorGatewayService) forwardRelay(ctx context.Context, requestCo
 			if err := json.Unmarshal([]byte(data), &event); err != nil {
 				return err
 			}
+			if apicompat.ResponsesStreamEventFailed(&event) {
+				return fmt.Errorf("%s", responsesFailedChatMessage(&event))
+			}
 			return writeChunks(apicompat.ResponsesEventToChatChunks(&event, responsesState))
 		default:
 			var event apicompat.AnthropicStreamEvent
@@ -328,6 +336,9 @@ func (gateway *CursorGatewayService) forwardRelay(ctx context.Context, requestCo
 				return err
 			}
 			for _, converted := range apicompat.AnthropicEventToResponsesEvents(&event, anthropicState) {
+				if apicompat.ResponsesStreamEventFailed(&converted) {
+					return fmt.Errorf("%s", responsesFailedChatMessage(&converted))
+				}
 				if err := writeChunks(apicompat.ResponsesEventToChatChunks(&converted, responsesState)); err != nil {
 					return err
 				}

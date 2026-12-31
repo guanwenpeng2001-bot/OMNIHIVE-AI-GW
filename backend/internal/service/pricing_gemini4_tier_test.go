@@ -9,6 +9,9 @@ func TestGemini4ThinkingTierPricingAlias(t *testing.T) {
 		"gemini-4-carbon-medium": "gemini-4-carbon",
 		"gemini-4-hydrogen-low":  "gemini-4-hydrogen",
 		"gemini-helium-high":     "gemini-helium",
+		"gemini-4-helium-high":   "gemini-helium",
+		"gemini-4-neon-max":      "gemini-4-neon",
+		"gemini-4-neon-minimal":  "gemini-4-neon",
 		"gemini-4-carbon":        "gemini-4-carbon",
 	}
 	for input, want := range cases {

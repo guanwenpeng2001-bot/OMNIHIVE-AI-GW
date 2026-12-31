@@ -215,8 +215,11 @@ func (r *anthropicFrameReader) Scan() bool {
 			continue
 		}
 		if event.Type == "error" {
-			r.err = fmt.Errorf("anthropic upstream stream error")
-			return false
+			// Yield the terminal error so conversion paths can surface the
+			// upstream message instead of ending as a generic truncated stream.
+			r.event = event
+			r.err = fmt.Errorf("%s", anthropicStreamErrorMessage(&event))
+			return true
 		}
 		if event.Type == "message_start" {
 			r.started = event.Message != nil && event.Message.ID != ""

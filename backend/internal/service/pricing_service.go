@@ -1506,9 +1506,12 @@ func normalizeModelNameForPricing(model string) string {
 // behavior, not the published token rate, so this keeps -high/-low/-medium and
 // -tiered requests on the corresponding base model's price card.
 func normalizeGeminiThinkingTierAlias(model string) string {
-	for _, baseModel := range []string{"gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash", "gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-helium"} {
-		for _, tier := range []string{"-high", "-low", "-medium", "-xhigh", "-tiered"} {
+	for _, baseModel := range []string{"gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash", "gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-helium", "gemini-4-helium"} {
+		for _, tier := range []string{"-minimal", "-low", "-medium", "-high", "-xhigh", "-max", "-tiered"} {
 			if model == baseModel+tier {
+				if baseModel == "gemini-4-helium" {
+					return "gemini-helium"
+				}
 				return baseModel
 			}
 		}

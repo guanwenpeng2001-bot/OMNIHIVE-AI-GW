@@ -400,6 +400,11 @@ func (s *GatewayService) handleResponsesBufferedStreamingResponse(
 				}
 			}
 		}
+		if event.Type == "error" {
+			message := anthropicStreamErrorMessage(&event)
+			writeResponsesError(c, http.StatusBadGateway, "upstream_error", message)
+			return nil, fmt.Errorf("%s", message)
+		}
 	}
 
 	if err := scanner.Err(); err != nil {
@@ -593,6 +598,12 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 			scanner.Disconnected()
 		}
 		event := scanner.event
+		if event.Type == "error" {
+			if !clientDisconnected {
+				_ = processEvent(&event)
+			}
+			return resultWithUsage(), fmt.Errorf("%s", anthropicStreamErrorMessage(&event))
+		}
 
 		if processEvent(&event) {
 			clientDisconnected = true

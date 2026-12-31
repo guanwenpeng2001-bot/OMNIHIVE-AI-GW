@@ -587,6 +587,11 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 	emitAnthropicEvent := func(evt *apicompat.AnthropicStreamEvent) bool {
 		responsesEvents := apicompat.AnthropicEventToResponsesEvents(evt, anthState)
 		for _, resEvt := range responsesEvents {
+			if apicompat.ResponsesStreamEventFailed(&resEvt) {
+				_ = writeChatCompletionsStreamFailure(c.Writer, responsesFailedChatMessage(&resEvt))
+				flusher.Flush()
+				return true
+			}
 			chunks := apicompat.ResponsesEventToChatChunks(&resEvt, ccState)
 			for _, chunk := range chunks {
 				if disconnected := writeChatChunk(chunk); disconnected {
