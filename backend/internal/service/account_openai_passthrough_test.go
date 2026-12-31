@@ -203,6 +203,28 @@ func TestAccount_IsOpenAIResponsesWebSocketV2Enabled(t *testing.T) {
 		}
 		require.False(t, account.IsOpenAIResponsesWebSocketV2Enabled())
 	})
+
+	t.Run("分类型 mode 优先于布尔开关", func(t *testing.T) {
+		oauth := &Account{
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeOAuth,
+			Extra: map[string]any{
+				"openai_oauth_responses_websockets_v2_mode":    OpenAIWSIngressModePassthrough,
+				"openai_oauth_responses_websockets_v2_enabled": false,
+			},
+		}
+		require.True(t, oauth.IsOpenAIResponsesWebSocketV2Enabled())
+
+		apiKey := &Account{
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeAPIKey,
+			Extra: map[string]any{
+				"openai_apikey_responses_websockets_v2_mode":    OpenAIWSIngressModeHTTPBridge,
+				"openai_apikey_responses_websockets_v2_enabled": true,
+			},
+		}
+		require.False(t, apiKey.IsOpenAIResponsesWebSocketV2Enabled())
+	})
 }
 
 func TestAccount_ResolveOpenAIResponsesWebSocketV2Mode(t *testing.T) {

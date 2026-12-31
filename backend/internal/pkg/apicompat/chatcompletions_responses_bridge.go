@@ -1114,6 +1114,16 @@ func responsesContentPartsToChatContent(rawParts []json.RawMessage, role string)
 				Type:     "image_url",
 				ImageURL: &ChatImageURL{URL: imageURL},
 			})
+		case "input_audio":
+			audio := chatInputAudioFromResponsesPart(part)
+			if audio == nil {
+				continue
+			}
+			hasNonText = true
+			chatParts = append(chatParts, ChatContentPart{
+				Type:       "input_audio",
+				InputAudio: audio,
+			})
 		}
 	}
 
@@ -1132,6 +1142,22 @@ func responsesContentPartsToChatContent(rawParts []json.RawMessage, role string)
 	return json.Marshal(chatParts)
 }
 
+func chatInputAudioFromResponsesPart(part map[string]json.RawMessage) *ChatInputAudio {
+	data := rawNestedString(part["input_audio"], "data")
+	format := rawNestedString(part["input_audio"], "format")
+	if data == "" {
+		data = rawString(part["data"])
+	}
+	if format == "" {
+		format = rawString(part["format"])
+	}
+	audio, err := normalizeChatInputAudio(&ChatInputAudio{Data: data, Format: format})
+	if err != nil {
+		return nil
+	}
+	return audio
+}
+
 func chatContentFromSingleResponsesPart(partType string, part map[string]json.RawMessage) (json.RawMessage, error) {
 	switch partType {
 	case "input_image", "image_url":
@@ -1142,6 +1168,15 @@ func chatContentFromSingleResponsesPart(partType string, part map[string]json.Ra
 		return json.Marshal([]ChatContentPart{{
 			Type:     "image_url",
 			ImageURL: &ChatImageURL{URL: imageURL},
+		}})
+	case "input_audio":
+		audio := chatInputAudioFromResponsesPart(part)
+		if audio == nil {
+			return json.Marshal("")
+		}
+		return json.Marshal([]ChatContentPart{{
+			Type:       "input_audio",
+			InputAudio: audio,
 		}})
 	default:
 		return json.Marshal(rawString(part["text"]))

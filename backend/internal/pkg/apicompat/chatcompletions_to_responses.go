@@ -347,7 +347,10 @@ func marshalChatInputContent(content chatMessageContent) (json.RawMessage, error
 	if content.Text != nil {
 		return json.Marshal(*content.Text)
 	}
-	parts := convertChatContentPartsToResponses(content.Parts)
+	parts, err := convertChatContentPartsToResponses(content.Parts)
+	if err != nil {
+		return nil, err
+	}
 	if len(parts) == 0 {
 		// A nil slice marshals to JSON null, which the upstream Responses API
 		// rejects ("expected an array of objects or string, but got null").
@@ -357,7 +360,7 @@ func marshalChatInputContent(content chatMessageContent) (json.RawMessage, error
 	return json.Marshal(parts)
 }
 
-func convertChatContentPartsToResponses(parts []ChatContentPart) []ResponsesContentPart {
+func convertChatContentPartsToResponses(parts []ChatContentPart) ([]ResponsesContentPart, error) {
 	var responseParts []ResponsesContentPart
 	for _, p := range parts {
 		switch p.Type {
@@ -384,9 +387,61 @@ func convertChatContentPartsToResponses(parts []ChatContentPart) []ResponsesCont
 					FileID:   p.File.FileID,
 				})
 			}
+		case "input_audio":
+			audio, err := normalizeChatInputAudio(p.InputAudio)
+			if err != nil {
+				return nil, err
+			}
+			responseParts = append(responseParts, ResponsesContentPart{
+				Type:       "input_audio",
+				InputAudio: audio,
+			})
 		}
 	}
-	return responseParts
+	return responseParts, nil
+}
+
+func normalizeChatInputAudio(audio *ChatInputAudio) (*ChatInputAudio, error) {
+	if audio == nil {
+		return nil, fmt.Errorf("input_audio is required")
+	}
+	data := strings.TrimSpace(audio.Data)
+	format := strings.ToLower(strings.TrimSpace(audio.Format))
+	if data == "" {
+		return nil, fmt.Errorf("input_audio.data is required")
+	}
+	if _, ok := chatInputAudioMIME(format); !ok {
+		return nil, fmt.Errorf("unsupported input_audio format %q", audio.Format)
+	}
+	return &ChatInputAudio{Data: data, Format: format}, nil
+}
+
+func chatInputAudioMIME(format string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case "wav":
+		return "audio/wav", true
+	case "mp3":
+		return "audio/mpeg", true
+	case "ogg":
+		return "audio/ogg", true
+	case "flac":
+		return "audio/flac", true
+	case "aac":
+		return "audio/aac", true
+	case "mp4", "m4a":
+		return "audio/mp4", true
+	default:
+		return "", false
+	}
+}
+
+func chatInputAudioDataURI(audio *ChatInputAudio) (string, bool) {
+	normalized, err := normalizeChatInputAudio(audio)
+	if err != nil {
+		return "", false
+	}
+	mime, _ := chatInputAudioMIME(normalized.Format)
+	return "data:" + mime + ";base64," + normalized.Data, true
 }
 
 func isEmptyBase64DataURI(raw string) bool {
