@@ -4,6 +4,8 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.59 - 2026-12-31
+
 ### Fixed
 
 - Flatten Chat Completions nested `tools` and `tool_choice` on native `/v1/responses` requests so OpenAI, Anthropic, and Gemini upstreams receive the tool name.
