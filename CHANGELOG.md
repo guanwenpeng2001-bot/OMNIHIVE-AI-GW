@@ -4,6 +4,8 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.62 - 2027-01-01
+
 ### Fixed
 
 - Rebuild an empty Responses `response.completed.output` on the streaming passthrough path from earlier `output_item.done` items, matching the standard stream handler.
