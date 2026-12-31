@@ -592,6 +592,9 @@ type ChatCompletionsToAnthropicStreamState struct {
 	toolName          map[int]string
 	pendingToolCallID map[int]string
 	pendingToolArgs   map[int]string
+	toolCallIDs       map[int]string
+	lastToolSlot      int
+	hasLastToolSlot   bool
 
 	// Reasoning (DeepSeek-style): reasoning_content streamed before content.
 	// No separate reasoning block index — it uses ContentBlockIndex like the
@@ -621,7 +624,36 @@ func NewChatCompletionsToAnthropicStreamState(model string) *ChatCompletionsToAn
 		toolName:          make(map[int]string),
 		pendingToolCallID: make(map[int]string),
 		pendingToolArgs:   make(map[int]string),
+		toolCallIDs:       make(map[int]string),
+		lastToolSlot:      -1,
 	}
+}
+
+// chatAnthropicToolCallSlot picks the Anthropic stream slot for a Chat
+// Completions tool-call delta. Missing indexes must not collapse onto 0:
+// Google AI Studio streams each parallel call whole, with its own id.
+func chatAnthropicToolCallSlot(state *ChatCompletionsToAnthropicStreamState, toolCall ChatToolCall) int {
+	if toolCall.Index != nil {
+		return *toolCall.Index
+	}
+	if state.hasLastToolSlot {
+		prevID := state.toolCallIDs[state.lastToolSlot]
+		if toolCall.ID == "" || toolCall.ID == prevID {
+			return state.lastToolSlot
+		}
+	}
+	next := 0
+	for idx := range state.toolAnnounced {
+		if idx >= next {
+			next = idx + 1
+		}
+	}
+	for idx := range state.pendingToolCallID {
+		if idx >= next {
+			next = idx + 1
+		}
+	}
+	return next
 }
 
 // ChatCompletionsChunkToAnthropicEvents converts one Chat Completions stream
@@ -806,10 +838,7 @@ func ensureCCAnthropicTextBlock(state *ChatCompletionsToAnthropicStreamState) []
 // before the announcement are buffered and flushed with it, later fragments
 // stream as input_json_delta on the tool's block.
 func handleCCAnthropicToolCall(state *ChatCompletionsToAnthropicStreamState, toolCall *ChatToolCall) []AnthropicStreamEvent {
-	idx := 0
-	if toolCall.Index != nil {
-		idx = *toolCall.Index
-	}
+	idx := chatAnthropicToolCallSlot(state, *toolCall)
 
 	var events []AnthropicStreamEvent
 
@@ -822,6 +851,9 @@ func handleCCAnthropicToolCall(state *ChatCompletionsToAnthropicStreamState, too
 		if callID == "" {
 			callID = generateItemID()
 		}
+		state.toolCallIDs[idx] = callID
+		state.lastToolSlot = idx
+		state.hasLastToolSlot = true
 		if name := toolCall.Function.Name; name != "" {
 			events = append(events, announceCCAnthropicToolBlock(state, idx, callID, name)...)
 		} else {
@@ -833,6 +865,7 @@ func handleCCAnthropicToolCall(state *ChatCompletionsToAnthropicStreamState, too
 		callID := state.pendingToolCallID[idx]
 		if toolCall.ID != "" {
 			callID = toolCall.ID
+			state.toolCallIDs[idx] = callID
 		}
 		events = append(events, closeCCAnthropicBlock(state)...)
 		events = append(events, announceCCAnthropicToolBlock(state, idx, callID, toolCall.Function.Name)...)
@@ -859,6 +892,11 @@ func handleCCAnthropicToolCall(state *ChatCompletionsToAnthropicStreamState, too
 		}
 	}
 
+	if toolCall.ID != "" {
+		state.toolCallIDs[idx] = toolCall.ID
+	}
+	state.lastToolSlot = idx
+	state.hasLastToolSlot = true
 	return events
 }
 
