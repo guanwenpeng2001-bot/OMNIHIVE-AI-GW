@@ -4,6 +4,8 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.63 - 2027-01-01
+
 ### Fixed
 
 - Surface Gemini HTTP 200 error envelopes on Messages and Responses instead of a generic 502, including streamed failures.
