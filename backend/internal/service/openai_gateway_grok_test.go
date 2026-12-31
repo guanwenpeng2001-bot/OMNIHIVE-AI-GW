@@ -1214,6 +1214,33 @@ func TestPrepareGrokImageEditNormalizesOfficialImageObjects(t *testing.T) {
 	}
 }
 
+func TestPrepareGrokImageEditMultipartSendsOneSourceField(t *testing.T) {
+	for _, test := range []struct {
+		count          int
+		present, unset string
+	}{
+		{1, "image", "images"},
+		{2, "images", "image"},
+	} {
+		t.Run(fmt.Sprintf("%d images", test.count), func(t *testing.T) {
+			var buffer bytes.Buffer
+			writer := multipart.NewWriter(&buffer)
+			for index := range test.count {
+				part, err := writer.CreateFormFile("image[]", fmt.Sprintf("%d.png", index))
+				require.NoError(t, err)
+				_, err = part.Write([]byte("\x89PNG\r\n\x1a\nsynthetic"))
+				require.NoError(t, err)
+			}
+			require.NoError(t, writer.Close())
+
+			out, _, err := prepareGrokMediaForwardBody(GrokMediaEndpointImagesEdits, buffer.Bytes(), writer.FormDataContentType())
+			require.NoError(t, err)
+			require.True(t, gjson.GetBytes(out, test.present).Exists())
+			require.False(t, gjson.GetBytes(out, test.unset).Exists())
+		})
+	}
+}
+
 func TestPrepareGrokImageEditRejectsMoreThanThreeSources(t *testing.T) {
 	body := []byte(`{"images":["https://example.com/1.png","https://example.com/2.png","https://example.com/3.png","https://example.com/4.png"]}`)
 

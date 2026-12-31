@@ -736,6 +736,7 @@ type configuredCodexModelDescriptor struct {
 	DefaultServiceTier                any                             `json:"default_service_tier"`
 	AvailabilityNUX                   any                             `json:"availability_nux"`
 	Upgrade                           any                             `json:"upgrade"`
+	BaseInstructions                  string                          `json:"base_instructions"`
 	ModelMessages                     configuredCodexModelMessages    `json:"model_messages"`
 	IncludeSkillsUsageInstructions    bool                            `json:"include_skills_usage_instructions"`
 	IncludePluginUsageInstructions    bool                            `json:"include_plugin_usage_instructions"`
@@ -767,4 +768,15 @@ type configuredCodexModelDescriptor struct {
 	ModelSpecialty                    any                             `json:"model_specialty"`
 	ToolMode                          any                             `json:"tool_mode"`
 	MultiAgentVersion                 any                             `json:"multi_agent_version"`
+}
+
+// MarshalJSON keeps older Codex clients working: they reject a catalog entry
+// that lacks base_instructions even when model_messages.instructions_template
+// is present. Official or provider-supplied instructions are preserved.
+func (d configuredCodexModelDescriptor) MarshalJSON() ([]byte, error) {
+	if strings.TrimSpace(d.BaseInstructions) == "" {
+		d.BaseInstructions = d.ModelMessages.InstructionsTemplate
+	}
+	type descriptor configuredCodexModelDescriptor
+	return json.Marshal(descriptor(d))
 }
