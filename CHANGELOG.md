@@ -4,6 +4,8 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.60 - 2026-12-31
+
 ### Fixed
 
 - Fail over first-turn OpenAI Responses WebSocket dials on 5xx, auth, unsupported-handshake, and network errors, not only HTTP 429.
