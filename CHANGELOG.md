@@ -4,6 +4,14 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+### Fixed
+
+- Keep Anthropic URL images and document attachments on Responses, Chat Completions, and Gemini conversion instead of dropping them into text-only turns.
+- Keep Responses HTTPS `input_image` URLs on Anthropic conversion instead of dropping the image.
+- Map Responses `text.format` JSON Schema onto Anthropic `output_config.format`.
+- Keep Responses `input_file` parts on Chat Completions conversion, and lift Chat Completions tool-result images onto a following Responses user turn.
+- Keep Anthropic `tool_result.is_error` visible on Responses and Chat Completions conversion so failed tools are not treated as successful output.
+
 ## 0.3.65 - 2027-01-01
 
 ### Fixed

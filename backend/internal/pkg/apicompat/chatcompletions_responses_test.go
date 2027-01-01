@@ -994,10 +994,16 @@ func TestChatCompletionsToResponses_ToolArrayContent(t *testing.T) {
 
 	var items []ResponsesInputItem
 	require.NoError(t, json.Unmarshal(resp.Input, &items))
-	require.Len(t, items, 3)
+	require.Len(t, items, 4)
 	assert.Equal(t, "function_call_output", items[2].Type)
 	assert.Equal(t, "call_1", items[2].CallID)
 	assert.Equal(t, "image width: 100; image height: 200", items[2].Output)
+	assert.Equal(t, "user", items[3].Role)
+	var media []ResponsesContentPart
+	require.NoError(t, json.Unmarshal(items[3].Content, &media))
+	require.Len(t, media, 1)
+	assert.Equal(t, "input_image", media[0].Type)
+	assert.Equal(t, "data:image/png;base64,ignored", media[0].ImageURL)
 }
 
 func TestResponsesToChatCompletions_Incomplete(t *testing.T) {

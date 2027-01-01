@@ -1124,6 +1124,16 @@ func responsesContentPartsToChatContent(rawParts []json.RawMessage, role string)
 				Type:       "input_audio",
 				InputAudio: audio,
 			})
+		case "input_file", "file":
+			file := chatFileFromResponsesPart(part)
+			if file == nil {
+				continue
+			}
+			hasNonText = true
+			chatParts = append(chatParts, ChatContentPart{
+				Type: "file",
+				File: file,
+			})
 		}
 	}
 
@@ -1140,6 +1150,29 @@ func responsesContentPartsToChatContent(rawParts []json.RawMessage, role string)
 		return empty, nil
 	}
 	return json.Marshal(chatParts)
+}
+
+func chatFileFromResponsesPart(part map[string]json.RawMessage) *ChatFile {
+	file := &ChatFile{
+		Filename: rawString(part["filename"]),
+		FileData: rawString(part["file_data"]),
+		FileID:   rawString(part["file_id"]),
+	}
+	if nested := part["file"]; len(normalizedRawJSON(nested)) > 0 {
+		if file.Filename == "" {
+			file.Filename = rawNestedString(nested, "filename")
+		}
+		if file.FileData == "" {
+			file.FileData = rawNestedString(nested, "file_data")
+		}
+		if file.FileID == "" {
+			file.FileID = rawNestedString(nested, "file_id")
+		}
+	}
+	if file.FileData == "" && file.FileID == "" {
+		return nil
+	}
+	return file
 }
 
 func chatInputAudioFromResponsesPart(part map[string]json.RawMessage) *ChatInputAudio {

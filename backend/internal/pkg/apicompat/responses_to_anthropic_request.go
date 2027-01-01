@@ -78,6 +78,19 @@ func ResponsesToAnthropicRequest(req *ResponsesRequest) (*AnthropicRequest, erro
 		return nil, err
 	}
 
+	if req.Text != nil {
+		format, err := responsesTextFormatToAnthropic(req.Text.Format)
+		if err != nil {
+			return nil, err
+		}
+		if len(format) > 0 {
+			if out.OutputConfig == nil {
+				out.OutputConfig = &AnthropicOutputConfig{}
+			}
+			out.OutputConfig.Format = format
+		}
+	}
+
 	return out, nil
 }
 
@@ -471,7 +484,7 @@ func convertResponsesUserToAnthropicContent(raw json.RawMessage) (json.RawMessag
 				blocks = append(blocks, AnthropicContentBlock{Type: "document", Source: source})
 			}
 		case "input_image":
-			src := dataURIToAnthropicImageSource(p.ImageURL)
+			src := anthropicImageSourceFromRef(p.ImageURL)
 			if src != nil {
 				blocks = append(blocks, AnthropicContentBlock{
 					Type:   "image",
@@ -548,6 +561,18 @@ func fromResponsesCallIDToAnthropic(id string) string {
 		return "toolu_" + id
 	}
 	return id
+}
+
+// anthropicImageSourceFromRef maps a data URI or remote image URL to an Anthropic source.
+func anthropicImageSourceFromRef(imageURL string) *AnthropicImageSource {
+	if src := dataURIToAnthropicImageSource(imageURL); src != nil {
+		return src
+	}
+	trimmed := strings.TrimSpace(imageURL)
+	if strings.HasPrefix(trimmed, "https://") || strings.HasPrefix(trimmed, "http://") {
+		return &AnthropicImageSource{Type: "url", URL: trimmed}
+	}
+	return nil
 }
 
 // dataURIToAnthropicImageSource parses a data URI into an AnthropicImageSource.
