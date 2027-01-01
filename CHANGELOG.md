@@ -4,6 +4,13 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+### Fixed
+
+- Keep Chat Completions `developer` messages as Responses `developer` turns instead of demoting them to user input.
+- Pair legacy Chat Completions `function_call` history with matching `function_call_output` IDs on Responses conversion.
+- Flatten nested Chat Completions `tool_choice` objects to the Responses `{type,name}` shape.
+- Keep streamed Chat Completions tool calls that omit `index` as separate Responses and Messages tool items.
+
 ## 0.3.64 - 2027-01-01
 
 ### Fixed
