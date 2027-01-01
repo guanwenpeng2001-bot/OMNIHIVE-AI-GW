@@ -4,6 +4,8 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.70 - 2027-01-01
+
 ### Fixed
 
 - Forward mixed-scheduling Antigravity OAuth accounts on Gemini-group Chat Completions instead of skipping them before the Antigravity compat path.
