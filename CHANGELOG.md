@@ -4,6 +4,8 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.68 - 2027-01-01
+
 ### Fixed
 
 - Keep Responses `custom_tool_call` items on buffered Chat Completions and Anthropic conversion, recover snapshot-only custom tool input on Messages streams, and replay unlowered custom tool history on Anthropic requests.
