@@ -4,6 +4,8 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.69 - 2027-01-01
+
 ### Fixed
 
 - Keep Antigravity Claude `tool_choice`, client `stop_sequences`, URL images/documents, and large tool-argument integers on the Gemini conversion path.
