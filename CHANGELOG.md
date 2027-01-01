@@ -4,6 +4,8 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.65 - 2027-01-01
+
 ### Fixed
 
 - Keep Chat Completions `developer` messages as Responses `developer` turns instead of demoting them to user input.
