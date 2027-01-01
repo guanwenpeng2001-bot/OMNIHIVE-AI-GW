@@ -47,13 +47,17 @@ func ResponsesToChatCompletions(resp *ResponsesResponse, model string) *ChatComp
 					refusalText += responsesRefusalText(part)
 				}
 			}
-		case "function_call":
+		case "function_call", "custom_tool_call":
+			arguments := item.Arguments
+			if item.Type == "custom_tool_call" && arguments == "" {
+				arguments = item.Input
+			}
 			toolCalls = append(toolCalls, ChatToolCall{
 				ID:   item.CallID,
 				Type: "function",
 				Function: ChatFunctionCall{
 					Name:      item.Name,
-					Arguments: item.Arguments,
+					Arguments: arguments,
 				},
 			})
 		case "reasoning":

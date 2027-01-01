@@ -129,11 +129,15 @@ func convertResponsesInputToAnthropic(instructions string, inputRaw json.RawMess
 				systemParts = append(systemParts, text)
 			}
 
-		case item.Type == "function_call":
-			// function_call → assistant message with tool_use block
+		case item.Type == "function_call" || item.Type == "custom_tool_call":
+			// function_call / custom_tool_call → assistant message with tool_use block
+			arguments := item.Arguments
+			if item.Type == "custom_tool_call" && arguments == "" {
+				arguments = customToolCallArguments(item.Input)
+			}
 			input := json.RawMessage("{}")
-			if item.Arguments != "" {
-				input = json.RawMessage(item.Arguments)
+			if arguments != "" {
+				input = json.RawMessage(arguments)
 			}
 			block := AnthropicContentBlock{
 				Type:  "tool_use",
@@ -147,8 +151,8 @@ func convertResponsesInputToAnthropic(instructions string, inputRaw json.RawMess
 				Content: blockJSON,
 			})
 
-		case item.Type == "function_call_output":
-			// function_call_output → user message with tool_result block
+		case item.Type == "function_call_output" || item.Type == "custom_tool_call_output":
+			// function_call_output / custom_tool_call_output → user message with tool_result block
 			contentJSON := responsesFunctionOutputToAnthropicContent(item)
 			block := AnthropicContentBlock{
 				Type:      "tool_result",
