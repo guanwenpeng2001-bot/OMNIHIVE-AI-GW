@@ -1344,3 +1344,36 @@ func TestAntigravityCompatNoContentClassification(t *testing.T) {
 		require.Contains(t, body, `"message":"empty_stream"`)
 	})
 }
+
+func TestAntigravityForwardAsResponsesKeepsCustomToolHistory(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	body := []byte(`{
+		"model":"gemini-3.1-pro-high",
+		"tools":[{"type":"custom","name":"exec","description":"run a command"}],
+		"input":[
+			{"type":"custom_tool_call","call_id":"call_1","name":"exec","input":"dir"},
+			{"type":"custom_tool_call_output","call_id":"call_1","output":"main.go"},
+			{"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]}
+		]
+	}`)
+	upstreamBody := `data: {"response":{"responseId":"resp_3757","candidates":[{"content":{"parts":[{"functionCall":{"id":"call_2","name":"exec","args":{"input":"pwd"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":3}}}` + "\n\n"
+	upstream := &queuedHTTPUpstreamStub{
+		responses: []*http.Response{{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "X-Request-Id": []string{"request-3757"}},
+			Body:       io.NopCloser(strings.NewReader(upstreamBody)),
+		}},
+	}
+	svc := newAntigravityCompatService(config.GatewayConfig{MaxLineSize: defaultMaxLineSize}, upstream)
+	c, recorder := newAntigravityCompatContext(http.MethodPost, "/v1/responses", body)
+
+	result, err := svc.ForwardAsResponses(context.Background(), c, newAntigravityCompatAccount(AccountTypeOAuth), body, nil)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Len(t, upstream.requestBodies, 1)
+	outbound := string(upstream.requestBodies[0])
+	require.Contains(t, outbound, `"name":"exec"`)
+	require.Contains(t, outbound, `dir`)
+	require.Contains(t, recorder.Body.String(), `"type":"custom_tool_call"`)
+	require.Contains(t, recorder.Body.String(), `"name":"exec"`)
+}

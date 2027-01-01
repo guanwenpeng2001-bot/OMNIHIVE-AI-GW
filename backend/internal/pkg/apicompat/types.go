@@ -385,6 +385,34 @@ type ResponsesContentPart struct {
 	FileID   string `json:"file_id,omitempty"`
 }
 
+// UnmarshalJSON accepts both the Responses string form of image_url and the
+// Chat Completions object form {"url":"..."} so mixed clients keep images.
+func (p *ResponsesContentPart) UnmarshalJSON(data []byte) error {
+	type alias ResponsesContentPart
+	aux := struct {
+		*alias
+		ImageURL json.RawMessage `json:"image_url"`
+	}{alias: (*alias)(p)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	if len(aux.ImageURL) == 0 || string(aux.ImageURL) == "null" {
+		return nil
+	}
+	var asString string
+	if err := json.Unmarshal(aux.ImageURL, &asString); err == nil {
+		p.ImageURL = asString
+		return nil
+	}
+	var asObject struct {
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal(aux.ImageURL, &asObject); err == nil {
+		p.ImageURL = asObject.URL
+	}
+	return nil
+}
+
 // ResponsesPromptCacheBreakpoint marks a caller-selected explicit text boundary.
 type ResponsesPromptCacheBreakpoint struct {
 	Mode string `json:"mode"`

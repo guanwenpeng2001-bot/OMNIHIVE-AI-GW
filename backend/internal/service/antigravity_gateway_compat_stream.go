@@ -15,6 +15,7 @@ import (
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/antigravity"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/apicompat"
 	"github.com/guanwenpeng2001-bot/OMNIHIVE-AI-GW/backend/internal/pkg/logger"
+	"github.com/tidwall/gjson"
 )
 
 type antigravityCompatStreamAdapter interface {
@@ -93,13 +94,21 @@ func (a *antigravityChatStreamAdapter) emitResponseEvent(event *apicompat.Respon
 }
 
 type antigravityResponsesStreamAdapter struct {
-	anthropicState *apicompat.AnthropicEventToResponsesState
+	anthropicState     *apicompat.AnthropicEventToResponsesState
+	clientToolRestorer *apicompat.ResponsesClientToolStreamRestorer
 }
 
 func newAntigravityResponsesStreamAdapter(model string) *antigravityResponsesStreamAdapter {
+	return newAntigravityResponsesStreamAdapterWithMapping(model, apicompat.ResponsesClientToolMapping{})
+}
+
+func newAntigravityResponsesStreamAdapterWithMapping(model string, mapping apicompat.ResponsesClientToolMapping) *antigravityResponsesStreamAdapter {
 	state := apicompat.NewAnthropicEventToResponsesState()
 	state.Model = model
-	return &antigravityResponsesStreamAdapter{anthropicState: state}
+	return &antigravityResponsesStreamAdapter{
+		anthropicState:     state,
+		clientToolRestorer: apicompat.NewResponsesClientToolStreamRestorer(mapping),
+	}
 }
 
 func (a *antigravityResponsesStreamAdapter) Emit(event *apicompat.AnthropicStreamEvent, writer *antigravityClientWriter) {
@@ -147,8 +156,30 @@ func (a *antigravityResponsesStreamAdapter) WriteError(writer *antigravityClient
 }
 
 func (a *antigravityResponsesStreamAdapter) emitResponseEvent(event apicompat.ResponsesStreamEvent, writer *antigravityClientWriter) {
-	if data, err := apicompat.ResponsesEventToSSE(event); err == nil {
-		writer.Write([]byte(data))
+	if a.clientToolRestorer == nil {
+		if data, err := apicompat.ResponsesEventToSSE(event); err == nil {
+			writer.Write([]byte(data))
+		}
+		return
+	}
+	payload, err := json.Marshal(event)
+	if err != nil {
+		return
+	}
+	payloads, _, restoreErr := a.clientToolRestorer.RestoreEvent(payload)
+	if restoreErr != nil {
+		if data, sseErr := apicompat.ResponsesEventToSSE(event); sseErr == nil {
+			writer.Write([]byte(data))
+		}
+		return
+	}
+	for _, restored := range payloads {
+		eventType := gjson.GetBytes(restored, "type").String()
+		writer.Write([]byte("event: "))
+		writer.Write([]byte(eventType))
+		writer.Write([]byte("\ndata: "))
+		writer.Write(restored)
+		writer.Write([]byte("\n\n"))
 	}
 }
 
@@ -606,13 +637,18 @@ func (s *AntigravityGatewayService) handleResponsesStreamingFromAntigravity(
 	resp *http.Response,
 	startTime time.Time,
 	originalModel string,
+	clientToolMapping ...apicompat.ResponsesClientToolMapping,
 ) (*antigravityStreamResult, error) {
+	mapping := apicompat.ResponsesClientToolMapping{}
+	if len(clientToolMapping) > 0 {
+		mapping = clientToolMapping[0]
+	}
 	return s.handleAntigravityCompatStream(
 		c,
 		resp,
 		startTime,
 		originalModel,
-		newAntigravityResponsesStreamAdapter(originalModel),
+		newAntigravityResponsesStreamAdapterWithMapping(originalModel, mapping),
 		"antigravity responses stream",
 	)
 }

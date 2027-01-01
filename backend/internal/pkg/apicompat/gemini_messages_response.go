@@ -27,13 +27,11 @@ func GeminiToMessages(geminiResp map[string]any, model, messageID string, includ
 						} else if text != "" {
 							contentBlocks = append(contentBlocks, map[string]any{"type": "text", "text": text})
 						}
-						if inlineData, ok := pm["inlineData"].(map[string]any); includeInlineData && ok {
-							mimeType, _ := inlineData["mimeType"].(string)
-							data, _ := inlineData["data"].(string)
-							if IsGeminiInlineImageMIMEType(mimeType) && IsValidGeminiInlineBase64(data) {
+						if includeInlineData {
+							if markdown := GeminiPartImageMarkdown(pm); markdown != "" {
 								contentBlocks = append(contentBlocks, map[string]any{
 									"type": "text",
-									"text": fmt.Sprintf("![image](data:%s;base64,%s)", mimeType, data),
+									"text": markdown,
 								})
 							}
 						}
@@ -84,6 +82,45 @@ func GeminiToMessages(geminiResp map[string]any, model, messageID string, includ
 func GeminiMessagesHaveVisibleOutput(claudeResp map[string]any) bool {
 	blocks, _ := claudeResp["content"].([]any)
 	return geminiContentBlocksHaveVisibleOutput(blocks)
+}
+
+// GeminiPartImageMarkdown renders a Gemini image part as Chat Completions
+// markdown. inlineData wins over a mirrored fileData part of the same payload.
+func GeminiPartImageMarkdown(part map[string]any) string {
+	if part == nil {
+		return ""
+	}
+	if inline, ok := part["inlineData"].(map[string]any); ok {
+		mimeType, _ := inline["mimeType"].(string)
+		data, _ := inline["data"].(string)
+		if IsGeminiInlineImageMIMEType(mimeType) && IsValidGeminiInlineBase64(data) {
+			return fmt.Sprintf("![image](data:%s;base64,%s)", mimeType, data)
+		}
+	}
+	file, _ := part["fileData"].(map[string]any)
+	if file == nil {
+		file, _ = part["file_data"].(map[string]any)
+	}
+	if file == nil {
+		return ""
+	}
+	mimeType, _ := file["mimeType"].(string)
+	if mimeType == "" {
+		mimeType, _ = file["mime_type"].(string)
+	}
+	uri, _ := file["fileUri"].(string)
+	if uri == "" {
+		uri, _ = file["file_uri"].(string)
+	}
+	uri = strings.TrimSpace(uri)
+	if uri == "" {
+		return ""
+	}
+	normalizedMIME := strings.ToLower(strings.TrimSpace(mimeType))
+	if normalizedMIME != "" && !strings.HasPrefix(normalizedMIME, "image/") {
+		return ""
+	}
+	return fmt.Sprintf("![image](%s)", uri)
 }
 
 func IsGeminiInlineImageMIMEType(mimeType string) bool {

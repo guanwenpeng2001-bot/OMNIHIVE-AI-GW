@@ -633,6 +633,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 	openToolID := ""
 	seenToolIDs := map[string]bool{}
 	seenToolJSON := ""
+	seenImages := map[string]bool{}
 
 	closeOpenBlock := func() bool {
 		if openBlockIndex < 0 {
@@ -699,13 +700,15 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 						}
 
 						for _, part := range extractGeminiParts(geminiResp) {
-							if text, ok := part["text"].(string); ok && text != "" {
+							emitTextDelta := func(text string, thought bool) (disconnected bool, err error) {
+								if text == "" {
+									return false, nil
+								}
 								if openToolIndex >= 0 {
 									if closeOpenTool() {
-										return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs}, context.Canceled
+										return true, context.Canceled
 									}
 								}
-								thought, _ := part["thought"].(bool)
 								kind, seen := "text", &seenText
 								deltaType := "text_delta"
 								if thought {
@@ -715,11 +718,11 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 								delta, newSeen := computeGeminiTextDelta(*seen, text)
 								*seen = newSeen
 								if delta == "" {
-									continue
+									return false, nil
 								}
 								if openBlockType != kind {
 									if closeOpenBlock() {
-										return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs}, context.Canceled
+										return true, context.Canceled
 									}
 									idx := nextBlockIndex
 									nextBlockIndex++
@@ -731,7 +734,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 										Index:        &idx,
 										ContentBlock: block,
 									}) {
-										return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs}, context.Canceled
+										return true, context.Canceled
 									}
 								}
 								deltaEvent := &apicompat.AnthropicDelta{Type: deltaType}
@@ -745,7 +748,48 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 									Type:  "content_block_delta",
 									Delta: deltaEvent,
 								}) {
-									return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs}, context.Canceled
+									return true, context.Canceled
+								}
+								return false, nil
+							}
+
+							if text, ok := part["text"].(string); ok && text != "" {
+								thought, _ := part["thought"].(bool)
+								if disconnected, emitErr := emitTextDelta(text, thought); disconnected {
+									return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs}, emitErr
+								}
+							}
+							if markdown := apicompat.GeminiPartImageMarkdown(part); markdown != "" {
+								if !seenImages[markdown] {
+									seenImages[markdown] = true
+									if openToolIndex >= 0 {
+										if closeOpenTool() {
+											return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs}, context.Canceled
+										}
+									}
+									if openBlockType != "text" {
+										if closeOpenBlock() {
+											return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs}, context.Canceled
+										}
+										idx := nextBlockIndex
+										nextBlockIndex++
+										openBlockIndex = idx
+										openBlockType = "text"
+										if emitAnthropicEvent(&apicompat.AnthropicStreamEvent{
+											Type:         "content_block_start",
+											Index:        &idx,
+											ContentBlock: &apicompat.AnthropicContentBlock{Type: "text"},
+										}) {
+											return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs}, context.Canceled
+										}
+									}
+									if emitAnthropicEvent(&apicompat.AnthropicStreamEvent{
+										Type:  "content_block_delta",
+										Delta: &apicompat.AnthropicDelta{Type: "text_delta", Text: markdown},
+									}) {
+										return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs}, context.Canceled
+									}
+									sawVisibleContent = true
 								}
 								continue
 							}

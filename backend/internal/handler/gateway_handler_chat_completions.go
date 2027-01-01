@@ -175,6 +175,18 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		fs = NewFailoverState(h.maxAccountSwitchesGemini, false)
 	}
 
+	sessionSlotAccounts := make(map[int64]*service.Account)
+	sessionSlotHashes := make(map[int64]string)
+	upstreamServedSession := false
+	defer func() {
+		if upstreamServedSession {
+			return
+		}
+		for id, acc := range sessionSlotAccounts {
+			h.gatewayService.ReleaseAccountSession(context.Background(), acc, sessionSlotHashes[id])
+		}
+	}()
+
 	for {
 		if failoverClientGone(c) {
 			return
@@ -239,6 +251,8 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		}
 		account := selection.Account
 		setOpsSelectedAccount(c, account.ID, account.Platform)
+		sessionSlotAccounts[account.ID] = account
+		sessionSlotHashes[account.ID] = selectionSessionHash
 
 		// 4. Acquire account concurrency slot
 		accountReleaseFunc := selection.ReleaseFunc
@@ -275,11 +289,16 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 				h.chatCompletionsErrorResponse(c, http.StatusServiceUnavailable, "api_error", profitVetoExhaustedMessage)
 				return
 			}
+			h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionSlotHashes[account.ID])
+			delete(sessionSlotAccounts, account.ID)
+			delete(sessionSlotHashes, account.ID)
 			continue
 		}
 		account = latest
 		selection.Account = latest
-		if selection.ProfitGateActive() {
+		sessionSlotAccounts[account.ID] = account
+		sessionSlotHashes[account.ID] = selectionSessionHash
+		if shouldBindStickySessionAfterAdmission(selection) {
 			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(admissionCtx, apiKey.GroupID, selectionSessionHash, account.ID); err != nil {
 				reqLog.Warn("gateway.cc.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			}
@@ -290,6 +309,9 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			if accountReleaseFunc != nil {
 				accountReleaseFunc()
 			}
+			h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionSlotHashes[account.ID])
+			delete(sessionSlotAccounts, account.ID)
+			delete(sessionSlotHashes, account.ID)
 			fs.FailedAccountIDs[account.ID] = struct{}{}
 			continue
 		}
@@ -413,6 +435,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			if compatibleResult != nil || result != nil && (result.UsageIncomplete || c.Writer.Size() > writerSizeBeforeForward &&
 				(result.Usage.InputTokens > 0 || result.Usage.OutputTokens > 0 || result.Usage.CacheReadInputTokens > 0 || result.Usage.CacheCreationInputTokens > 0)) {
 				submitUsage()
+				upstreamServedSession = true
 			}
 			if writeGatewayAdmissionRequestError(c, err) {
 				return
@@ -425,6 +448,9 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 				streamStarted = streamStarted || streamTransportCommitted(c)
 				switch action {
 				case FailoverContinue:
+					h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionSlotHashes[account.ID])
+					delete(sessionSlotAccounts, account.ID)
+					delete(sessionSlotHashes, account.ID)
 					continue
 				case FailoverExhausted:
 					h.handleCCFailoverExhausted(c, fs.LastFailoverErr, streamStarted)
@@ -457,6 +483,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		}
 
 		submitUsage()
+		upstreamServedSession = true
 		return
 	}
 }

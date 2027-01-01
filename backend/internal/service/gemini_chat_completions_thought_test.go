@@ -57,6 +57,29 @@ func TestGeminiChatCompletionsStreamSeparatesThoughtsFromContent(t *testing.T) {
 	require.NotContains(t, body, `"content":"plan"`)
 }
 
+func TestGeminiChatCompletionsStreamKeepsGeneratedImages(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	upstream := `data: {"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"aW1hZ2U="}}]}}]}` + "\n\n" +
+		`data: {"candidates":[{"content":{"parts":[{"fileData":{"mimeType":"image/png","fileUri":"https://example.com/img.png"}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":1}}` + "\n\n"
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(nil))
+
+	_, err := (&GeminiMessagesCompatService{cfg: &config.Config{}}).handleChatCompletionsStreamingResponseFromGemini(
+		c,
+		&http.Response{Body: io.NopCloser(strings.NewReader(upstream)), Header: make(http.Header)},
+		time.Now(),
+		"gemini-2.5-flash",
+		nil,
+		false,
+		false,
+	)
+	require.NoError(t, err)
+	body := rec.Body.String()
+	require.Contains(t, body, `![image](data:image/png;base64,aW1hZ2U=)`)
+	require.Contains(t, body, `![image](https://example.com/img.png)`)
+}
+
 func TestGeminiForwardAsChatCompletionsMapsSafetyToContentFilter(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	upstreamBody := `{"candidates":[{"content":{"parts":[{"text":"blocked"}]},"finishReason":"SAFETY"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":1}}`
