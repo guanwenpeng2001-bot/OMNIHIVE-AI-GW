@@ -169,10 +169,11 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 	if groupPlatform == service.PlatformGemini && selectionSessionHash != "" {
 		selectionSessionHash = "gemini:" + selectionSessionHash
 	}
+	_, hasBoundSession := h.prefetchStickySessionBinding(c, apiKey.GroupID, selectionSessionHash)
 	// 3. Account selection + failover loop
-	fs := NewFailoverState(h.maxAccountSwitches, false)
+	fs := NewFailoverState(h.maxAccountSwitches, hasBoundSession)
 	if groupPlatform == service.PlatformGemini {
-		fs = NewFailoverState(h.maxAccountSwitchesGemini, false)
+		fs = NewFailoverState(h.maxAccountSwitchesGemini, hasBoundSession)
 	}
 
 	sessionSlotAccounts := make(map[int64]*service.Account)
@@ -262,6 +263,15 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 				h.chatCompletionsErrorResponse(c, http.StatusServiceUnavailable, "api_error", "No available accounts")
 				return
 			}
+			releaseWait, queueFull := h.beginAccountWait(c, account.ID, selection.WaitPlan.MaxWaiting)
+			if queueFull {
+				reqLog.Info("gateway.cc.account_wait_queue_full",
+					zap.Int64("account_id", account.ID),
+					zap.Int("max_waiting", selection.WaitPlan.MaxWaiting),
+				)
+				h.chatCompletionsErrorResponse(c, http.StatusTooManyRequests, "rate_limit_error", "Too many pending requests, please retry later")
+				return
+			}
 			accountReleaseFunc, err = h.concurrencyHelper.AcquireAccountSlotWithWaitTimeout(
 				c,
 				account.ID,
@@ -270,6 +280,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 				reqStream,
 				&streamStarted,
 			)
+			releaseWait()
 			if err != nil {
 				reqLog.Warn("gateway.cc.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 				h.handleConcurrencyError(c, err, "account", streamStarted)
@@ -318,6 +329,9 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 
 		// 5. Forward request
 		writerSizeBeforeForward := c.Writer.Size()
+		if fs.ForceCacheBilling {
+			c.Request = c.Request.WithContext(service.WithForceCacheBilling(c.Request.Context()))
+		}
 		forwardBody := body
 		forwardModel := service.CompositeTargetForwardModel(c.Request.Context(), selection.CompositeTarget, channelMapping, reqModel)
 		if forwardModel != reqModel {
@@ -405,6 +419,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			}
 			stampForwardRequestedReasoningEffort(result, service.RequestedReasoningEffortFromContext(c.Request.Context()))
 			channelUsageFields := clientRequestedUsageFields(c, channelMapping, reqModel, result.UpstreamModel)
+			forceCacheBilling := fs.ForceCacheBilling
 			h.submitMandatoryUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
 				if err := h.gatewayService.RecordUsage(ctx, &service.RecordUsageInput{
 					Result:             result,
@@ -419,6 +434,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 					UserAgent:          userAgent,
 					IPAddress:          clientIP,
 					RequestPayloadHash: requestPayloadHash,
+					ForceCacheBilling:  forceCacheBilling,
 					APIKeyService:      h.apiKeyService,
 					SessionID:          sessionID,
 					ChannelUsageFields: channelUsageFields,
@@ -432,8 +448,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		}
 
 		if err != nil {
-			if compatibleResult != nil || result != nil && (result.UsageIncomplete || c.Writer.Size() > writerSizeBeforeForward &&
-				(result.Usage.InputTokens > 0 || result.Usage.OutputTokens > 0 || result.Usage.CacheReadInputTokens > 0 || result.Usage.CacheCreationInputTokens > 0)) {
+			if compatibleResult != nil || forwardResultHasObservedUsage(result) {
 				submitUsage()
 				upstreamServedSession = true
 			}

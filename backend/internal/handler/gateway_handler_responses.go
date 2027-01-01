@@ -173,9 +173,10 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		APIKeyID:  apiKey.ID,
 	}
 	sessionHash := h.gatewayService.GenerateRequestSessionHash(c.Request.Context(), parsedReq, service.ExplicitRequestSessionID(c, body))
+	_, hasBoundSession := h.prefetchStickySessionBinding(c, apiKey.GroupID, sessionHash)
 
 	// 3. Account selection + failover loop
-	fs := NewFailoverState(h.maxAccountSwitches, false)
+	fs := NewFailoverState(h.maxAccountSwitches, hasBoundSession)
 
 	sessionSlotAccounts := make(map[int64]*service.Account)
 	upstreamServedSession := false
@@ -258,6 +259,15 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				h.responsesErrorResponse(c, http.StatusServiceUnavailable, "api_error", "No available accounts")
 				return
 			}
+			releaseWait, queueFull := h.beginAccountWait(c, account.ID, selection.WaitPlan.MaxWaiting)
+			if queueFull {
+				reqLog.Info("gateway.responses.account_wait_queue_full",
+					zap.Int64("account_id", account.ID),
+					zap.Int("max_waiting", selection.WaitPlan.MaxWaiting),
+				)
+				h.responsesErrorResponse(c, http.StatusTooManyRequests, gatewayQueueFullCode, "Too many pending requests, please retry later")
+				return
+			}
 			accountReleaseFunc, err = h.concurrencyHelper.AcquireAccountSlotWithWaitTimeout(
 				c,
 				account.ID,
@@ -266,6 +276,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				reqStream,
 				&streamStarted,
 			)
+			releaseWait()
 			if err != nil {
 				reqLog.Warn("gateway.responses.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 				h.handleConcurrencyError(c, err, "account", streamStarted)
@@ -303,6 +314,10 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 
 		// 5. Forward request
 		writerSizeBeforeForward := c.Writer.Size()
+		if fs.ForceCacheBilling {
+			requestCtx = service.WithForceCacheBilling(requestCtx)
+			c.Request = c.Request.WithContext(requestCtx)
+		}
 		forwardBody := body
 		forwardModel := service.CompositeTargetForwardModel(c.Request.Context(), selection.CompositeTarget, channelMapping, reqModel)
 		if forwardModel != reqModel {
@@ -367,6 +382,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			sessionID := service.ExtractClientSessionID(c)
 			stampForwardRequestedReasoningEffort(result, service.RequestedReasoningEffortFromContext(c.Request.Context()))
 			channelUsageFields := clientRequestedUsageFields(c, channelMapping, reqModel, result.UpstreamModel)
+			forceCacheBilling := fs.ForceCacheBilling
 			h.submitMandatoryUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
 				if err := h.gatewayService.RecordUsage(ctx, &service.RecordUsageInput{
 					Result:             result,
@@ -381,6 +397,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 					UserAgent:          userAgent,
 					IPAddress:          clientIP,
 					RequestPayloadHash: requestPayloadHash,
+					ForceCacheBilling:  forceCacheBilling,
 					APIKeyService:      h.apiKeyService,
 					SessionID:          sessionID,
 					ChannelUsageFields: channelUsageFields,
@@ -394,7 +411,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		}
 
 		if err != nil {
-			if compatibleResult != nil || result != nil && (result.UsageIncomplete || result.Usage.InputTokens > 0 || result.Usage.OutputTokens > 0 || result.Usage.CacheReadInputTokens > 0 || result.Usage.CacheCreationInputTokens > 0) {
+			if compatibleResult != nil || forwardResultHasObservedUsage(result) {
 				recordUsage()
 				upstreamServedSession = true
 			}
@@ -403,11 +420,6 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			}
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
-				// Can't failover if streaming content already sent
-				if result != nil || compatibleResult != nil {
-					h.handleResponsesFailoverExhausted(c, failoverErr, true)
-					return
-				}
 				action := fs.handleHTTPFailure(c, h.gatewayService, account, writerSizeBeforeForward, failoverErr)
 				streamStarted = streamStarted || streamTransportCommitted(c)
 				switch action {

@@ -54,12 +54,12 @@ func ResponsesToAnthropic(resp *ResponsesResponse, model string) *AnthropicRespo
 					})
 				}
 			}
-		case "function_call":
+		case "function_call", "custom_tool_call":
 			blocks = append(blocks, AnthropicContentBlock{
 				Type:  "tool_use",
 				ID:    fromResponsesCallID(item.CallID),
 				Name:  item.Name,
-				Input: sanitizeAnthropicToolUseInput(item.Name, item.Arguments),
+				Input: responsesToolCallAnthropicInput(item),
 			})
 		case "web_search_call":
 			toolUseID := "srvtoolu_" + item.ID
@@ -174,6 +174,17 @@ func containsAnthropicToolUseBlock(blocks []AnthropicContentBlock) bool {
 		}
 	}
 	return false
+}
+
+func responsesToolCallAnthropicInput(item ResponsesOutput) json.RawMessage {
+	raw := item.Arguments
+	if item.Type == "custom_tool_call" && raw == "" {
+		raw = customToolCallArguments(item.Input)
+	}
+	if strings.TrimSpace(raw) == "" {
+		raw = "{}"
+	}
+	return sanitizeAnthropicToolUseInput(item.Name, raw)
 }
 
 func sanitizeAnthropicToolUseInput(name string, raw string) json.RawMessage {
@@ -300,7 +311,7 @@ func ResponsesEventToAnthropicEvents(
 		// custom/freeform 工具的输入增量与 function_call 参数增量同形。
 		"response.custom_tool_call_input.delta":
 		return resToAnthHandleFuncArgsDelta(evt, state)
-	case "response.function_call_arguments.done":
+	case "response.function_call_arguments.done", "response.custom_tool_call_input.done":
 		return resToAnthHandleFuncArgsDone(evt, state)
 	case "response.output_item.done":
 		return resToAnthHandleOutputItemDone(evt, state)
@@ -592,8 +603,14 @@ func resToAnthHandleFuncArgsDone(evt *ResponsesStreamEvent, state *ResponsesEven
 	}
 
 	raw := evt.Arguments
+	if evt.Type == "response.custom_tool_call_input.done" && evt.Input != "" {
+		raw = evt.Input
+	}
 	if raw == "" {
 		raw = state.CurrentToolArgs
+	}
+	if evt.Type == "response.custom_tool_call_input.done" && raw != "" && !json.Valid([]byte(raw)) {
+		raw = customToolCallArguments(raw)
 	}
 	if raw == "" || state.CurrentToolHadDelta {
 		return closeCurrentBlock(state)

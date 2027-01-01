@@ -461,7 +461,11 @@ func ChatCompletionsResponseToAnthropic(resp *ChatCompletionsResponse, model str
 		if len(resp.Choices) > 0 {
 			choice := resp.Choices[0]
 			out.Content = chatMessageToAnthropicBlocks(choice.Message)
-			out.StopReason = AnthropicStopReasonPtr(chatFinishReasonToAnthropicStopReason(choice.FinishReason, out.Content))
+			stopReason := chatFinishReasonToAnthropicStopReason(choice.FinishReason, out.Content)
+			if strings.TrimSpace(choice.Message.Refusal) != "" && !containsAnthropicToolUseBlock(out.Content) {
+				stopReason = "refusal"
+			}
+			out.StopReason = AnthropicStopReasonPtr(stopReason)
 			// "length" → "max_tokens" is handled by chatFinishReasonToAnthropicStopReason;
 			// Anthropic conveys max-tokens via stop_reason only, no incomplete_details field.
 		}
@@ -508,6 +512,13 @@ func chatMessageToAnthropicBlocks(message ChatMessage) []AnthropicContentBlock {
 	// surface the reasoning content as visible text so the turn isn't empty.
 	if text == "" && strings.TrimSpace(reasoning) != "" && len(message.ToolCalls) == 0 {
 		text = reasoning
+	}
+	if refusal := strings.TrimSpace(message.Refusal); refusal != "" {
+		if text != "" {
+			text += "\n" + refusal
+		} else {
+			text = refusal
+		}
 	}
 	if text != "" || len(message.ToolCalls) == 0 {
 		blocks = append(blocks, AnthropicContentBlock{Type: "text", Text: text})
@@ -622,6 +633,7 @@ type ChatCompletionsToAnthropicStreamState struct {
 	// reuse the single ContentBlockIndex counter.
 
 	FinishReason string
+	SawRefusal   bool
 
 	InputTokens              int
 	OutputTokens             int
@@ -725,6 +737,15 @@ func ChatCompletionsChunkToAnthropicEvents(
 				Text: *choice.Delta.Content,
 			})...)
 		}
+		if choice.Delta.Refusal != nil && *choice.Delta.Refusal != "" {
+			state.SawRefusal = true
+			events = append(events, closeCCAnthropicBlockIfOpen(state, "thinking")...)
+			events = append(events, ensureCCAnthropicTextBlock(state)...)
+			events = append(events, ccAnthropicDelta(state, &AnthropicDelta{
+				Type: "text_delta",
+				Text: *choice.Delta.Refusal,
+			})...)
+		}
 
 		// Tool calls → tool_use blocks.
 		for _, toolCall := range choice.Delta.ToolCalls {
@@ -772,6 +793,9 @@ func FinalizeChatCompletionsAnthropicStream(state *ChatCompletionsToAnthropicStr
 	events = append(events, closeCCAnthropicBlock(state)...)
 
 	stopReason := ccFinishReasonToAnthropicStopReason(state.FinishReason, state.HasToolCall)
+	if state.SawRefusal && !state.HasToolCall {
+		stopReason = "refusal"
+	}
 
 	events = append(events,
 		AnthropicStreamEvent{
