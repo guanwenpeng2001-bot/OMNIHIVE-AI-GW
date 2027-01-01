@@ -350,8 +350,8 @@ func shouldUseAntigravityCompat(account *service.Account) bool {
 }
 
 // geminiGroupAccountForwardable reports whether a Gemini-group selection can be
-// forwarded on Chat Completions. Mixed-scheduling Antigravity OAuth accounts
-// are eligible, matching Responses and Messages.
+// forwarded on Chat Completions, Responses, or Messages. Mixed-scheduling
+// Antigravity OAuth accounts are eligible; Antigravity API keys are not.
 func geminiGroupAccountForwardable(account *service.Account) bool {
 	return account != nil && (account.Platform == service.PlatformGemini || shouldUseAntigravityCompat(account))
 }

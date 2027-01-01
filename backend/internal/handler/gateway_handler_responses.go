@@ -311,6 +311,16 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		}
 		account = latest
 		selection.Account = latest
+		if groupPlatform == service.PlatformGemini && !geminiGroupAccountForwardable(account) {
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+			}
+			h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionSlotHashes[account.ID])
+			delete(sessionSlotAccounts, account.ID)
+			delete(sessionSlotHashes, account.ID)
+			fs.FailedAccountIDs[account.ID] = struct{}{}
+			continue
+		}
 		sessionSlotAccounts[account.ID] = account
 		sessionSlotHashes[account.ID] = selectionSessionHash
 		if shouldBindStickySessionAfterAdmission(selection) {
@@ -349,7 +359,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				return
 			}
 			setActualUpstreamEndpoint(c, EndpointAntigravityGenerateContent)
-			result, err = h.antigravityGatewayService.ForwardAsResponses(requestCtx, c, account, forwardBody, parsedReq)
+			result, err = h.antigravityGatewayService.ForwardAsResponses(service.WithAntigravityForwardSession(requestCtx, hasBoundSession, derefGroupID(apiKey.GroupID), selectionSessionHash), c, account, forwardBody, parsedReq)
 		} else if account.Platform == service.PlatformGemini {
 			if h.geminiCompatService == nil {
 				h.responsesErrorResponse(c, http.StatusBadGateway, "upstream_error", "Gemini compatibility service is not configured")

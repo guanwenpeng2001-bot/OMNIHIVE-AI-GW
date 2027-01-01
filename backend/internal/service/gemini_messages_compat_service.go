@@ -1994,7 +1994,7 @@ func (s *GeminiMessagesCompatService) handleNonStreamingResponse(c *gin.Context,
 	observeGeminiImageOutputs(c, unwrappedBody)
 
 	var geminiResp map[string]any
-	if err := json.Unmarshal(unwrappedBody, &geminiResp); err != nil {
+	if err := unmarshalJSONPreserveNumbers(unwrappedBody, &geminiResp); err != nil {
 		return nil, s.writeClaudeError(c, http.StatusBadGateway, "upstream_error", "Failed to parse upstream response")
 	}
 
@@ -2075,7 +2075,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 		observeGeminiImageOutputs(c, unwrappedBytes)
 
 		var geminiResp map[string]any
-		if err := json.Unmarshal(unwrappedBytes, &geminiResp); err != nil {
+		if err := unmarshalJSONPreserveNumbers(unwrappedBytes, &geminiResp); err != nil {
 			return nil, fmt.Errorf("invalid Gemini stream JSON: %w", err)
 		}
 		if envelopeErr := s.writeGeminiMessagesEnvelopeError(geminiRequestContext(c), c, account, "", resp.Header, geminiResp, unwrappedBytes, true); envelopeErr != nil {
@@ -2702,6 +2702,12 @@ func unwrapGeminiResponse(raw []byte) ([]byte, error) {
 		return []byte(result.Raw), nil
 	}
 	return raw, nil
+}
+
+func unmarshalJSONPreserveNumbers(data []byte, dest any) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	return decoder.Decode(dest)
 }
 
 func convertGeminiToClaudeMessage(geminiResp map[string]any, originalModel string, rawData []byte, includeInlineData bool) (map[string]any, *ClaudeUsage) {

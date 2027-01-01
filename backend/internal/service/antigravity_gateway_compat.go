@@ -220,6 +220,7 @@ func (s *AntigravityGatewayService) forwardAntigravityCompat(
 		return nil, err
 	}
 
+	session := antigravityForwardSessionFromContext(ctx)
 	result, err := s.antigravityRetryLoop(antigravityRetryLoopParams{
 		ctx:             ctx,
 		prefix:          call.prefix,
@@ -234,9 +235,9 @@ func (s *AntigravityGatewayService) forwardAntigravityCompat(
 		accountRepo:     s.accountRepo,
 		handleError:     s.handleUpstreamError,
 		requestedModel:  request.originalModel,
-		isStickySession: false,
-		groupID:         0,
-		sessionHash:     "",
+		isStickySession: session.sticky,
+		groupID:         session.groupID,
+		sessionHash:     session.sessionHash,
 	})
 	if err != nil {
 		if rejected := dispatchRejection(ctx, c, account, err, OpsUpstreamErrorEvent{}, openAIModelBindingRejectedBody); rejected != nil {

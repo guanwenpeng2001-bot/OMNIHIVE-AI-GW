@@ -301,15 +301,6 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		}
 		account = latest
 		selection.Account = latest
-		sessionSlotAccounts[account.ID] = account
-		sessionSlotHashes[account.ID] = selectionSessionHash
-		if shouldBindStickySessionAfterAdmission(selection) {
-			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(service.WithSelectionStickyTTL(admissionCtx, selection), apiKey.GroupID, selectionSessionHash, account.ID); err != nil {
-				reqLog.Warn("gateway.cc.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
-			}
-		}
-		accountReleaseFunc = wrapReleaseOnDone(c.Request.Context(), accountReleaseFunc)
-
 		if groupPlatform == service.PlatformGemini && !geminiGroupAccountForwardable(account) {
 			if accountReleaseFunc != nil {
 				accountReleaseFunc()
@@ -320,6 +311,14 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			fs.FailedAccountIDs[account.ID] = struct{}{}
 			continue
 		}
+		sessionSlotAccounts[account.ID] = account
+		sessionSlotHashes[account.ID] = selectionSessionHash
+		if shouldBindStickySessionAfterAdmission(selection) {
+			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(service.WithSelectionStickyTTL(admissionCtx, selection), apiKey.GroupID, selectionSessionHash, account.ID); err != nil {
+				reqLog.Warn("gateway.cc.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+			}
+		}
+		accountReleaseFunc = wrapReleaseOnDone(c.Request.Context(), accountReleaseFunc)
 
 		// 5. Forward request
 		writerSizeBeforeForward := c.Writer.Size()
@@ -375,7 +374,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 				return
 			}
 			setActualUpstreamEndpoint(c, EndpointAntigravityGenerateContent)
-			result, err = h.antigravityGatewayService.ForwardAsChatCompletions(c.Request.Context(), c, account, forwardBody, parsedReq)
+			result, err = h.antigravityGatewayService.ForwardAsChatCompletions(service.WithAntigravityForwardSession(c.Request.Context(), hasBoundSession, derefGroupID(apiKey.GroupID), selectionSessionHash), c, account, forwardBody, parsedReq)
 		} else {
 			if account.IsCursor() {
 				if account.Type == service.AccountTypeUpstream {
