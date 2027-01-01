@@ -77,6 +77,34 @@ func TestResponsesToAnthropicKeepsRemoteImageURLs(t *testing.T) {
 	require.Contains(t, string(messages[0].Content), `"url":"https://example.com/a.png"`)
 }
 
+func TestResponsesToAnthropicKeepsToolOutputMedia(t *testing.T) {
+	messages := responsesToAnthropicMessages(t, `[
+		{"type":"function_call","call_id":"call_1","name":"shot","arguments":"{}"},
+		{"type":"function_call_output","call_id":"call_1","output":[
+			{"type":"input_text","text":"shot"},
+			{"type":"input_image","image_url":"https://example.com/tool.png"},
+			{"type":"input_file","filename":"a.pdf","file_data":"data:application/pdf;base64,JVBERi0="}
+		]}
+	]`)
+	require.GreaterOrEqual(t, len(messages), 2)
+	toolResult := string(messages[len(messages)-1].Content)
+	require.Contains(t, toolResult, `"type":"image"`)
+	require.Contains(t, toolResult, `"url":"https://example.com/tool.png"`)
+	require.Contains(t, toolResult, `"type":"document"`)
+	require.Contains(t, toolResult, `"data":"JVBERi0="`)
+}
+
+func TestResponsesContentPartAcceptsObjectImageURL(t *testing.T) {
+	messages := responsesToAnthropicMessages(t, `[
+		{"type":"message","role":"user","content":[
+			{"type":"input_text","text":"see"},
+			{"type":"input_image","image_url":{"url":"https://example.com/object.png"}}
+		]}
+	]`)
+	require.Len(t, messages, 1)
+	require.Contains(t, string(messages[0].Content), `"url":"https://example.com/object.png"`)
+}
+
 func TestResponsesToAnthropicMapsJSONSchemaFormat(t *testing.T) {
 	out, err := ResponsesToAnthropicRequest(&ResponsesRequest{
 		Model: "claude-sonnet-4-6",

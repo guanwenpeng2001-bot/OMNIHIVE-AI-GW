@@ -161,3 +161,23 @@ func TestGeminiResponseToChatCompletionsRetainsTextAndToolBehavior(t *testing.T)
 	require.Equal(t, "get_weather", choice.Message.ToolCalls[0].Function.Name)
 	require.JSONEq(t, `{"city":"Paris"}`, choice.Message.ToolCalls[0].Function.Arguments)
 }
+
+func TestGeminiResponseToChatCompletionsPreservesFileDataImages(t *testing.T) {
+	geminiResp := map[string]any{
+		"candidates": []any{map[string]any{
+			"content": map[string]any{"parts": []any{
+				map[string]any{"fileData": map[string]any{"mimeType": "image/png", "fileUri": "https://example.com/img.png"}},
+			}},
+			"finishReason": "STOP",
+		}},
+	}
+	rawData, err := json.Marshal(geminiResp)
+	require.NoError(t, err)
+
+	got, _, err := geminiResponseToChatCompletions(geminiResp, "gemini-test", rawData, nil)
+	require.NoError(t, err)
+	require.Len(t, got.Choices, 1)
+	var content string
+	require.NoError(t, json.Unmarshal(got.Choices[0].Message.Content, &content))
+	require.Equal(t, "![image](https://example.com/img.png)", content)
+}

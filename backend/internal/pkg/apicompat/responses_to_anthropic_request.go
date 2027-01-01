@@ -258,8 +258,12 @@ func responsesFunctionOutputToAnthropicContent(item ResponsesInputItem) json.Raw
 					blocks = append(blocks, AnthropicContentBlock{Type: "text", Text: part.Text})
 				}
 			case "input_image":
-				if source := dataURIToAnthropicImageSource(part.ImageURL); source != nil {
+				if source := anthropicImageSourceFromRef(part.ImageURL); source != nil {
 					blocks = append(blocks, AnthropicContentBlock{Type: "image", Source: source})
+				}
+			case "input_file":
+				if source := dataURIToAnthropicImageSource(part.FileData); source != nil {
+					blocks = append(blocks, AnthropicContentBlock{Type: "document", Source: source})
 				}
 			case "input_audio":
 				if uri, ok := chatInputAudioDataURI(part.InputAudio); ok {

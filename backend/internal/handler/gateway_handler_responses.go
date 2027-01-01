@@ -177,6 +177,17 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 	// 3. Account selection + failover loop
 	fs := NewFailoverState(h.maxAccountSwitches, false)
 
+	sessionSlotAccounts := make(map[int64]*service.Account)
+	upstreamServedSession := false
+	defer func() {
+		if upstreamServedSession {
+			return
+		}
+		for _, acc := range sessionSlotAccounts {
+			h.gatewayService.ReleaseAccountSession(context.Background(), acc, sessionHash)
+		}
+	}()
+
 	for {
 		if failoverClientGone(c) {
 			return
@@ -237,6 +248,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		}
 		account := selection.Account
 		setOpsSelectedAccount(c, account.ID, account.Platform)
+		sessionSlotAccounts[account.ID] = account
 
 		// 4. Acquire account concurrency slot
 		accountReleaseFunc := selection.ReleaseFunc
@@ -275,11 +287,14 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				h.responsesErrorResponse(c, http.StatusServiceUnavailable, "api_error", profitVetoExhaustedMessage)
 				return
 			}
+			h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionHash)
+			delete(sessionSlotAccounts, account.ID)
 			continue
 		}
 		account = latest
 		selection.Account = latest
-		if selection.ProfitGateActive() {
+		sessionSlotAccounts[account.ID] = account
+		if shouldBindStickySessionAfterAdmission(selection) {
 			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(admissionCtx, apiKey.GroupID, sessionHash, account.ID); err != nil {
 				reqLog.Warn("gateway.responses.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			}
@@ -381,6 +396,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		if err != nil {
 			if compatibleResult != nil || result != nil && (result.UsageIncomplete || result.Usage.InputTokens > 0 || result.Usage.OutputTokens > 0 || result.Usage.CacheReadInputTokens > 0 || result.Usage.CacheCreationInputTokens > 0) {
 				recordUsage()
+				upstreamServedSession = true
 			}
 			if writeGatewayAdmissionRequestError(c, err) {
 				return
@@ -396,6 +412,8 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				streamStarted = streamStarted || streamTransportCommitted(c)
 				switch action {
 				case FailoverContinue:
+					h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionHash)
+					delete(sessionSlotAccounts, account.ID)
 					continue
 				case FailoverExhausted:
 					h.handleResponsesFailoverExhausted(c, fs.LastFailoverErr, streamStarted)
@@ -420,6 +438,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		}
 
 		recordUsage()
+		upstreamServedSession = true
 		return
 	}
 }

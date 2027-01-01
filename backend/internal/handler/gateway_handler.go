@@ -751,6 +751,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			}
 			account := selection.Account
 			setOpsSelectedAccount(c, account.ID, account.Platform)
+			// Register the session slot as soon as selection succeeds so wait,
+			// intercept, and admission failures still release it.
+			sessionSlotAccounts[account.ID] = account
 			// 有序目标 fallback：后续计费/归属按本次尝试实际使用的目标平台计算。
 			if selection.CompositeTarget != nil && selection.CompositeTarget.TargetPlatform != "" {
 				c.Request = c.Request.WithContext(service.WithCompositeTargetSelectionContext(c.Request.Context(), *selection.CompositeTarget))
@@ -869,7 +872,6 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			}
 			account = latest
 			selection.Account = latest
-			// 记录本请求注册过会话槽的账号（profit 准入后账号已定）
 			sessionSlotAccounts[account.ID] = account
 			// 等待路径保持既有 eager 绑定（无门时 helper 直接绑定）；调度器已
 			// 抢槽的直达路径无门时由选号内部绑定，这里只在门下补准入后绑定。

@@ -4,6 +4,14 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+### Fixed
+
+- Lower Codex custom tools on Antigravity Responses requests and restore `custom_tool_call` items on the way back.
+- Keep Gemini Chat Completions image outputs on streamed replies, including `fileData` URIs that buffered conversion previously dropped.
+- Keep Responses tool-output HTTPS images, object-form `image_url` parts, and `input_file` documents on Anthropic conversion.
+- Release Anthropic OAuth session slots after failed Chat Completions and Responses attempts, including wait and intercept aborts on Messages.
+- Bind Chat Completions and Responses sticky sessions after a concurrency wait, matching Messages.
+
 ## 0.3.66 - 2027-01-01
 
 ### Fixed
