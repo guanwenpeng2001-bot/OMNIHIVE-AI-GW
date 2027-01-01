@@ -4,6 +4,8 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.67 - 2027-01-01
+
 ### Fixed
 
 - Lower Codex custom tools on Antigravity Responses requests and restore `custom_tool_call` items on the way back.
