@@ -157,9 +157,7 @@ func TransformClaudeToGeminiWithOptions(claudeReq *ClaudeRequest, projectID, map
 	// 注意：buildTools 会在客户端 function tools 存在时丢弃 googleSearch/codeExecution
 	// （issue #6464），因此这里不再注入 includeServerSideToolInvocations。
 	innerRequest.ToolConfig = &GeminiToolConfig{
-		FunctionCallingConfig: &GeminiFunctionCallingConfig{
-			Mode: "VALIDATED",
-		},
+		FunctionCallingConfig: claudeToolChoiceToGeminiFunctionCalling(claudeReq.ToolChoice),
 	}
 
 	if systemInstruction != nil {
@@ -526,13 +524,8 @@ func buildParts(content json.RawMessage, toolIDToName map[string]string, allowDu
 			parts = append(parts, part)
 
 		case "image", "document":
-			if block.Source != nil && block.Source.Type == "base64" && strings.TrimSpace(block.Source.Data) != "" {
-				parts = append(parts, GeminiPart{
-					InlineData: &GeminiInlineData{
-						MimeType: block.Source.MediaType,
-						Data:     block.Source.Data,
-					},
-				})
+			if part, ok := geminiMediaPartFromClaudeSource(block.Source); ok {
+				parts = append(parts, part)
 			}
 
 		case "tool_use":
@@ -541,10 +534,14 @@ func buildParts(content json.RawMessage, toolIDToName map[string]string, allowDu
 				toolIDToName[block.ID] = block.Name
 			}
 
+			var args any
+			if len(block.Input) > 0 {
+				args = block.Input
+			}
 			part := GeminiPart{
 				FunctionCall: &GeminiFunctionCall{
 					Name: block.Name,
-					Args: block.Input,
+					Args: args,
 					ID:   block.ID,
 				},
 			}
@@ -668,7 +665,9 @@ func buildGenerationConfig(req *ClaudeRequest) *GeminiGenerationConfig {
 	}
 
 	isReasoning := IsGeminiReasoningModel(req.Model)
-	if !isReasoning {
+	if len(req.StopSeqs) > 0 {
+		config.StopSequences = append([]string(nil), req.StopSeqs...)
+	} else if !isReasoning {
 		config.StopSequences = DefaultStopSequences
 	}
 
@@ -895,4 +894,82 @@ func buildTools(tools []ClaudeTool) []GeminiToolDeclaration {
 	}
 
 	return declarations
+}
+
+func geminiMediaPartFromClaudeSource(source *ImageSource) (GeminiPart, bool) {
+	if source == nil {
+		return GeminiPart{}, false
+	}
+	switch source.Type {
+	case "base64":
+		if strings.TrimSpace(source.Data) == "" {
+			return GeminiPart{}, false
+		}
+		return GeminiPart{
+			InlineData: &GeminiInlineData{
+				MimeType: source.MediaType,
+				Data:     source.Data,
+			},
+		}, true
+	case "url":
+		uri := strings.TrimSpace(source.URL)
+		if uri == "" {
+			return GeminiPart{}, false
+		}
+		return GeminiPart{
+			FileData: &GeminiFileData{
+				MimeType: source.MediaType,
+				FileURI:  uri,
+			},
+		}, true
+	default:
+		return GeminiPart{}, false
+	}
+}
+
+func claudeToolChoiceToGeminiFunctionCalling(raw json.RawMessage) *GeminiFunctionCallingConfig {
+	config := &GeminiFunctionCallingConfig{Mode: "VALIDATED"}
+	raw = bytesTrimSpace(raw)
+	if len(raw) == 0 || string(raw) == "null" {
+		return config
+	}
+
+	var asString string
+	if json.Unmarshal(raw, &asString) == nil {
+		switch strings.ToLower(strings.TrimSpace(asString)) {
+		case "none":
+			config.Mode = "NONE"
+		case "any", "required":
+			config.Mode = "ANY"
+		case "auto":
+			config.Mode = "AUTO"
+		}
+		return config
+	}
+
+	var choice struct {
+		Type string `json:"type"`
+		Name string `json:"name"`
+	}
+	if json.Unmarshal(raw, &choice) != nil {
+		return config
+	}
+	switch strings.ToLower(strings.TrimSpace(choice.Type)) {
+	case "none":
+		config.Mode = "NONE"
+	case "any", "required":
+		config.Mode = "ANY"
+	case "auto":
+		config.Mode = "AUTO"
+	case "tool":
+		config.Mode = "ANY"
+		if name := strings.TrimSpace(choice.Name); name != "" {
+			config.AllowedFunctionNames = []string{name}
+		}
+	}
+	return config
+}
+
+func bytesTrimSpace(raw json.RawMessage) json.RawMessage {
+	return json.RawMessage(strings.TrimSpace(string(raw)))
 }

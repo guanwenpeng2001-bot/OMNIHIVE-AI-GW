@@ -4,6 +4,14 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+### Fixed
+
+- Keep Antigravity Claude `tool_choice`, client `stop_sequences`, URL images/documents, and large tool-argument integers on the Gemini conversion path.
+- Preserve Messages-to-Gemini tool-argument integers larger than 2^53 instead of rounding them through IEEE floats.
+- Namespace Gemini sticky sessions on `/v1/responses`, matching Chat Completions and Messages, and carry composite affinity TTLs into post-admission sticky binds.
+- Fail over Anthropic Chat Completions and Responses conversion streams that break before any client-visible model output or observed usage.
+- Count image-output and 5m/1h cache-creation tokens as observed usage when deciding whether a failed Chat Completions or Responses attempt should settle.
+
 ## 0.3.68 - 2027-01-01
 
 ### Fixed

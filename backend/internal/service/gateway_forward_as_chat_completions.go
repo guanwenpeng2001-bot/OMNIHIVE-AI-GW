@@ -379,15 +379,7 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 	includeUsage bool,
 ) (*ForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
-
-	if s.responseHeaderFilter != nil {
-		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
-	}
-	c.Writer.Header().Set("Content-Type", "text/event-stream")
-	c.Writer.Header().Set("Cache-Control", "no-cache")
-	c.Writer.Header().Set("Connection", "keep-alive")
-	c.Writer.Header().Set("X-Accel-Buffering", "no")
-	c.Writer.WriteHeader(http.StatusOK)
+	sink := newConversionStreamSink(s, c, resp)
 
 	// Use Anthropic→Responses state machine, then convert Responses→CC
 	anthState := apicompat.NewAnthropicEventToResponsesState()
@@ -432,7 +424,7 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 		// Reverse tool name mapping: fake → real, per-chunk bytes.Replace.
 		// c 可能持有请求侧注入的 ToolNameRewrite；无则仅做静态前缀还原。
 		out := string(reverseToolNamesIfPresent(c, []byte(sse)))
-		if _, err := fmt.Fprint(c.Writer, out); err != nil {
+		if err := sink.write(out); err != nil {
 			return true // client disconnected
 		}
 		return false
@@ -443,6 +435,7 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 			firstChunk = false
 			ms := int(time.Since(startTime).Milliseconds())
 			firstTokenMs = &ms
+			sink.commit()
 		}
 
 		// Extract usage from message_delta
@@ -462,6 +455,7 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 		responsesEvents := apicompat.AnthropicEventToResponsesEvents(event, anthState)
 		for _, resEvt := range responsesEvents {
 			if apicompat.ResponsesStreamEventFailed(&resEvt) {
+				sink.commit()
 				_ = writeChatCompletionsStreamFailure(c.Writer, responsesFailedChatMessage(&resEvt))
 				c.Writer.Flush()
 				streamFailed = responsesFailedChatMessage(&resEvt)
@@ -474,7 +468,7 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 				}
 			}
 		}
-		c.Writer.Flush()
+		sink.flush()
 		return false
 	}
 
@@ -500,12 +494,21 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 	}
 
 	if err := scanner.Err(); err != nil {
-		return resultWithUsage(), newOpenAIUpstreamStreamReadError(err)
+		failoverErr := gatewayConversionPreOutputFailover(c, usage, firstTokenMs, err)
+		var asFailover *UpstreamFailoverError
+		if errors.As(failoverErr, &asFailover) {
+			return nil, failoverErr
+		}
+		if sink.committed || firstTokenMs != nil || usage.hasObservedTokens() {
+			sink.commit()
+		}
+		return resultWithUsage(), failoverErr
 	}
 
 	if clientDisconnected {
 		return resultWithUsage(), context.Canceled
 	}
+	sink.commit()
 	// Finalize both state machines
 	finalResEvents := apicompat.FinalizeAnthropicResponsesStream(anthState)
 	for _, resEvt := range finalResEvents {

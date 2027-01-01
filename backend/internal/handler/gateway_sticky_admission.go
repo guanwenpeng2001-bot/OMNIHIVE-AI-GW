@@ -61,5 +61,16 @@ func forwardResultHasObservedUsage(result *service.ForwardResult) bool {
 	}
 	usage := result.Usage
 	return usage.InputTokens > 0 || usage.OutputTokens > 0 ||
-		usage.CacheReadInputTokens > 0 || usage.CacheCreationInputTokens > 0
+		usage.CacheReadInputTokens > 0 || usage.CacheCreationInputTokens > 0 ||
+		usage.CacheCreation5mTokens > 0 || usage.CacheCreation1hTokens > 0 ||
+		usage.ImageOutputTokens > 0
+}
+
+// gatewayStickySessionKey namespaces Gemini sticky sessions so Chat Completions,
+// Responses, and Messages share the same account binding.
+func gatewayStickySessionKey(platform, sessionHash string) string {
+	if platform == service.PlatformGemini && sessionHash != "" {
+		return "gemini:" + sessionHash
+	}
+	return sessionHash
 }

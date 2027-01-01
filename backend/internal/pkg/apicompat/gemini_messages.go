@@ -1,6 +1,7 @@
 package apicompat
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,7 +13,9 @@ const GeminiDummyThoughtSignature = "skip_thought_signature_validator"
 
 func MessagesToGemini(body []byte, prepareToolIDs func(map[string]any) error) ([]byte, error) {
 	var req map[string]any
-	if err := json.Unmarshal(body, &req); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	if err := decoder.Decode(&req); err != nil {
 		return nil, err
 	}
 
@@ -526,13 +529,13 @@ func ConvertClaudeGenerationConfig(req map[string]any) (map[string]any, error) {
 	if mt, ok := geminiInt(req["max_tokens"]); ok && mt > 0 {
 		out["maxOutputTokens"] = mt
 	}
-	if temp, ok := req["temperature"].(float64); ok {
+	if temp, ok := geminiFloat(req["temperature"]); ok {
 		out["temperature"] = temp
 	}
-	if topP, ok := req["top_p"].(float64); ok {
+	if topP, ok := geminiFloat(req["top_p"]); ok {
 		out["topP"] = topP
 	}
-	if topK, ok := req["top_k"].(float64); ok {
+	if topK, ok := geminiInt(req["top_k"]); ok {
 		out["topK"] = topK
 	}
 	if config, ok := req["output_config"].(map[string]any); ok {
@@ -573,7 +576,7 @@ func ConvertClaudeGenerationConfig(req map[string]any) (map[string]any, error) {
 				out["thinkingConfig"] = map[string]any{"thinkingBudget": -1}
 			}
 		case "enabled":
-			budget, ok := thinking["budget_tokens"].(float64)
+			budget, ok := geminiFloat(thinking["budget_tokens"])
 			if !ok || budget < 0 || budget > math.MaxInt32 || math.Trunc(budget) != budget {
 				return nil, errors.New("thinking.budget_tokens must be a non-negative integer for Gemini")
 			}
@@ -592,6 +595,21 @@ func ConvertClaudeGenerationConfig(req map[string]any) (map[string]any, error) {
 		return nil, nil
 	}
 	return out, nil
+}
+
+func geminiFloat(v any) (float64, bool) {
+	switch t := v.(type) {
+	case float64:
+		return t, true
+	case json.Number:
+		f, err := t.Float64()
+		if err != nil {
+			return 0, false
+		}
+		return f, true
+	default:
+		return 0, false
+	}
 }
 
 func geminiInt(v any) (int, bool) {
