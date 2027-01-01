@@ -482,7 +482,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsNonStreamingResponseF
 	}
 
 	var geminiResp map[string]any
-	if err := json.Unmarshal(respBody, &geminiResp); err != nil {
+	if err := unmarshalJSONPreserveNumbers(respBody, &geminiResp); err != nil {
 		return nil, s.writeChatCompletionsError(c, http.StatusBadGateway, "upstream_error", "Failed to parse upstream response")
 	}
 	if envelopeErr := s.writeGeminiChatCompletionsEnvelopeError(ctx, c, account, requestID, resp.Header, geminiResp, respBody); envelopeErr != nil {
@@ -671,7 +671,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 					}
 
 					var geminiResp map[string]any
-					if err := json.Unmarshal(rawBytes, &geminiResp); err == nil {
+					if err := unmarshalJSONPreserveNumbers(rawBytes, &geminiResp); err == nil {
 						if sig, ok := detectGeminiResponseSignal(rawBytes); ok && sig.Kind == geminiSignalError {
 							if account != nil && (s.accountRepo != nil || s.rateLimitService != nil) {
 								ctx := context.Background()

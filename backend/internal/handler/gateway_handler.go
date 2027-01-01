@@ -478,6 +478,13 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			}
 			account = latest
 			selection.Account = latest
+			if !geminiGroupAccountForwardable(account) {
+				if accountReleaseFunc != nil {
+					accountReleaseFunc()
+				}
+				fs.FailedAccountIDs[account.ID] = struct{}{}
+				continue
+			}
 			// 等待路径保持既有 eager 绑定（无门时 helper 直接绑定）；调度器已
 			// 抢槽的直达路径无门时由选号内部绑定，这里只在门下补准入后绑定。
 			if selection.ProfitGateActive() || !selection.Acquired {
@@ -976,7 +983,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					compatibleResult, err = h.openAIGatewayService.ForwardAsAnthropic(requestCtx, c, account, attemptBody, "", "")
 				}
 			} else if account.Platform == service.PlatformAntigravity && account.Type != service.AccountTypeAPIKey {
-				result, err = h.forwardAntigravityMessages(requestCtx, c, account, attemptBody, hasBoundSession)
+				result, err = h.forwardAntigravityMessages(requestCtx, c, account, attemptBody, hasBoundSession, service.WithForwardGeminiSession(derefGroupID(currentAPIKey.GroupID), sessionKey))
 			} else if account.Platform == service.PlatformGemini {
 				if h.geminiCompatService == nil {
 					err = errors.New("gemini messages compat service unavailable")
@@ -1738,6 +1745,7 @@ func (h *GatewayHandler) handleFailoverExhausted(c *gin.Context, failoverErr *se
 				c.Set(service.OpsSkipPassthroughKey, true)
 			}
 
+			copyFailoverRetryAfter(c, failoverErr.ResponseHeaders, respCode, h.cfg)
 			h.handleStreamingAwareError(c, respCode, "upstream_error", msg, streamStarted)
 			return
 		}
@@ -1749,6 +1757,7 @@ func (h *GatewayHandler) handleFailoverExhausted(c *gin.Context, failoverErr *se
 
 	// 使用默认的错误映射
 	status, errType, errMsg := h.mapUpstreamError(statusCode)
+	copyFailoverRetryAfter(c, failoverErr.ResponseHeaders, status, h.cfg)
 	h.handleStreamingAwareError(c, status, errType, errMsg, streamStarted)
 }
 

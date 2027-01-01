@@ -4,6 +4,14 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+### Fixed
+
+- Copy upstream `Retry-After` onto Messages and native Gemini responses when account failover is exhausted on HTTP 429.
+- Skip non-forwardable Gemini-group accounts on Responses and Messages, matching Chat Completions, and bind sticky sessions only after that check.
+- Pass sticky session identity into Antigravity Chat Completions, Responses, and Anthropic Messages retry loops so rate-limit failover can clear the bound account.
+- Preserve Gemini and Antigravity tool-argument integers larger than 2^53 on buffered and streamed response conversion.
+- Keep Chat Completions audio and predicted-output token details when converting usage to Responses.
+
 ## 0.3.70 - 2027-01-01
 
 ### Fixed

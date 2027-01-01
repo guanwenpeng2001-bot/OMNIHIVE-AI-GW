@@ -795,6 +795,7 @@ func (h *GatewayHandler) handleGeminiFailoverExhausted(c *gin.Context, failoverE
 				c.Set(service.OpsSkipPassthroughKey, true)
 			}
 
+			copyFailoverRetryAfter(c, failoverErr.ResponseHeaders, respCode, h.cfg)
 			writeGeminiFailoverExhaustedError(c, respCode, msg)
 			return
 		}
@@ -806,6 +807,7 @@ func (h *GatewayHandler) handleGeminiFailoverExhausted(c *gin.Context, failoverE
 
 	// 使用默认的错误映射
 	status, message := mapGeminiUpstreamError(statusCode)
+	copyFailoverRetryAfter(c, failoverErr.ResponseHeaders, status, h.cfg)
 	writeGeminiFailoverExhaustedError(c, status, message)
 }
 

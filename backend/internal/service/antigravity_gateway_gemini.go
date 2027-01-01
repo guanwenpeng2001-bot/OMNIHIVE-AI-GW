@@ -43,6 +43,36 @@ func WithForwardGeminiSession(groupID int64, sessionHash string) ForwardGeminiOp
 	}
 }
 
+type antigravityForwardSessionKey struct{}
+
+type antigravityForwardSession struct {
+	sticky      bool
+	groupID     int64
+	sessionHash string
+}
+
+// WithAntigravityForwardSession carries sticky identity into Chat Completions
+// and Responses Antigravity compat forwards so rate-limit failover can clear
+// the same binding Messages already threads through Forward.
+func WithAntigravityForwardSession(ctx context.Context, sticky bool, groupID int64, sessionHash string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, antigravityForwardSessionKey{}, antigravityForwardSession{
+		sticky:      sticky,
+		groupID:     groupID,
+		sessionHash: sessionHash,
+	})
+}
+
+func antigravityForwardSessionFromContext(ctx context.Context) antigravityForwardSession {
+	if ctx == nil {
+		return antigravityForwardSession{}
+	}
+	session, _ := ctx.Value(antigravityForwardSessionKey{}).(antigravityForwardSession)
+	return session
+}
+
 func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Context, account *Account, originalModel string, action string, stream bool, body []byte, isStickySession bool, options ...ForwardGeminiOption) (*ForwardResult, error) {
 	body, _ = SanitizeCorruptBase64Images(body)
 	beginUpstreamResponseModelObservation(c)

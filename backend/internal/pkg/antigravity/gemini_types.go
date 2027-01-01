@@ -1,5 +1,10 @@
 package antigravity
 
+import (
+	"bytes"
+	"encoding/json"
+)
+
 // Gemini v1internal 请求/响应类型定义
 
 // V1InternalRequest v1internal 请求包装
@@ -57,6 +62,28 @@ type GeminiFunctionCall struct {
 	Name string `json:"name"`
 	Args any    `json:"args,omitempty"`
 	ID   string `json:"id,omitempty"`
+}
+
+// UnmarshalJSON keeps tool-argument integers larger than 2^53 exact. The
+// default encoding/json path would round them through float64.
+func (fc *GeminiFunctionCall) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Name string          `json:"name"`
+		Args json.RawMessage `json:"args"`
+		ID   string          `json:"id"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	fc.Name = raw.Name
+	fc.ID = raw.ID
+	fc.Args = nil
+	if len(raw.Args) == 0 || string(raw.Args) == "null" {
+		return nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw.Args))
+	decoder.UseNumber()
+	return decoder.Decode(&fc.Args)
 }
 
 // GeminiFunctionResponse Gemini 函数响应
