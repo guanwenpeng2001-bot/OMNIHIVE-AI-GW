@@ -179,6 +179,10 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 
 	// 3. Account selection + failover loop
 	fs := NewFailoverState(gatewayAccountSwitchLimit(groupPlatform, h.maxAccountSwitches, h.maxAccountSwitchesGemini), hasBoundSession)
+	if h.gatewayService != nil && h.gatewayService.IsSingleAntigravityAccountGroup(c.Request.Context(), apiKey.GroupID) {
+		c.Request = c.Request.WithContext(service.WithSingleAccountRetry(c.Request.Context(), true, h.metadataBridgeEnabled()))
+		requestCtx = c.Request.Context()
+	}
 
 	sessionSlotAccounts := make(map[int64]*service.Account)
 	sessionSlotHashes := make(map[int64]string)
@@ -235,6 +239,8 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			action := fs.HandleSelectionExhausted(requestCtx)
 			switch action {
 			case FailoverContinue:
+				c.Request = c.Request.WithContext(service.WithSingleAccountRetry(c.Request.Context(), true, h.metadataBridgeEnabled()))
+				requestCtx = c.Request.Context()
 				continue
 			case FailoverCanceled:
 				failoverClientGone(c)

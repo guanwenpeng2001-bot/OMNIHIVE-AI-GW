@@ -520,7 +520,7 @@ func geminiResponseToChatCompletions(
 		return nil, usage, err
 	}
 	if usageOverride != nil && (usageOverride.InputTokens > 0 || usageOverride.OutputTokens > 0 || usageOverride.CacheReadInputTokens > 0) {
-		usage = usageOverride
+		usage = preferGeminiObservedUsage(usage, usageOverride)
 		if usageMap, ok := claudeRespMap["usage"].(map[string]any); ok {
 			usageMap["input_tokens"] = usage.InputTokens
 			usageMap["output_tokens"] = usage.OutputTokens
@@ -695,7 +695,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 							finishReason = blockReason
 						}
 						if u := extractGeminiUsage(rawBytes); u != nil {
-							usage = *u
+							usage = *mergeGeminiUsage(&usage, u)
 							hasUsage = finishReason != "" && geminiFinalOutputUsage(rawBytes)
 						}
 

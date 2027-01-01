@@ -4,6 +4,15 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+### Fixed
+
+- Apply explicit Anthropic cache-creation 5m/1h zeros when merging usage on Chat Completions and Responses conversion, matching native Messages passthrough.
+- Keep Gemini image-output tokens when a later SSE usage frame omits IMAGE details, including buffered Chat Completions and Messages conversion.
+- Emit a Chat Completions stream terminal after heartbeat-only failover exhaustion, and write stream-aware errors once SSE wait pings have started.
+- Skip non-forwardable Gemini-group accounts on native `/v1beta` generateContent, matching Chat Completions, Responses, and Messages.
+- Arm Antigravity single-account 503 retry on Chat Completions and Responses, matching Messages and native Gemini.
+- Keep Responses HTTPS images, object-form `image_url` parts, inline documents, tool-result images, and Gemini thought-signature replay on the Gemini bridge.
+
 ## 0.3.71 - 2027-01-02
 
 ### Fixed

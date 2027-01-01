@@ -1030,10 +1030,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 				return nil, s.writeClaudeError(c, http.StatusBadGateway, "upstream_error", err.Error())
 			}
 			c.JSON(http.StatusOK, claudeResp)
-			usage = usageObj2
-			if usageObj != nil && (usageObj.InputTokens > 0 || usageObj.OutputTokens > 0) {
-				usage = usageObj
-			}
+			usage = preferGeminiObservedUsage(usageObj2, usageObj)
 		} else {
 			usage, err = s.handleNonStreamingResponse(c, resp, originalModel, account)
 			if err != nil {
@@ -2095,7 +2092,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 
 		sawFinish = sawFinish || extractGeminiFinishReason(geminiResp) != ""
 		if u := extractGeminiUsage(unwrappedBytes); u != nil {
-			usage = *u
+			usage = *mergeGeminiUsage(&usage, u)
 			hasUsage = sawFinish && geminiFinalOutputUsage(unwrappedBytes)
 		}
 
@@ -2297,7 +2294,7 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 						last = parsed
 						stats.sawFinish = stats.sawFinish || extractGeminiFinishReason(parsed) != ""
 						if u := extractGeminiUsage(rawBytes); u != nil {
-							usage = u
+							usage = mergeGeminiUsage(usage, u)
 							stats.sawUsage = stats.sawFinish && geminiFinalOutputUsage(rawBytes)
 						}
 						if parts := extractGeminiParts(parsed); len(parts) > 0 {
@@ -2537,7 +2534,7 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 						best = sig
 					}
 					if u := extractGeminiUsage(rawBytes); u != nil {
-						usage = u
+						usage = mergeGeminiUsage(usage, u)
 					}
 					observer.ObserveGemini(rawBytes)
 					observeGeminiImageOutputs(c, rawBytes)
@@ -2747,6 +2744,32 @@ func extractGeminiUsage(data []byte) *ClaudeUsage {
 		CacheReadInputTokens: usage.CacheReadInputTokens,
 		ImageOutputTokens:    usage.ImageOutputTokens,
 	}
+}
+
+// mergeGeminiUsage keeps previously observed image-output tokens when a later
+// Gemini usageMetadata frame omits candidatesTokensDetails. Input, output, and
+// cache-read totals still follow the latest frame, matching Antigravity.
+func mergeGeminiUsage(dst, src *ClaudeUsage) *ClaudeUsage {
+	if src == nil {
+		return dst
+	}
+	if dst == nil {
+		copied := *src
+		return &copied
+	}
+	merged := *src
+	if merged.ImageOutputTokens == 0 && dst.ImageOutputTokens > 0 {
+		merged.ImageOutputTokens = dst.ImageOutputTokens
+	}
+	*dst = merged
+	return dst
+}
+
+func preferGeminiObservedUsage(converted, streamed *ClaudeUsage) *ClaudeUsage {
+	if streamed != nil && (streamed.InputTokens > 0 || streamed.OutputTokens > 0 || streamed.CacheReadInputTokens > 0) {
+		return mergeGeminiUsage(converted, streamed)
+	}
+	return mergeGeminiUsage(streamed, converted)
 }
 
 func (s *GeminiMessagesCompatService) handleGeminiUpstreamError(ctx context.Context, account *Account, statusCode int, headers http.Header, body []byte) {

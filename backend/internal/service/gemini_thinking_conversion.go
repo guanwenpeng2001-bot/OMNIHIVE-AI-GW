@@ -11,7 +11,7 @@ import (
 func responsesToGeminiMessages(request *apicompat.ResponsesRequest) (*apicompat.AnthropicRequest, error) {
 	contentRequest := *request
 	contentRequest.Reasoning = nil
-	messages, err := apicompat.ResponsesToAnthropicRequest(&contentRequest)
+	messages, err := apicompat.ResponsesToAnthropicRequestPreservingReasoning(&contentRequest)
 	if err != nil {
 		return nil, err
 	}

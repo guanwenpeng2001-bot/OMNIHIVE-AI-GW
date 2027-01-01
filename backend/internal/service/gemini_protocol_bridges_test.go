@@ -273,14 +273,12 @@ func TestGeminiResponsesBeforeOutputFailoverAndPolicyError(t *testing.T) {
 }
 
 func TestGeminiResponsesRejectsMediaBeforeTransport(t *testing.T) {
-	for _, input := range []string{`[{"role":"user","content":[{"type":"input_audio","data":"x"}]}]`, `[{"role":"user","content":[{"type":"input_image","image_url":"https://example.com/image.png"}]}]`} {
-		svc, upstream, account := geminiResponsesFixture(t, io.NopCloser(bytes.NewReader(nil)), false)
-		rec := httptest.NewRecorder()
-		c, _ := gin.CreateTestContext(rec)
-		c.Request = httptest.NewRequest("POST", "/v1/responses", nil)
-		_, err := svc.ForwardAsResponses(context.Background(), c, account, []byte(`{"model":"gemini-2.5-flash","input":`+input+`}`), "m")
-		require.Error(t, err)
-		require.Zero(t, upstream.calls)
-		require.Equal(t, 400, rec.Code)
-	}
+	svc, upstream, account := geminiResponsesFixture(t, io.NopCloser(bytes.NewReader(nil)), false)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest("POST", "/v1/responses", nil)
+	_, err := svc.ForwardAsResponses(context.Background(), c, account, []byte(`{"model":"gemini-2.5-flash","input":[{"role":"user","content":[{"type":"input_audio","data":"x"}]}]}`), "m")
+	require.Error(t, err)
+	require.Zero(t, upstream.calls)
+	require.Equal(t, 400, rec.Code)
 }

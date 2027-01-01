@@ -136,7 +136,7 @@ func validateGeminiResponsesInput(body []byte) error {
 			return fmt.Errorf("%s requires upstream Responses state and cannot be represented by Gemini", key)
 		}
 	}
-	checkParts := func(content any, toolResult bool) error {
+	checkParts := func(content any) error {
 		if _, ok := content.(string); ok {
 			return nil
 		}
@@ -155,12 +155,14 @@ func validateGeminiResponsesInput(body []byte) error {
 			switch part["type"] {
 			case "input_text", "output_text", "text":
 			case "input_image":
-				if toolResult {
-					return fmt.Errorf("media tool output cannot be represented by Gemini Messages conversion")
+				url := geminiResponsesImageURL(part["image_url"])
+				if !strings.HasPrefix(url, "data:image/") && !strings.HasPrefix(url, "https://") && !strings.HasPrefix(url, "http://") {
+					return fmt.Errorf("Gemini bridge requires an inline data image or HTTP(S) image URL") //nolint:staticcheck // ST1005: preserve the existing externally surfaced provider error text.
 				}
-				url, _ := part["image_url"].(string)
-				if !strings.HasPrefix(url, "data:image/") {
-					return fmt.Errorf("Gemini bridge requires an inline data image") //nolint:staticcheck // ST1005: preserve the existing externally surfaced provider error text.
+			case "input_file":
+				fileData, _ := part["file_data"].(string)
+				if !strings.HasPrefix(strings.TrimSpace(fileData), "data:") {
+					return fmt.Errorf("Gemini bridge requires an inline data document") //nolint:staticcheck // ST1005: preserve the existing externally surfaced provider error text.
 				}
 			default:
 				return fmt.Errorf("unsupported Responses content part %v", part["type"])
@@ -176,24 +178,35 @@ func validateGeminiResponsesInput(body []byte) error {
 			}
 			switch item["type"] {
 			case nil, "message":
-				if err := checkParts(item["content"], false); err != nil {
+				if err := checkParts(item["content"]); err != nil {
 					return err
 				}
 			case "function_call":
 			case "function_call_output":
 				if _, ok := item["output"].([]any); ok {
-					if err := checkParts(item["output"], true); err != nil {
+					if err := checkParts(item["output"]); err != nil {
 						return err
 					}
 				}
 			case "reasoning":
-				return fmt.Errorf("Responses reasoning replay cannot be represented by Gemini") //nolint:staticcheck // ST1005: preserve the existing externally surfaced provider error text.
 			default:
 				return fmt.Errorf("unsupported Responses input item %v", item["type"])
 			}
 		}
 	}
 	return nil
+}
+
+func geminiResponsesImageURL(raw any) string {
+	switch value := raw.(type) {
+	case string:
+		return strings.TrimSpace(value)
+	case map[string]any:
+		url, _ := value["url"].(string)
+		return strings.TrimSpace(url)
+	default:
+		return ""
+	}
 }
 
 type geminiResponsesWriter struct {

@@ -327,12 +327,11 @@ func mergeAnthropicUsage(dst *ClaudeUsage, src apicompat.AnthropicUsage) {
 		dst.OutputTokens = src.OutputTokens
 	}
 	if src.CacheCreation != nil {
-		if src.CacheCreation.Ephemeral5mInputTokens > 0 {
-			dst.CacheCreation5mTokens = src.CacheCreation.Ephemeral5mInputTokens
-		}
-		if src.CacheCreation.Ephemeral1hInputTokens > 0 {
-			dst.CacheCreation1hTokens = src.CacheCreation.Ephemeral1hInputTokens
-		}
+		// Anthropic may reclassify cache writes mid-stream, including explicit
+		// zeros. Native Messages passthrough already treats those zeros as
+		// authoritative; conversion paths must do the same or 1h tokens stick.
+		dst.CacheCreation5mTokens = src.CacheCreation.Ephemeral5mInputTokens
+		dst.CacheCreation1hTokens = src.CacheCreation.Ephemeral1hInputTokens
 		if dst.CacheCreationInputTokens == 0 && (dst.CacheCreation5mTokens > 0 || dst.CacheCreation1hTokens > 0) {
 			dst.CacheCreationInputTokens = dst.CacheCreation5mTokens + dst.CacheCreation1hTokens
 		}
