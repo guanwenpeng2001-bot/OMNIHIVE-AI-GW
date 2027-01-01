@@ -32,7 +32,7 @@ func (s *GeminiMessagesCompatService) handleNativeJSONStreamingResponse(ctx *gin
 	}
 	observe := func(body []byte) {
 		if usage := extractGeminiUsage(body); usage != nil {
-			result.usage = usage
+			result.usage = mergeGeminiUsage(result.usage, usage)
 		}
 		observer.ObserveGemini(body)
 		observeGeminiImageOutputs(ctx, body)
@@ -216,7 +216,7 @@ func (s *GeminiMessagesCompatService) handleNativeJSONAsSSE(ctx *gin.Context, re
 		observer.ObserveGemini(body)
 		observeGeminiImageOutputs(ctx, body)
 		if usage := extractGeminiUsage(body); usage != nil {
-			result.usage = usage
+			result.usage = mergeGeminiUsage(result.usage, usage)
 		}
 		if signal, ok := detectGeminiResponseSignal(body); ok && signal.Kind > best.Kind {
 			best = signal

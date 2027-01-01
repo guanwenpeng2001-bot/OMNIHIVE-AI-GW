@@ -172,6 +172,9 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 	if groupPlatform == service.PlatformGemini {
 		fs = NewFailoverState(h.maxAccountSwitchesGemini, hasBoundSession)
 	}
+	if h.gatewayService != nil && h.gatewayService.IsSingleAntigravityAccountGroup(c.Request.Context(), apiKey.GroupID) {
+		c.Request = c.Request.WithContext(service.WithSingleAccountRetry(c.Request.Context(), true, h.metadataBridgeEnabled()))
+	}
 
 	sessionSlotAccounts := make(map[int64]*service.Account)
 	sessionSlotHashes := make(map[int64]string)
@@ -227,6 +230,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			action := fs.HandleSelectionExhausted(c.Request.Context())
 			switch action {
 			case FailoverContinue:
+				c.Request = c.Request.WithContext(service.WithSingleAccountRetry(c.Request.Context(), true, h.metadataBridgeEnabled()))
 				continue
 			case FailoverCanceled:
 				failoverClientGone(c)
@@ -498,11 +502,17 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 
 // chatCompletionsErrorResponse writes an error in OpenAI Chat Completions format.
 func (h *GatewayHandler) chatCompletionsErrorResponse(c *gin.Context, status int, errType, message string) {
-	c.JSON(status, gin.H{
-		"error": gin.H{
-			"type":    errType,
-			"message": message,
-		},
+	if streamTransportCommitted(c) {
+		writeGatewayStreamTerminal(c, status, errType, "", message)
+		return
+	}
+	emitGatewayTerminal(c, func() {
+		c.JSON(status, gin.H{
+			"error": gin.H{
+				"type":    errType,
+				"message": message,
+			},
+		})
 	})
 }
 
@@ -532,9 +542,12 @@ func (h *GatewayHandler) handleCCFailoverExhausted(c *gin.Context, lastErr *serv
 		return
 	}
 	if streamStarted {
-		if lastErr != nil && lastErr.StatusCode == http.StatusTooManyRequests &&
-			(c.Writer.Size() <= 0 || gatewayStreamHasOnlyHeartbeats(c)) {
-			writeError(h.mapUpstreamError(lastErr.StatusCode))
+		if c.Writer.Size() <= 0 || gatewayStreamHasOnlyHeartbeats(c) || attemptResponse(c) != nil {
+			statusCode := http.StatusBadGateway
+			if lastErr != nil && lastErr.StatusCode > 0 {
+				statusCode = lastErr.StatusCode
+			}
+			writeError(h.mapUpstreamError(statusCode))
 		}
 		return
 	}

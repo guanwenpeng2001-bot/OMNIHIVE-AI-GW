@@ -127,6 +127,32 @@ func TestMergeAnthropicUsageAndClaudeUsageToOpenAIUsagePreserveTTLBreakdown(t *t
 	require.Equal(t, 20, oai.CacheReadInputTokens)
 }
 
+func TestMergeAnthropicUsageAppliesExplicitCacheCreationZeros(t *testing.T) {
+	t.Parallel()
+
+	var dst ClaudeUsage
+	mergeAnthropicUsage(&dst, apicompat.AnthropicUsage{
+		CacheCreationInputTokens: 463184,
+		CacheCreation: &apicompat.AnthropicCacheCreation{
+			Ephemeral5mInputTokens: 0,
+			Ephemeral1hInputTokens: 463184,
+		},
+	})
+	require.Equal(t, 0, dst.CacheCreation5mTokens)
+	require.Equal(t, 463184, dst.CacheCreation1hTokens)
+
+	mergeAnthropicUsage(&dst, apicompat.AnthropicUsage{
+		CacheCreationInputTokens: 463184,
+		CacheCreation: &apicompat.AnthropicCacheCreation{
+			Ephemeral5mInputTokens: 463184,
+			Ephemeral1hInputTokens: 0,
+		},
+	})
+	require.Equal(t, 463184, dst.CacheCreationInputTokens)
+	require.Equal(t, 463184, dst.CacheCreation5mTokens)
+	require.Equal(t, 0, dst.CacheCreation1hTokens)
+}
+
 func TestStripAnthropicCacheControl(t *testing.T) {
 	t.Parallel()
 

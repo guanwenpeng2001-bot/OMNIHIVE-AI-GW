@@ -14,7 +14,17 @@ import (
 // enables Anthropic platform groups to accept OpenAI Responses API requests
 // by converting them to the native /v1/messages format before forwarding upstream.
 func ResponsesToAnthropicRequest(req *ResponsesRequest) (*AnthropicRequest, error) {
-	system, messages, err := convertResponsesInputToAnthropic(req.Instructions, req.Input)
+	return convertResponsesRequestToAnthropic(req, false)
+}
+
+// ResponsesToAnthropicRequestPreservingReasoning keeps Responses reasoning
+// items as Anthropic thinking blocks so Gemini can replay thought signatures.
+func ResponsesToAnthropicRequestPreservingReasoning(req *ResponsesRequest) (*AnthropicRequest, error) {
+	return convertResponsesRequestToAnthropic(req, true)
+}
+
+func convertResponsesRequestToAnthropic(req *ResponsesRequest, preserveReasoning bool) (*AnthropicRequest, error) {
+	system, messages, err := convertResponsesInputToAnthropic(req.Instructions, req.Input, preserveReasoning)
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +107,7 @@ func ResponsesToAnthropicRequest(req *ResponsesRequest) (*AnthropicRequest, erro
 // convertResponsesInputToAnthropic extracts system prompt and messages from
 // a Responses API instructions + input array. Returns the system as raw JSON
 // (for Anthropic's polymorphic system field) and a list of Anthropic messages.
-func convertResponsesInputToAnthropic(instructions string, inputRaw json.RawMessage) (json.RawMessage, []AnthropicMessage, error) {
+func convertResponsesInputToAnthropic(instructions string, inputRaw json.RawMessage, preserveReasoning bool) (json.RawMessage, []AnthropicMessage, error) {
 	var systemParts []string
 	if strings.TrimSpace(instructions) != "" {
 		systemParts = append(systemParts, strings.TrimSpace(instructions))
@@ -171,6 +181,21 @@ func convertResponsesInputToAnthropic(instructions string, inputRaw json.RawMess
 			// Codex 常见形态（只带 summary + encrypted_content）本来就会被丢弃，
 			// 这里让带 content 数组的形态保持同样行为——否则 reasoning_text 块会被
 			// 原样塞进 Anthropic 请求体，上游直接回 400。
+			// Gemini thought signatures are stored as encrypted_content, so the
+			// Gemini bridge asks to keep those items as thinking blocks.
+			if preserveReasoning {
+				thinking := responsesReasoningSummaryText(item.Summary)
+				signature := strings.TrimSpace(item.EncryptedContent)
+				if thinking != "" || signature != "" {
+					blockJSON, _ := json.Marshal([]AnthropicContentBlock{{
+						Type: "thinking", Thinking: thinking, Signature: signature,
+					}})
+					messages = append(messages, AnthropicMessage{
+						Role:    "assistant",
+						Content: blockJSON,
+					})
+				}
+			}
 
 		case item.Role == "user":
 			content, err := convertResponsesUserToAnthropicContent(item.Content)
@@ -553,6 +578,19 @@ func convertResponsesAssistantToAnthropicContent(raw json.RawMessage) (json.RawM
 		blocks = append(blocks, AnthropicContentBlock{Type: "text", Text: ""})
 	}
 	return json.Marshal(blocks)
+}
+
+func responsesReasoningSummaryText(summary []ResponsesSummary) string {
+	if len(summary) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(summary))
+	for _, item := range summary {
+		if text := strings.TrimSpace(item.Text); text != "" {
+			parts = append(parts, text)
+		}
+	}
+	return strings.Join(parts, "")
 }
 
 // fromResponsesCallIDToAnthropic converts an OpenAI function call ID back to
