@@ -76,7 +76,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 	reqModel := modelResult.String()
-	finishExecution, admitted := beginResponsesExecution(c, h.gatewayService, apiKey, reqModel, body, h.maxAccountSwitches, h.responsesErrorResponse)
+	finishExecution, admitted := beginResponsesExecution(c, h.gatewayService, apiKey, reqModel, body, h.maxAccountSwitches, h.responsesErrorResponse, h.maxAccountSwitchesGemini)
 	defer finishExecution()
 	if !admitted {
 		return
@@ -178,7 +178,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 	_, hasBoundSession := h.prefetchStickySessionBinding(c, apiKey.GroupID, selectionSessionHash)
 
 	// 3. Account selection + failover loop
-	fs := NewFailoverState(h.maxAccountSwitches, hasBoundSession)
+	fs := NewFailoverState(gatewayAccountSwitchLimit(groupPlatform, h.maxAccountSwitches, h.maxAccountSwitchesGemini), hasBoundSession)
 
 	sessionSlotAccounts := make(map[int64]*service.Account)
 	sessionSlotHashes := make(map[int64]string)

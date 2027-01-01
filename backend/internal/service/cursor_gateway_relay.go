@@ -260,7 +260,7 @@ func (gateway *CursorGatewayService) forwardRelay(ctx context.Context, requestCo
 	scanner.Buffer(make([]byte, 4096), 4<<20)
 	responsesState := apicompat.NewResponsesEventToChatState()
 	anthropicState := apicompat.NewAnthropicEventToResponsesState()
-	emitted, done := false, false
+	emitted, done, sawTerminal := false, false, false
 	writeChunks := func(chunks []apicompat.ChatCompletionsChunk) error {
 		for _, chunk := range chunks {
 			if err := output.chunk(chunk); err != nil {
@@ -272,6 +272,7 @@ func (gateway *CursorGatewayService) forwardRelay(ctx context.Context, requestCo
 	process := func(eventName, data string) error {
 		if data == "[DONE]" {
 			done = true
+			sawTerminal = true
 			return nil
 		}
 		if data == "" {
@@ -287,8 +288,9 @@ func (gateway *CursorGatewayService) forwardRelay(ctx context.Context, requestCo
 		if eventName == "" {
 			eventName = eventType.Type
 		}
-		if eventName == "message_stop" || eventName == "response.completed" || eventName == "response.incomplete" {
-			done = true
+		if cursorRelayStreamCompleted(eventName, data) {
+			// Keep reading so a later usage-only chunk or error event is not dropped.
+			sawTerminal = true
 		}
 		if !emitted {
 			requestContext.Header("Content-Type", "text/event-stream")
@@ -372,7 +374,7 @@ func (gateway *CursorGatewayService) forwardRelay(ctx context.Context, requestCo
 	if err == nil {
 		err = scanner.Err()
 	}
-	if err == nil && !done {
+	if err == nil && !done && !sawTerminal {
 		err = io.ErrUnexpectedEOF
 	}
 	result.Duration = time.Since(started)
@@ -391,6 +393,30 @@ func (gateway *CursorGatewayService) forwardRelay(ctx context.Context, requestCo
 		err = output.finish(false)
 	}
 	return result, err
+}
+
+func cursorRelayStreamCompleted(eventName, data string) bool {
+	if eventName == "message_stop" || openAIStreamEventTypeIsTerminal(eventName) {
+		return true
+	}
+	var payload struct {
+		Type    string `json:"type"`
+		Choices []struct {
+			FinishReason *string `json:"finish_reason"`
+		} `json:"choices"`
+	}
+	if json.Unmarshal([]byte(data), &payload) != nil {
+		return false
+	}
+	if payload.Type == "message_stop" || openAIStreamEventTypeIsTerminal(payload.Type) {
+		return true
+	}
+	for _, choice := range payload.Choices {
+		if choice.FinishReason != nil && strings.TrimSpace(*choice.FinishReason) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // Usage snapshots replace earlier snapshots; Anthropic message_delta only

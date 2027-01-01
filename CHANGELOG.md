@@ -4,6 +4,14 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+### Fixed
+
+- Forward mixed-scheduling Antigravity OAuth accounts on Gemini-group Chat Completions instead of skipping them before the Antigravity compat path.
+- Honor `MaxAccountSwitchesGemini` on `/v1/responses`, and snapshot that Gemini switch budget on Chat Completions and Responses request plans.
+- Keep Gemini signature-only thinking parts and generated images on Messages and Responses instead of rejecting the turn as an unsupported text-bridge part.
+- Preserve Antigravity `fileData` image URIs on streamed and buffered Messages conversion.
+- Treat Cursor relay `response.done` and Chat Completions `finish_reason` as successful stream terminals even when `[DONE]` is omitted.
+
 ## 0.3.69 - 2027-01-01
 
 ### Fixed

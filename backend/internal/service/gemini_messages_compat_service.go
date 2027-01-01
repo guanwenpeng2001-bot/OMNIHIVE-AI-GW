@@ -1025,7 +1025,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 			if err := validateGeminiResponseToolIDs(collected); err != nil {
 				return nil, s.writeClaudeError(c, http.StatusBadGateway, "upstream_error", err.Error())
 			}
-			claudeResp, usageObj2 := convertGeminiToClaudeMessage(collected, originalModel, collectedBytes, false)
+			claudeResp, usageObj2 := convertGeminiToClaudeMessage(collected, originalModel, collectedBytes, true)
 			if err := geminiMalformedEmptyReplyError(collected, claudeResp); err != nil {
 				return nil, s.writeClaudeError(c, http.StatusBadGateway, "upstream_error", err.Error())
 			}
@@ -2007,7 +2007,7 @@ func (s *GeminiMessagesCompatService) handleNonStreamingResponse(c *gin.Context,
 	if err := validateGeminiTextReply(geminiResp); err != nil {
 		return nil, s.writeClaudeError(c, http.StatusBadGateway, "upstream_error", err.Error())
 	}
-	claudeResp, usage := convertGeminiToClaudeMessage(geminiResp, originalModel, unwrappedBody, false)
+	claudeResp, usage := convertGeminiToClaudeMessage(geminiResp, originalModel, unwrappedBody, true)
 	if err := geminiMalformedEmptyReplyError(geminiResp, claudeResp); err != nil {
 		return usage, s.writeClaudeError(c, http.StatusBadGateway, "upstream_error", err.Error())
 	}

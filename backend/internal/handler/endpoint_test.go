@@ -171,6 +171,19 @@ func TestShouldUseAntigravityCompat(t *testing.T) {
 	}
 }
 
+func TestGeminiGroupAccountForwardableAllowsMixedAntigravity(t *testing.T) {
+	require.True(t, geminiGroupAccountForwardable(&service.Account{Platform: service.PlatformGemini, Type: service.AccountTypeAPIKey}))
+	require.True(t, geminiGroupAccountForwardable(&service.Account{Platform: service.PlatformAntigravity, Type: service.AccountTypeOAuth}))
+	require.False(t, geminiGroupAccountForwardable(&service.Account{Platform: service.PlatformAntigravity, Type: service.AccountTypeAPIKey}))
+	require.False(t, geminiGroupAccountForwardable(&service.Account{Platform: service.PlatformAnthropic, Type: service.AccountTypeOAuth}))
+	require.False(t, geminiGroupAccountForwardable(nil))
+}
+
+func TestGatewayAccountSwitchLimitUsesGeminiBudget(t *testing.T) {
+	require.Equal(t, 3, gatewayAccountSwitchLimit(service.PlatformGemini, 10, 3))
+	require.Equal(t, 10, gatewayAccountSwitchLimit(service.PlatformAnthropic, 10, 3))
+}
+
 func TestGetUpstreamEndpointPrefersRuntimeOverride(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
