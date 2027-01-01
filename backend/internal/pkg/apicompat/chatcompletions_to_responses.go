@@ -341,18 +341,7 @@ func parseAssistantContent(raw json.RawMessage) (string, error) {
 // chatToolToResponses converts a tool result message (role=tool) into a
 // function_call_output item.
 func chatToolToResponses(m ChatMessage) ([]ResponsesInputItem, error) {
-	output, err := parseChatContent(m.Content)
-	if err != nil {
-		return nil, err
-	}
-	if output == "" {
-		output = "(empty)"
-	}
-	return []ResponsesInputItem{{
-		Type:   "function_call_output",
-		CallID: m.ToolCallID,
-		Output: output,
-	}}, nil
+	return chatToolOutputToResponses(m.ToolCallID, m.Content)
 }
 
 // chatFunctionToResponses converts a legacy function result message
@@ -360,36 +349,50 @@ func chatToolToResponses(m ChatMessage) ([]ResponsesInputItem, error) {
 // assigned to the matching legacy call (see legacyFunctionCallIDs); without a
 // matching call the Name field is used as call_id.
 func chatFunctionToResponses(m ChatMessage) ([]ResponsesInputItem, error) {
-	output, err := parseChatContent(m.Content)
-	if err != nil {
-		return nil, err
-	}
-	if output == "" {
-		output = "(empty)"
-	}
 	callID := m.ToolCallID
 	if callID == "" {
 		callID = m.Name
 	}
-	return []ResponsesInputItem{{
+	return chatToolOutputToResponses(callID, m.Content)
+}
+
+func chatToolOutputToResponses(callID string, raw json.RawMessage) ([]ResponsesInputItem, error) {
+	parsed, err := parseChatMessageContent(raw)
+	if err != nil {
+		return nil, err
+	}
+	output := ""
+	var media []ResponsesContentPart
+	if parsed.Text != nil {
+		output = *parsed.Text
+	} else {
+		output = flattenChatContentParts(parsed.Parts)
+		converted, err := convertChatContentPartsToResponses(parsed.Parts)
+		if err != nil {
+			return nil, err
+		}
+		for _, part := range converted {
+			if part.Type == "input_image" || part.Type == "input_file" {
+				media = append(media, part)
+			}
+		}
+	}
+	if output == "" {
+		output = "(empty)"
+	}
+	items := []ResponsesInputItem{{
 		Type:   "function_call_output",
 		CallID: callID,
 		Output: output,
-	}}, nil
-}
-
-// parseChatContent returns the string value of a ChatMessage Content field.
-// Content can be a JSON string or an array of typed parts. Array content is
-// flattened to text by concatenating text parts and ignoring non-text parts.
-func parseChatContent(raw json.RawMessage) (string, error) {
-	parsed, err := parseChatMessageContent(raw)
+	}}
+	if len(media) == 0 {
+		return items, nil
+	}
+	content, err := json.Marshal(media)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	if parsed.Text != nil {
-		return *parsed.Text, nil
-	}
-	return flattenChatContentParts(parsed.Parts), nil
+	return append(items, ResponsesInputItem{Type: "message", Role: "user", Content: content}), nil
 }
 
 func parseChatMessageContent(raw json.RawMessage) (chatMessageContent, error) {

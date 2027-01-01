@@ -56,6 +56,37 @@ func chatResponseFormatToResponsesTextFormat(raw json.RawMessage) json.RawMessag
 	return out
 }
 
+func responsesTextFormatToAnthropic(raw json.RawMessage) (json.RawMessage, error) {
+	raw = normalizedRawJSON(raw)
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	obj, ok := rawJSONObject(raw)
+	if !ok {
+		return nil, fmt.Errorf("text.format must be an object")
+	}
+	switch rawString(obj["type"]) {
+	case "", "text", "json_object":
+		return nil, nil
+	case "json_schema":
+		schema := obj["schema"]
+		if _, ok := rawJSONObject(schema); !ok || string(schema) == "null" {
+			if nested, nestedOK := rawJSONObject(obj["json_schema"]); nestedOK {
+				schema = nested["schema"]
+			}
+		}
+		if _, ok := rawJSONObject(schema); !ok || string(schema) == "null" {
+			return nil, fmt.Errorf("text.format.schema must be an object")
+		}
+		return json.Marshal(map[string]json.RawMessage{
+			"type":   rawJSONString("json_schema"),
+			"schema": schema,
+		})
+	default:
+		return nil, nil
+	}
+}
+
 func responsesTextFormatToChatResponseFormat(raw json.RawMessage) json.RawMessage {
 	raw = normalizedRawJSON(raw)
 	if len(raw) == 0 {

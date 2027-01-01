@@ -247,7 +247,10 @@ func anthropicUserToResponses(raw json.RawMessage, mapCacheControl bool) ([]Resp
 		if b.Type != "tool_result" {
 			continue
 		}
-		outputText, imageParts := convertToolResultOutput(b)
+		outputText, imageParts, err := convertToolResultOutput(b)
+		if err != nil {
+			return nil, err
+		}
 		out = append(out, ResponsesInputItem{
 			Type:   "function_call_output",
 			CallID: toResponsesCallID(b.ToolUseID),
@@ -266,8 +269,16 @@ func anthropicUserToResponses(raw json.RawMessage, mapCacheControl bool) ([]Resp
 				parts = append(parts, anthropicTextPartWithCacheControl("input_text", b, mapCacheControl))
 			}
 		case "image":
-			if uri := anthropicImageToDataURI(b.Source); uri != "" {
+			if uri := anthropicImageRef(b.Source); uri != "" {
 				parts = append(parts, ResponsesContentPart{Type: "input_image", ImageURL: uri})
+			}
+		case "document":
+			part, err := anthropicDocumentToResponsesFile(b.Source)
+			if err != nil {
+				return nil, err
+			}
+			if part.Type != "" {
+				parts = append(parts, part)
 			}
 		}
 	}
@@ -409,13 +420,55 @@ func anthropicImageToDataURI(src *AnthropicImageSource) string {
 	return "data:" + mediaType + ";base64," + src.Data
 }
 
+// anthropicImageRef returns a Responses/Chat image URL for base64 or remote sources.
+func anthropicImageRef(src *AnthropicImageSource) string {
+	if src == nil {
+		return ""
+	}
+	if strings.EqualFold(strings.TrimSpace(src.Type), "url") {
+		return strings.TrimSpace(src.URL)
+	}
+	return anthropicImageToDataURI(src)
+}
+
+func anthropicDocumentToResponsesFile(src *AnthropicImageSource) (ResponsesContentPart, error) {
+	if src == nil {
+		return ResponsesContentPart{}, nil
+	}
+	if strings.EqualFold(strings.TrimSpace(src.Type), "url") && strings.TrimSpace(src.URL) != "" {
+		return ResponsesContentPart{}, fmt.Errorf("document URL sources cannot be represented by the Responses upstream protocol")
+	}
+	if src.Data == "" {
+		return ResponsesContentPart{}, nil
+	}
+	mediaType := src.MediaType
+	if mediaType == "" {
+		mediaType = "application/pdf"
+	}
+	return ResponsesContentPart{
+		Type:     "input_file",
+		FileData: "data:" + mediaType + ";base64," + src.Data,
+	}, nil
+}
+
+func anthropicDocumentToChatFile(src *AnthropicImageSource) (*ChatFile, error) {
+	part, err := anthropicDocumentToResponsesFile(src)
+	if err != nil {
+		return nil, err
+	}
+	if part.Type == "" {
+		return nil, nil
+	}
+	return &ChatFile{Filename: part.Filename, FileData: part.FileData, FileID: part.FileID}, nil
+}
+
 // convertToolResultOutput extracts text and image content from a tool_result
 // block. Returns the text as a string for the function_call_output Output
 // field, plus any image parts that must be sent in a separate user message
 // (the Responses API output field only accepts strings).
-func convertToolResultOutput(b AnthropicContentBlock) (string, []ResponsesContentPart) {
+func convertToolResultOutput(b AnthropicContentBlock) (string, []ResponsesContentPart, error) {
 	if len(b.Content) == 0 {
-		return "(empty)", nil
+		return anthropicToolResultOutputText(b.IsError, "(empty)"), nil, nil
 	}
 
 	// Try plain string content.
@@ -424,13 +477,13 @@ func convertToolResultOutput(b AnthropicContentBlock) (string, []ResponsesConten
 		if s == "" {
 			s = "(empty)"
 		}
-		return s, nil
+		return anthropicToolResultOutputText(b.IsError, s), nil, nil
 	}
 
 	// Array of content blocks — may contain text and/or images.
 	var inner []AnthropicContentBlock
 	if err := json.Unmarshal(b.Content, &inner); err != nil {
-		return "(empty)", nil
+		return anthropicToolResultOutputText(b.IsError, "(empty)"), nil, nil
 	}
 
 	// Separate text (for function_call_output) from images (for user message).
@@ -443,8 +496,16 @@ func convertToolResultOutput(b AnthropicContentBlock) (string, []ResponsesConten
 				textParts = append(textParts, ib.Text)
 			}
 		case "image":
-			if uri := anthropicImageToDataURI(ib.Source); uri != "" {
+			if uri := anthropicImageRef(ib.Source); uri != "" {
 				imageParts = append(imageParts, ResponsesContentPart{Type: "input_image", ImageURL: uri})
+			}
+		case "document":
+			part, err := anthropicDocumentToResponsesFile(ib.Source)
+			if err != nil {
+				return "", nil, err
+			}
+			if part.Type != "" {
+				imageParts = append(imageParts, part)
 			}
 		}
 	}
@@ -453,7 +514,20 @@ func convertToolResultOutput(b AnthropicContentBlock) (string, []ResponsesConten
 	if text == "" {
 		text = "(empty)"
 	}
-	return text, imageParts
+	return anthropicToolResultOutputText(b.IsError, text), imageParts, nil
+}
+
+func anthropicToolResultOutputText(isError bool, text string) string {
+	if !isError {
+		return text
+	}
+	if strings.TrimSpace(text) == "" || text == "(empty)" {
+		return "Tool execution failed with no output."
+	}
+	if strings.HasPrefix(text, "Error:") {
+		return text
+	}
+	return "Error: " + text
 }
 
 // extractAnthropicTextFromBlocks joins all text blocks, ignoring thinking/

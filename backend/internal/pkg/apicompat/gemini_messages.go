@@ -182,20 +182,10 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 							"response": response,
 						},
 					})
+					parts = append(parts, geminiMediaPartsFromToolResult(bm["content"])...)
 				case "image", "document":
-					if src, ok := bm["source"].(map[string]any); ok {
-						if srcType, _ := src["type"].(string); srcType == "base64" {
-							mediaType, _ := src["media_type"].(string)
-							data, _ := src["data"].(string)
-							if mediaType != "" && data != "" {
-								parts = append(parts, map[string]any{
-									"inlineData": map[string]any{
-										"mimeType": mediaType,
-										"data":     data,
-									},
-								})
-							}
-						}
+					if part := geminiMediaPartFromClaudeSource(bm["source"]); part != nil {
+						parts = append(parts, part)
 					}
 				default:
 					// best-effort: preserve unknown blocks as text
@@ -226,6 +216,59 @@ func geminiFunctionResponseFromToolResult(block map[string]any) map[string]any {
 		text = "Tool execution failed with no output."
 	}
 	return map[string]any{"error": text}
+}
+
+func geminiMediaPartFromClaudeSource(source any) map[string]any {
+	src, ok := source.(map[string]any)
+	if !ok {
+		return nil
+	}
+	srcType, _ := src["type"].(string)
+	switch srcType {
+	case "base64":
+		mediaType, _ := src["media_type"].(string)
+		data, _ := src["data"].(string)
+		if mediaType != "" && data != "" {
+			return map[string]any{
+				"inlineData": map[string]any{
+					"mimeType": mediaType,
+					"data":     data,
+				},
+			}
+		}
+	case "url":
+		uri, _ := src["url"].(string)
+		if strings.TrimSpace(uri) == "" {
+			return nil
+		}
+		fileData := map[string]any{"fileUri": strings.TrimSpace(uri)}
+		if mediaType, _ := src["media_type"].(string); mediaType != "" {
+			fileData["mimeType"] = mediaType
+		}
+		return map[string]any{"fileData": fileData}
+	}
+	return nil
+}
+
+func geminiMediaPartsFromToolResult(content any) []any {
+	arr, ok := content.([]any)
+	if !ok {
+		return nil
+	}
+	var parts []any
+	for _, part := range arr {
+		pm, ok := part.(map[string]any)
+		if !ok {
+			continue
+		}
+		switch pm["type"] {
+		case "image", "document":
+			if media := geminiMediaPartFromClaudeSource(pm["source"]); media != nil {
+				parts = append(parts, media)
+			}
+		}
+	}
+	return parts
 }
 
 func extractClaudeContentText(v any) string {

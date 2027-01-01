@@ -211,7 +211,10 @@ func anthropicUserToChatMessages(raw json.RawMessage) ([]ChatMessage, error) {
 		if b.Type != "tool_result" {
 			continue
 		}
-		text, imageParts := convertToolResultOutput(b)
+		text, imageParts, err := convertToolResultOutput(b)
+		if err != nil {
+			return nil, err
+		}
 		content, _ := json.Marshal(text)
 		out = append(out, ChatMessage{
 			Role:       "tool",
@@ -219,10 +222,18 @@ func anthropicUserToChatMessages(raw json.RawMessage) ([]ChatMessage, error) {
 			ToolCallID: b.ToolUseID,
 		})
 		for _, ip := range imageParts {
-			toolResultImageParts = append(toolResultImageParts, ChatContentPart{
-				Type:     "image_url",
-				ImageURL: &ChatImageURL{URL: ip.ImageURL},
-			})
+			switch ip.Type {
+			case "input_file":
+				toolResultImageParts = append(toolResultImageParts, ChatContentPart{
+					Type: "file",
+					File: &ChatFile{Filename: ip.Filename, FileData: ip.FileData, FileID: ip.FileID},
+				})
+			default:
+				toolResultImageParts = append(toolResultImageParts, ChatContentPart{
+					Type:     "image_url",
+					ImageURL: &ChatImageURL{URL: ip.ImageURL},
+				})
+			}
 		}
 	}
 
@@ -233,7 +244,7 @@ func anthropicUserToChatMessages(raw json.RawMessage) ([]ChatMessage, error) {
 	// bridge preserves that folding.
 	var textParts []string
 	var parts []ChatContentPart
-	hasImage := false
+	hasMedia := false
 	for _, b := range blocks {
 		switch b.Type {
 		case "text":
@@ -242,21 +253,30 @@ func anthropicUserToChatMessages(raw json.RawMessage) ([]ChatMessage, error) {
 				parts = append(parts, ChatContentPart{Type: "text", Text: b.Text})
 			}
 		case "image":
-			if uri := anthropicImageToDataURI(b.Source); uri != "" {
-				hasImage = true
+			if uri := anthropicImageRef(b.Source); uri != "" {
+				hasMedia = true
 				parts = append(parts, ChatContentPart{
 					Type:     "image_url",
 					ImageURL: &ChatImageURL{URL: uri},
 				})
 			}
+		case "document":
+			file, err := anthropicDocumentToChatFile(b.Source)
+			if err != nil {
+				return nil, err
+			}
+			if file != nil {
+				hasMedia = true
+				parts = append(parts, ChatContentPart{Type: "file", File: file})
+			}
 		}
 	}
 	if len(toolResultImageParts) > 0 {
-		hasImage = true
+		hasMedia = true
 		parts = append(parts, toolResultImageParts...)
 	}
 
-	if !hasImage {
+	if !hasMedia {
 		if len(textParts) > 0 {
 			content, _ := json.Marshal(strings.Join(textParts, "\n\n"))
 			out = append(out, ChatMessage{Role: "user", Content: content})
