@@ -148,8 +148,8 @@ func defaultGatewayConversionPlan(routePath, proto string) (gwprotocol.Conversio
 	}, true
 }
 
-func beginResponsesExecution(c *gin.Context, capturer gatewayPlanCapturer, key *service.APIKey, model string, body []byte, switches int, writeError func(*gin.Context, int, string, string)) (func(), bool) {
-	return beginJournaledExecution(c, capturer, key, model, "responses", body, switches, writeError)
+func beginResponsesExecution(c *gin.Context, capturer gatewayPlanCapturer, key *service.APIKey, model string, body []byte, switches int, writeError func(*gin.Context, int, string, string), geminiSwitches ...int) (func(), bool) {
+	return beginJournaledExecution(c, capturer, key, model, "responses", body, switches, writeError, geminiSwitches...)
 }
 
 func beginJournaledExecution(c *gin.Context, capturer gatewayPlanCapturer, key *service.APIKey, model, protocol string, body []byte, switches int, writeError func(*gin.Context, int, string, string), geminiSwitches ...int) (func(), bool) {

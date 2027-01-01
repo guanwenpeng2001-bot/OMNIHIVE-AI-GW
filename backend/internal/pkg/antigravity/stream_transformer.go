@@ -272,10 +272,8 @@ func (p *StreamingProcessor) processPart(part *GeminiPart) []byte {
 		}
 	}
 
-	// 3. InlineData (Image) 处理
-	if part.InlineData != nil && part.InlineData.Data != "" {
-		markdownImg := fmt.Sprintf("![image](data:%s;base64,%s)",
-			part.InlineData.MimeType, part.InlineData.Data)
+	// 3. Image 处理：inline bytes 优先，其次保留 fileData URI。
+	if markdownImg := geminiPartImageMarkdown(part); markdownImg != "" {
 		_, _ = result.Write(p.processText(markdownImg, ""))
 	}
 

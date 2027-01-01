@@ -19,14 +19,29 @@ func validateGeminiTextReply(reply map[string]any) error {
 		return fmt.Errorf("multiple Gemini candidates cannot be represented by this bridge")
 	}
 	for _, part := range extractGeminiParts(reply) {
-		if part["inlineData"] != nil || part["fileData"] != nil || part["executableCode"] != nil || part["codeExecutionResult"] != nil {
+		if part["executableCode"] != nil || part["codeExecutionResult"] != nil {
 			return fmt.Errorf("Gemini returned a content part that this text bridge cannot represent") //nolint:staticcheck // ST1005: preserve the existing externally surfaced provider error text.
 		}
-		if part["text"] == nil && part["functionCall"] == nil {
+		if !geminiTextReplyPartSupported(part) {
 			return fmt.Errorf("unsupported Gemini response part")
 		}
 	}
 	return nil
+}
+
+func geminiTextReplyPartSupported(part map[string]any) bool {
+	if part == nil {
+		return false
+	}
+	if part["text"] != nil || part["functionCall"] != nil {
+		return true
+	}
+	thought, _ := part["thought"].(bool)
+	signature, _ := part["thoughtSignature"].(string)
+	if thought || strings.TrimSpace(signature) != "" {
+		return true
+	}
+	return part["inlineData"] != nil || part["inline_data"] != nil || part["fileData"] != nil || part["file_data"] != nil
 }
 
 // ForwardAsResponses reuses the Gemini Messages transport and converters; only

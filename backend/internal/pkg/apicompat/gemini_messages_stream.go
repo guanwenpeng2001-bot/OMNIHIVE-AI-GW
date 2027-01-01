@@ -28,12 +28,13 @@ type GeminiMessagesStream struct {
 	seenToolJSON             string
 	openToolSignature        string
 	openToolSignatureOnStart bool
+	seenImages               map[string]struct{}
 }
 
 func NewGeminiMessagesStream(emit func(string, any), flush func(), toolID func(map[string]any) string, validateToolCall func(map[string]any, string, string, map[string]bool) error) *GeminiMessagesStream {
 	return &GeminiMessagesStream{
 		emit: emit, flush: flush, toolID: toolID, validateToolCall: validateToolCall,
-		openBlockIndex: -1, openToolIndex: -1, seenToolIDs: make(map[string]bool),
+		openBlockIndex: -1, openToolIndex: -1, seenToolIDs: make(map[string]bool), seenImages: make(map[string]struct{}),
 	}
 }
 
@@ -78,6 +79,9 @@ func (s *GeminiMessagesStream) Observe(geminiResp map[string]any, onText func())
 			delta, updated := GeminiTextDelta(*seen, text)
 			*seen = updated
 			if delta == "" && (!thought || signature == "") {
+				if markdown := GeminiPartImageMarkdown(part); markdown != "" {
+					s.emitImageMarkdown(markdown, onText)
+				}
 				continue
 			}
 			s.closeToolBlock()
@@ -109,6 +113,14 @@ func (s *GeminiMessagesStream) Observe(geminiResp map[string]any, onText func())
 				})
 			}
 			s.flush()
+			if markdown := GeminiPartImageMarkdown(part); markdown != "" {
+				s.emitImageMarkdown(markdown, onText)
+			}
+			continue
+		}
+
+		if markdown := GeminiPartImageMarkdown(part); markdown != "" {
+			s.emitImageMarkdown(markdown, onText)
 			continue
 		}
 
@@ -202,6 +214,39 @@ func (s *GeminiMessagesStream) Observe(geminiResp map[string]any, onText func())
 	}
 
 	return nil
+}
+
+func (s *GeminiMessagesStream) emitImageMarkdown(markdown string, onText func()) {
+	if markdown == "" {
+		return
+	}
+	if s.seenImages == nil {
+		s.seenImages = make(map[string]struct{})
+	}
+	if _, seen := s.seenImages[markdown]; seen {
+		return
+	}
+	s.seenImages[markdown] = struct{}{}
+	s.closeToolBlock()
+	if s.openBlockType != "text" {
+		s.closeTextBlock()
+		s.openBlockType = "text"
+		s.openBlockIndex = s.nextBlockIndex
+		s.nextBlockIndex++
+		s.emit("content_block_start", map[string]any{
+			"type": "content_block_start", "index": s.openBlockIndex,
+			"content_block": map[string]any{"type": "text", "text": ""},
+		})
+	}
+	s.sawVisibleContent = true
+	if onText != nil {
+		onText()
+	}
+	s.emit("content_block_delta", map[string]any{
+		"type": "content_block_delta", "index": s.openBlockIndex,
+		"delta": map[string]any{"type": "text_delta", "text": markdown},
+	})
+	s.flush()
 }
 
 func (s *GeminiMessagesStream) closeTextBlock() {

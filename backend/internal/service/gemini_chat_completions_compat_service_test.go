@@ -93,7 +93,7 @@ func TestGeminiResponseToChatCompletionsOmitsInvalidInlineData(t *testing.T) {
 	}
 }
 
-func TestConvertGeminiToClaudeMessageOmitsInlineDataForAnthropicMessages(t *testing.T) {
+func TestConvertGeminiToClaudeMessageCanOmitInlineData(t *testing.T) {
 	geminiResp := map[string]any{
 		"candidates": []any{map[string]any{
 			"content": map[string]any{"parts": []any{

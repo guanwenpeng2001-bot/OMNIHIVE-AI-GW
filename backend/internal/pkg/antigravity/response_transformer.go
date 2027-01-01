@@ -212,11 +212,9 @@ func (p *NonStreamingProcessor) processPart(part *GeminiPart) {
 		}
 	}
 
-	// 3. InlineData (Image) 处理
-	if part.InlineData != nil && part.InlineData.Data != "" {
+	// 3. Image 处理：inline bytes 优先，其次保留 fileData URI。
+	if markdownImg := geminiPartImageMarkdown(part); markdownImg != "" {
 		p.flushThinking()
-		markdownImg := fmt.Sprintf("![image](data:%s;base64,%s)",
-			part.InlineData.MimeType, part.InlineData.Data)
 		p.textBuilder += markdownImg
 		p.flushText()
 	}
@@ -405,6 +403,27 @@ func antigravityClaudeStopReason(finishReason string, usedTool bool) string {
 		return "max_tokens"
 	}
 	return "end_turn"
+}
+
+func geminiPartImageMarkdown(part *GeminiPart) string {
+	if part == nil {
+		return ""
+	}
+	if part.InlineData != nil && part.InlineData.Data != "" {
+		return fmt.Sprintf("![image](data:%s;base64,%s)", part.InlineData.MimeType, part.InlineData.Data)
+	}
+	if part.FileData == nil {
+		return ""
+	}
+	uri := strings.TrimSpace(part.FileData.FileURI)
+	if uri == "" {
+		return ""
+	}
+	mimeType := strings.ToLower(strings.TrimSpace(part.FileData.MimeType))
+	if mimeType != "" && !strings.HasPrefix(mimeType, "image/") {
+		return ""
+	}
+	return fmt.Sprintf("![image](%s)", uri)
 }
 
 func antigravityHasVisibleContent(blocks []ClaudeContentItem) bool {
