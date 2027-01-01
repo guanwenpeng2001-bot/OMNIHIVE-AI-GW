@@ -4,6 +4,8 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.71 - 2027-01-02
+
 ### Fixed
 
 - Copy upstream `Retry-After` onto Messages and native Gemini responses when account failover is exhausted on HTTP 429.
