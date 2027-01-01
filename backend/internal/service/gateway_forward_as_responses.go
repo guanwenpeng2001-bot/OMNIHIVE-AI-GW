@@ -477,15 +477,7 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 	clientToolMapping apicompat.ResponsesClientToolMapping,
 ) (*ForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
-
-	if s.responseHeaderFilter != nil {
-		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
-	}
-	c.Writer.Header().Set("Content-Type", "text/event-stream")
-	c.Writer.Header().Set("Cache-Control", "no-cache")
-	c.Writer.Header().Set("Connection", "keep-alive")
-	c.Writer.Header().Set("X-Accel-Buffering", "no")
-	c.Writer.WriteHeader(http.StatusOK)
+	sink := newConversionStreamSink(s, c, resp)
 
 	state := apicompat.NewAnthropicEventToResponsesState()
 	state.Model = originalModel
@@ -523,6 +515,7 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 			firstChunk = false
 			ms := int(time.Since(startTime).Milliseconds())
 			firstTokenMs = &ms
+			sink.commit()
 		}
 
 		// Extract usage from message_delta
@@ -560,7 +553,7 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 			}
 			for _, restored := range payloads {
 				eventType := gjson.GetBytes(restored, "type").String()
-				if _, err := fmt.Fprintf(c.Writer, "event: %s\ndata: %s\n\n", eventType, restored); err != nil {
+				if err := sink.write(fmt.Sprintf("event: %s\ndata: %s\n\n", eventType, restored)); err != nil {
 					logger.L().Info("forward_as_responses stream: client disconnected",
 						zap.String("request_id", requestID),
 					)
@@ -569,12 +562,13 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 			}
 		}
 		if len(events) > 0 {
-			c.Writer.Flush()
+			sink.flush()
 		}
 		return false
 	}
 
 	finalizeStream := func() (*ForwardResult, error) {
+		sink.commit()
 		if finalEvents := apicompat.FinalizeAnthropicResponsesStream(state); len(finalEvents) > 0 {
 			for _, evt := range finalEvents {
 				sse, err := apicompat.ResponsesEventToSSE(evt)
@@ -600,6 +594,7 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 		event := scanner.event
 		if event.Type == "error" {
 			if !clientDisconnected {
+				sink.commit()
 				_ = processEvent(&event)
 			}
 			return resultWithUsage(), fmt.Errorf("%s", anthropicStreamErrorMessage(&event))
@@ -612,7 +607,15 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 	}
 
 	if err := scanner.Err(); err != nil {
-		return resultWithUsage(), newOpenAIUpstreamStreamReadError(err)
+		failoverErr := gatewayConversionPreOutputFailover(c, usage, firstTokenMs, err)
+		var asFailover *UpstreamFailoverError
+		if errors.As(failoverErr, &asFailover) {
+			return nil, failoverErr
+		}
+		if sink.committed || firstTokenMs != nil || usage.hasObservedTokens() {
+			sink.commit()
+		}
+		return resultWithUsage(), failoverErr
 	}
 
 	if clientDisconnected {

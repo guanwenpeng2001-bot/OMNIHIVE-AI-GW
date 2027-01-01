@@ -62,6 +62,13 @@ func TestAnthropicCompletionFrames(t *testing.T) {
 					require.NotContains(t, rec.Body.String(), "response.completed")
 					require.NotContains(t, rec.Body.String(), "[DONE]")
 				}
+				if result == nil {
+					var failoverErr *UpstreamFailoverError
+					require.ErrorAs(t, err, &failoverErr)
+					require.Empty(t, rec.Body.String())
+					require.Zero(t, tc.input)
+					return
+				}
 				require.NotNil(t, result)
 				require.Equal(t, tc.input, result.Usage.InputTokens)
 				if tc.ok {

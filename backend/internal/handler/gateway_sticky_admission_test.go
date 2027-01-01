@@ -12,3 +12,8 @@ func TestShouldBindStickySessionAfterAdmission(t *testing.T) {
 	require.False(t, shouldBindStickySessionAfterAdmission(&service.AccountSelectionResult{Acquired: true}))
 	require.True(t, shouldBindStickySessionAfterAdmission(&service.AccountSelectionResult{Acquired: false}))
 }
+
+func TestGatewayStickySessionKeyUsedByResponsesAndChat(t *testing.T) {
+	require.Equal(t, "gemini:session-1", gatewayStickySessionKey(service.PlatformGemini, "session-1"))
+	require.Equal(t, "session-1", gatewayStickySessionKey(service.PlatformAntigravity, "session-1"))
+}

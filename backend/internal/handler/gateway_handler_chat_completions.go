@@ -165,10 +165,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 	}
 	sessionHash := h.gatewayService.GenerateRequestSessionHash(c.Request.Context(), parsedReq, service.ExplicitRequestSessionID(c, body))
 	groupPlatform := effectiveAPIKeyPlatform(c, apiKey)
-	selectionSessionHash := sessionHash
-	if groupPlatform == service.PlatformGemini && selectionSessionHash != "" {
-		selectionSessionHash = "gemini:" + selectionSessionHash
-	}
+	selectionSessionHash := gatewayStickySessionKey(groupPlatform, sessionHash)
 	_, hasBoundSession := h.prefetchStickySessionBinding(c, apiKey.GroupID, selectionSessionHash)
 	// 3. Account selection + failover loop
 	fs := NewFailoverState(h.maxAccountSwitches, hasBoundSession)
@@ -202,10 +199,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		if hasAttemptTarget {
 			selectContext = service.WithCompositeTargetSelectionContext(selectContext, attemptTarget)
 			groupPlatform = attemptTarget.TargetPlatform
-			selectionSessionHash = sessionHash
-			if groupPlatform == service.PlatformGemini && selectionSessionHash != "" {
-				selectionSessionHash = "gemini:" + selectionSessionHash
-			}
+			selectionSessionHash = gatewayStickySessionKey(groupPlatform, sessionHash)
 		}
 		c.Request = c.Request.WithContext(selectContext)
 		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(service.WithCompositeTargetAdvancement(selectContext), apiKey.GroupID, selectionSessionHash, reqModel, fs.FailedAccountIDs, "", int64(0))
@@ -310,7 +304,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		sessionSlotAccounts[account.ID] = account
 		sessionSlotHashes[account.ID] = selectionSessionHash
 		if shouldBindStickySessionAfterAdmission(selection) {
-			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(admissionCtx, apiKey.GroupID, selectionSessionHash, account.ID); err != nil {
+			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(service.WithSelectionStickyTTL(admissionCtx, selection), apiKey.GroupID, selectionSessionHash, account.ID); err != nil {
 				reqLog.Warn("gateway.cc.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			}
 		}

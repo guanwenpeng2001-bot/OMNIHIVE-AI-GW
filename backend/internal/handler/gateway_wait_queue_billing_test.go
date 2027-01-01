@@ -56,4 +56,13 @@ func TestForwardResultHasObservedUsage(t *testing.T) {
 	require.False(t, forwardResultHasObservedUsage(nil))
 	require.False(t, forwardResultHasObservedUsage(&service.ForwardResult{UsageIncomplete: true}))
 	require.True(t, forwardResultHasObservedUsage(&service.ForwardResult{Usage: service.ClaudeUsage{InputTokens: 3}}))
+	require.True(t, forwardResultHasObservedUsage(&service.ForwardResult{Usage: service.ClaudeUsage{ImageOutputTokens: 8}}))
+	require.True(t, forwardResultHasObservedUsage(&service.ForwardResult{Usage: service.ClaudeUsage{CacheCreation5mTokens: 4}}))
+	require.True(t, forwardResultHasObservedUsage(&service.ForwardResult{Usage: service.ClaudeUsage{CacheCreation1hTokens: 2}}))
+}
+
+func TestGatewayStickySessionKeyNamespacesGemini(t *testing.T) {
+	require.Equal(t, "gemini:abc", gatewayStickySessionKey(service.PlatformGemini, "abc"))
+	require.Equal(t, "abc", gatewayStickySessionKey(service.PlatformAnthropic, "abc"))
+	require.Equal(t, "", gatewayStickySessionKey(service.PlatformGemini, ""))
 }

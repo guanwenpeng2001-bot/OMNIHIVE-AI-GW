@@ -173,19 +173,22 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		APIKeyID:  apiKey.ID,
 	}
 	sessionHash := h.gatewayService.GenerateRequestSessionHash(c.Request.Context(), parsedReq, service.ExplicitRequestSessionID(c, body))
-	_, hasBoundSession := h.prefetchStickySessionBinding(c, apiKey.GroupID, sessionHash)
+	groupPlatform := effectiveAPIKeyPlatform(c, apiKey)
+	selectionSessionHash := gatewayStickySessionKey(groupPlatform, sessionHash)
+	_, hasBoundSession := h.prefetchStickySessionBinding(c, apiKey.GroupID, selectionSessionHash)
 
 	// 3. Account selection + failover loop
 	fs := NewFailoverState(h.maxAccountSwitches, hasBoundSession)
 
 	sessionSlotAccounts := make(map[int64]*service.Account)
+	sessionSlotHashes := make(map[int64]string)
 	upstreamServedSession := false
 	defer func() {
 		if upstreamServedSession {
 			return
 		}
-		for _, acc := range sessionSlotAccounts {
-			h.gatewayService.ReleaseAccountSession(context.Background(), acc, sessionHash)
+		for id, acc := range sessionSlotAccounts {
+			h.gatewayService.ReleaseAccountSession(context.Background(), acc, sessionSlotHashes[id])
 		}
 	}()
 
@@ -193,7 +196,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		if failoverClientGone(c) {
 			return
 		}
-		selectContext := service.WithCompositeStickySession(fs.compositeSelectionContext(requestCtx), sessionHash)
+		selectContext := service.WithCompositeStickySession(fs.compositeSelectionContext(requestCtx), selectionSessionHash)
 		attemptTarget, hasAttemptTarget, targetErr := h.gatewayService.CompositeTargetForAttempt(
 			service.WithCompositeTargetAdvancement(selectContext), apiKey.GroupID)
 		if targetErr != nil {
@@ -202,10 +205,12 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		}
 		if hasAttemptTarget {
 			selectContext = service.WithCompositeTargetSelectionContext(selectContext, attemptTarget)
+			groupPlatform = attemptTarget.TargetPlatform
+			selectionSessionHash = gatewayStickySessionKey(groupPlatform, sessionHash)
 		}
 		c.Request = c.Request.WithContext(selectContext)
 		requestCtx = selectContext
-		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(service.WithCompositeTargetAdvancement(selectContext), apiKey.GroupID, sessionHash, reqModel, fs.FailedAccountIDs, "", int64(0))
+		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(service.WithCompositeTargetAdvancement(selectContext), apiKey.GroupID, selectionSessionHash, reqModel, fs.FailedAccountIDs, "", int64(0))
 		if err != nil {
 			if errors.Is(err, policy.NativePolicyDenied) {
 				h.responsesErrorResponse(c, policy.NativePolicyDenied.Status, "permission_error", policy.NativePolicyDenied.Reason+": "+policy.NativePolicyDenied.Message)
@@ -250,6 +255,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		account := selection.Account
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 		sessionSlotAccounts[account.ID] = account
+		sessionSlotHashes[account.ID] = selectionSessionHash
 
 		// 4. Acquire account concurrency slot
 		accountReleaseFunc := selection.ReleaseFunc
@@ -298,15 +304,17 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				h.responsesErrorResponse(c, http.StatusServiceUnavailable, "api_error", profitVetoExhaustedMessage)
 				return
 			}
-			h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionHash)
+			h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionSlotHashes[account.ID])
 			delete(sessionSlotAccounts, account.ID)
+			delete(sessionSlotHashes, account.ID)
 			continue
 		}
 		account = latest
 		selection.Account = latest
 		sessionSlotAccounts[account.ID] = account
+		sessionSlotHashes[account.ID] = selectionSessionHash
 		if shouldBindStickySessionAfterAdmission(selection) {
-			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(admissionCtx, apiKey.GroupID, sessionHash, account.ID); err != nil {
+			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(service.WithSelectionStickyTTL(admissionCtx, selection), apiKey.GroupID, selectionSessionHash, account.ID); err != nil {
 				reqLog.Warn("gateway.responses.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			}
 		}
@@ -424,8 +432,9 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				streamStarted = streamStarted || streamTransportCommitted(c)
 				switch action {
 				case FailoverContinue:
-					h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionHash)
+					h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionSlotHashes[account.ID])
 					delete(sessionSlotAccounts, account.ID)
+					delete(sessionSlotHashes, account.ID)
 					continue
 				case FailoverExhausted:
 					h.handleResponsesFailoverExhausted(c, fs.LastFailoverErr, streamStarted)
