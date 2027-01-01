@@ -4,6 +4,8 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## Unreleased
 
+## 0.3.66 - 2027-01-01
+
 ### Fixed
 
 - Keep Anthropic URL images and document attachments on Responses, Chat Completions, and Gemini conversion instead of dropping them into text-only turns.
